@@ -1,0 +1,243 @@
+#include "diagnostics/timing/CaptureStageTimer.h"
+#include <android/log.h>
+#include <rawr/raw_multiframe_output/MultiframeOutputAdapter.h>
+
+#include <chrono>
+#include <cstring>
+#include <fstream>
+#include <stdexcept>
+#include <vector>
+
+#include "capture/multiframe/RawBurstUpload.h"
+#include "capture/persistence/AcquiredRawJournal.h"
+#include "capture/persistence/CaptureJob.h"
+#include "capture/persistence/ProcessingRecipe.h"
+#include "vulkan/VulkanContext.h"
+
+namespace rawrcam::capture::persistence {
+
+namespace {
+void check(VkResult r) {
+    if (r != VK_SUCCESS) throw std::runtime_error("capture_job_vulkan_" + std::to_string(r));
+}
+}  // namespace
+CaptureJob makeBurstJob(multiframe::MultiframeWorkItem& work) {
+    // Sharpest-reference selection already ran on the GPU in the spool thread
+    // before this call (MfsrCaptureService::spoolLoop), so the persisted
+    // reference is final here. Each frame is synchronously read back before
+    // its bytes are written; this is not one batched GPU transfer.
+    auto& burst = *work.capture;
+    CaptureJob job;
+    job.multiframe = true;
+    job.frame.width = burst.frames.front().raw.ref.width;
+    job.frame.height = burst.frames.front().raw.ref.height;
+    job.frame.packedRowStrideBytes = job.frame.width * 2;
+    job.frame.metadata = burst.referenceMetadata;
+    job.frame.colorState = burst.referenceColor;
+    job.frame.requestId = work.requestId;
+    work.baseDng.resolvedRecipe = resolvedRecipe(work.frozenTonemap, work.frozenTonemap.aePostGain,
+                                                work.filmEnabled, work.filmLook);
+    work.mergedDng.resolvedRecipe = work.baseDng.resolvedRecipe;
+    job.dng = work.baseDng;
+    job.mergedDng = work.mergedDng;
+    job.jpeg = work.mergedJpeg;
+    job.jpegRequested = work.jpegRequested;
+    job.tone = work.frozenTonemap;
+    job.filmEnabled = work.filmEnabled;
+    job.film = work.filmLook;
+    job.tuning = work.tuning;
+    job.baseFrameMode = work.baseFrameMode;
+    // Never persist a score vector that disagrees with the burst; a size
+    // mismatch means a bug upstream, and readers treat empty as "unmeasured".
+    job.sharpnessScores =
+        (work.sharpnessScores.size() == burst.frames.size()) ? work.sharpnessScores : std::vector<float>{};
+    job.sharpnessMs = work.sharpnessMs;
+    job.referenceIndex = burst.referenceIndex;
+    job.metadata = burst.metadata;
+    job.parameters.reserve(burst.frames.size());
+    for (auto& f : burst.frames) job.parameters.push_back(f.parameters);
+    return job;
+}
+void saveBurstFrames(const std::string& path, CaptureJob& job, multiframe::FrozenBurst& burst, std::uint64_t requestId,
+                     const vulkan::VulkanContext& vk, std::mutex& mutex) {
+    const auto started = std::chrono::steady_clock::now();
+    double readbackMs = 0.0;
+    if (burst.acquiredJournal) {
+        burst.acquiredJournal->commit(path, job);
+        const double totalMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+        __android_log_print(
+            ANDROID_LOG_INFO, "RawrCamNative",
+            "BURST_SAVE requestId=%llu frames=%zu source=acquisition_journal payloadRewrittenBytes=0 totalMs=%.1f",
+            static_cast<unsigned long long>(requestId), burst.frames.size(), totalMs);
+        return;
+    }
+    // CPU-held frames are journaled straight from their source (no GPU readback).
+    if (burst.cpuFrame) {
+        double readMs = 0.0;
+        save(path, job, std::function<void(size_t, std::vector<uint8_t>&)>([&](size_t i, std::vector<uint8_t>& pixels) {
+            const auto begin = std::chrono::steady_clock::now();
+            burst.cpuFrame(i, pixels);
+            readMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
+        }));
+        const double totalMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+        __android_log_print(ANDROID_LOG_INFO, "RawrCamNative",
+            "BURST_SAVE requestId=%llu frames=%zu source=cpu totalMs=%.1f readMs=%.1f",
+            static_cast<unsigned long long>(requestId), burst.frames.size(), totalMs, readMs);
+        return;
+    }
+    rawr::raw_multiframe_output::MultiframeOutputAdapter adapter;
+    adapter.initialize(
+        vk.physicalDevice(), vk.device(), vk.queueFamily(),
+        [&](const VkSubmitInfo& info, VkFence fence) {
+            std::lock_guard<std::mutex> lock(mutex);
+            check(vkQueueSubmit(vk.queue(), 1, &info, fence));
+        },
+        job.frame.width, job.frame.height);
+    // Frame i+1 is read back while frame i is written: the journal has to be durable before the merge's outputs.
+    saveOverlapped(path, job, [&](size_t i, std::vector<uint8_t>& pixels) {
+        const auto begin = std::chrono::steady_clock::now();
+        adapter.readBaseInto(burst.frames[i].raw.image, pixels);
+        readbackMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
+    });
+    const double totalMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    __android_log_print(ANDROID_LOG_INFO, "RawrCamNative",
+        "BURST_SAVE requestId=%llu frames=%zu bytes=%llu totalMs=%.1f readbackMs=%.1f storageAndSetupMs=%.1f",
+        static_cast<unsigned long long>(requestId), burst.frames.size(),
+        static_cast<unsigned long long>(uint64_t(job.frame.width) * job.frame.height * 2 * burst.frames.size()),
+        totalMs, readbackMs, totalMs - readbackMs);
+}
+void saveBurst(const std::string& path, multiframe::MultiframeWorkItem& work, const vulkan::VulkanContext& vk,
+               std::mutex& mutex) {
+    auto job = makeBurstJob(work);
+    saveBurstFrames(path, job, *work.capture, work.requestId, vk, mutex);
+}
+namespace {
+// Frames read from the journal on demand (lazy loadBurst).
+struct JournalFrames {
+    std::ifstream file;
+    uint64_t offset = 0;
+    size_t bytes = 0;
+    uint32_t windowY0 = 0, windowRows = 0;  // 0 rows: whole frames
+    std::vector<uint8_t> buffer;
+    // One byte per frame (not vector<bool>): the prefetch thread loads one frame while the merge releases another.
+    std::vector<uint8_t> loaded;
+};
+}  // namespace
+std::unique_ptr<multiframe::MultiframeWorkItem> loadBurst(const std::string& path, const vulkan::VulkanContext& vk,
+                                                          std::mutex& mutex, bool lazy) {
+    const auto started = std::chrono::steady_clock::now();
+    double uploadMs = 0.0;
+    auto work = std::make_unique<multiframe::MultiframeWorkItem>();
+    work->capture = std::make_unique<multiframe::PendingMultiframeCapture>();
+    auto uploaded = std::make_shared<multiframe::RawBurstUpload>();
+    CaptureJob job;
+    if (lazy) {
+        auto source = std::make_shared<JournalFrames>();
+        job = loadHeader(path, source->offset);
+        if (!job.multiframe) throw std::runtime_error("capture_job_not_burst");
+        const uint32_t width = job.frame.width, height = job.frame.height;
+        source->bytes = size_t(width) * height * sizeof(uint16_t);
+        source->file.open(path, std::ios::binary);
+        if (!source->file) throw std::runtime_error("capture_job_open_failed");
+        source->loaded.assign(job.metadata.size(), uint8_t{0});
+        uploaded->initialize(vk, source->bytes);
+        auto* burst = work->capture.get();
+        for (size_t i = 0; i < job.metadata.size(); ++i) {
+            rawr::raw_gpu_pipeline::BurstFrame frame;
+            frame.raw.ref = {i + 1, job.metadata[i].timestampNs, width, height};
+            frame.parameters = job.parameters[i];
+            burst->frames.push_back(frame);
+            burst->refs.push_back(frame.raw.ref);
+        }
+        const auto* vulkan = &vk;
+        auto* queueMutex = &mutex;
+        burst->loadFrame = [source, uploaded, burst, vulkan, queueMutex, width, height, requestId = job.frame.requestId](std::size_t i) {
+            if (i >= source->loaded.size() || source->loaded[i]) return;
+            diagnostics::CaptureStageTimer frameTiming("burst_lazy_frame", requestId, i + 1);
+            const uint32_t rows = source->windowRows ? source->windowRows : height;
+            CAPTURE_TIMING_LOG("BURST_LAZY_FRAME requestId=%llu frame=%zu y0=%u rows=%u",
+                static_cast<unsigned long long>(requestId), i + 1, source->windowY0, rows);
+            diagnostics::CaptureStageTimer readTiming("burst_frame_storage_read", requestId, i + 1);
+            const size_t rowBytes = size_t(width) * sizeof(uint16_t), bytes = rowBytes * rows;
+            source->buffer.resize(bytes);
+            source->file.seekg(std::streamoff(source->offset + i * source->bytes + source->windowY0 * rowBytes));
+            source->file.read(reinterpret_cast<char*>(source->buffer.data()), std::streamsize(bytes));
+            if (!source->file) throw std::runtime_error("capture_job_frame_read_failed");
+            readTiming.finish();
+            diagnostics::CaptureStageTimer uploadTiming("burst_frame_gpu_upload", requestId, i + 1);
+            auto& frame = burst->frames[i];
+            frame.raw = uploaded->add(*vulkan, *queueMutex, width, rows, frame.raw.ref.timestampNs,
+                                      source->buffer.data(), bytes);
+            source->loaded[i] = 1;
+        };
+        burst->releaseFrame = [source, uploaded, burst](std::size_t i) {
+            if (i >= source->loaded.size() || !source->loaded[i]) return;
+            auto& raw = burst->frames[i].raw;
+            uploaded->release(raw);
+            raw.image = VK_NULL_HANDLE;
+            raw.view = VK_NULL_HANDLE;
+            source->loaded[i] = 0;
+        };
+        burst->setRowWindow = [source, burst, height](uint32_t y0, uint32_t rows) {
+            if (rows && (y0 + rows > height || (y0 & 1u))) throw std::runtime_error("capture_job_row_window_invalid");
+            for (size_t i = 0; i < source->loaded.size(); ++i) burst->releaseFrame(i);
+            source->windowY0 = rows ? y0 : 0;
+            source->windowRows = rows;
+            // The merge checks each frame's size before it loads it.
+            for (auto& frame : burst->frames) frame.raw.ref.height = rows ? rows : height;
+            source->buffer = {};  // whole-frame capacity no longer needed
+        };
+        burst->readFrameHost = [source](std::size_t i, std::vector<uint8_t>& out) {
+            if (i >= source->loaded.size()) throw std::runtime_error("capture_job_frame_index_invalid");
+            out.resize(source->bytes);
+            source->file.seekg(std::streamoff(source->offset + i * source->bytes));
+            source->file.read(reinterpret_cast<char*>(out.data()), std::streamsize(out.size()));
+            if (!source->file) throw std::runtime_error("capture_job_frame_read_failed");
+        };
+        // The reference stays resident: the base DNG and the clip map read it. Frames too big for one merge
+        // (200 MP, merged in strips) skip it: every strip reloads its rows and the base DNG reads the journal.
+        constexpr uint64_t kWholeMergePixels = 56'000'000;  // MfsrCaptureJob kStripMergePixels
+        if (uint64_t(width) * height <= kWholeMergePixels) {
+            const auto begin = std::chrono::steady_clock::now();
+            burst->loadFrame(job.referenceIndex);
+            uploadMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
+        }
+    } else job = load(path, [&](CaptureJob& j, size_t i, const std::vector<uint8_t>& raw) {
+        if (!j.multiframe) throw std::runtime_error("capture_job_not_burst");
+        const auto begin = std::chrono::steady_clock::now();
+        if (i == 0) uploaded->initialize(vk, raw.size());
+        rawr::raw_gpu_pipeline::BurstFrame frame;
+        frame.raw = uploaded->add(vk, mutex, j.frame.width, j.frame.height, j.metadata[i].timestampNs, raw);
+        frame.parameters = j.parameters[i];
+        work->capture->frames.push_back(frame);
+        work->capture->refs.push_back(frame.raw.ref);
+        uploadMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
+    });
+    auto& b = *work->capture;
+    b.recoveryImages = uploaded;
+    b.metadata = job.metadata;
+    b.referenceIndex = job.referenceIndex;
+    b.referenceMetadata = job.frame.metadata;
+    b.referenceColor = job.frame.colorState;
+    work->requestId = job.frame.requestId;
+    work->baseDng = job.dng;
+    work->mergedDng = job.mergedDng;
+    work->mergedJpeg = job.jpeg;
+    work->jpegRequested = job.jpegRequested;
+    work->frozenTonemap = job.tone;
+    work->filmEnabled = job.filmEnabled;
+    work->filmLook = job.film;
+    work->tuning = job.tuning;
+    work->baseFrameMode = job.baseFrameMode;
+    work->sharpnessScores = job.sharpnessScores;
+    work->sharpnessMs = job.sharpnessMs;
+    const double totalMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    __android_log_print(ANDROID_LOG_INFO, "RawrCamNative",
+        "BURST_LOAD requestId=%llu frames=%zu lazy=%d totalMs=%.1f uploadMs=%.1f storageAndSetupMs=%.1f",
+        static_cast<unsigned long long>(work->requestId), b.frames.size(), lazy ? 1 : 0, totalMs, uploadMs,
+        totalMs - uploadMs);
+    return work;
+}
+}  // namespace rawrcam::capture::persistence

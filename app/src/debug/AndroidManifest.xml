@@ -1,0 +1,17 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application>
+        <!-- Exported so `am start` can deep-link via the settings_section string extra. -->
+        <activity
+            android:name=".settings.SettingsActivity"
+            android:exported="true"
+            tools:node="merge"
+            tools:replace="android:exported" />
+        <activity android:name=".renderer.RendererValidationActivity" android:exported="true" />
+        <activity android:name=".renderer.RendererDngReplayActivity" android:exported="true" />
+        <activity android:name=".integration.JavaBackendSpikeActivity" android:exported="true" />
+        <activity android:name=".video.EncoderAbProbeActivity" android:exported="true" />
+        <activity android:name=".video.VideoDownscaleProbeActivity" android:exported="true" />
+        <activity android:name=".probe.Xiaomi50mpProbeActivity" android:exported="true" />
+    </application>
+</manifest>

@@ -1,0 +1,104 @@
+#version 450
+// Linear 2x Bayer bin (Bayer -> Bayer at half size per side), one pass.
+//
+// Each output pixel is a fixed 12x12 weighted sum of the white-balanced source around it
+// (tools/bayer_bin_fit: least-squares fit to an anti-aliased 2x downscale, with the sensor's
+// 4-pixel grid lines and 8x8 diagonal grid nulled exactly, and each colour reproducing itself
+// below 0.12 cycles per source pixel so narrow coloured detail keeps its colour). The result is
+// clamped to the 3x3 same-colour source samples around the output, so the kernel cannot ring past
+// an edge. No sharpening: that is left to the renderer.
+// Other Bayer orders use the RGGB kernels mirrored (the fit is symmetric).
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) readonly buffer Raw { uint words[]; } raw;
+layout(binding = 1, r16ui) uniform writeonly uimage2D outW;
+// Kernel weights (rawr/raw_ingress/BayerBinKernels.h): [q*144 + ky*12 + kx] for the RGGB output phase q.
+// Copied into shared memory per group: a large constant array indexed at run time lands in slow
+// per-thread memory on some GPUs (Adreno).
+layout(std140, binding = 2) uniform Kernels { vec4 k[144]; } kernels;
+
+layout(push_constant) uniform PC {
+    vec4 scale;   // gains / span by buffer phase: code minus black -> white-balanced normalized sample
+    vec4 black;   // black level by buffer phase, source codes
+    vec4 gains;   // white-balance gains by buffer phase (max 1)
+    uint sw, sh, strideElems;  // source size, row stride in 16-bit elements
+    uint ow, oh;               // output size
+    uint order;                // CfaPattern code: bit 0 mirrors x, bit 1 mirrors y
+    float span;                // white - max(black)
+    float white;               // source white level
+    float codeGain;            // output codes per source code
+} pc;
+
+float sampleAt(int x, int y) {  // white-balanced normalized source sample, reflected at the border
+    x = x < 0 ? -x : (x >= int(pc.sw) ? 2 * int(pc.sw) - 2 - x : x);
+    y = y < 0 ? -y : (y >= int(pc.sh) ? 2 * int(pc.sh) - 2 - y : y);
+    const uint index = uint(y) * pc.strideElems + uint(x);
+    const uint w = raw.words[index >> 1];
+    const uint code = (index & 1u) != 0u ? (w >> 16) : (w & 0xffffu);
+    const int site = 2 * (y & 1) + (x & 1);
+    return (float(code) - pc.black[site]) * pc.scale[site];
+}
+// Normalized (black-subtracted, not white-balanced) value -> output codes.
+uint toCode(float v, int site) {
+    const float c = clamp(v * pc.span + pc.black[site], 0.0, pc.white);
+    return uint(clamp(c * pc.codeGain, 0.0, pc.white * pc.codeGain) + 0.5);
+}
+
+shared float src[75 * 75];
+shared float sk[576];
+
+void main() {
+    const uint lid = gl_LocalInvocationIndex;
+    // 32 x 32 outputs per group from the 75 x 75 white-balanced source window at (2*X0 - 5, 2*Y0 - 5).
+    // Each thread makes four outputs of one row and one colour (X, X+2, X+4, X+6): every weight read
+    // serves four pixels, and one 24-sample run of a source row serves all four windows.
+    const int X0 = int(gl_WorkGroupID.x) * 32, Y0 = int(gl_WorkGroupID.y) * 32;
+    const int SX = 2 * X0 - 5, SY = 2 * Y0 - 5, SW = 75;
+    for (uint i = lid; i < uint(SW * SW); i += 256u) src[i] = sampleAt(SX + int(i) % SW, SY + int(i) / SW);
+    for (uint i = lid; i < 576u; i += 256u) sk[i] = kernels.k[i >> 2][i & 3u];
+    barrier();
+    const int r = int(lid) / 8, g = int(lid) % 8, cb = (g >> 1) * 8 + (g & 1);  // tile row, first column
+    const int Y = Y0 + r, X = X0 + cb;
+    const bool fx = (pc.order & 1u) != 0u, fy = (pc.order & 2u) != 0u;
+    // RGGB phase of these pixels' neighbourhoods after mirroring (same for all four).
+    const int q = 2 * ((Y & 1) ^ int(fy)) + ((X & 1) ^ int(fx));
+    // Clamp range: the 3x3 same-colour source samples around the one nearest the output centre
+    // (2X + 0.5, 2Y + 0.5), which has the output's parity: window rows and columns 3, 5, 7 plus parity.
+    // Taken from the rows already in registers.
+    const int py = Y & 1, px = X & 1;
+    float b[4] = float[4](0.0, 0.0, 0.0, 0.0);
+    // Scalars, fixed indices: per-output register arrays updated in this loop miscompile on Adreno.
+    float lo0 = 1e30, lo1 = 1e30, lo2 = 1e30, lo3 = 1e30, hi0 = -1e30, hi1 = -1e30, hi2 = -1e30, hi3 = -1e30;
+    for (int ky = 0; ky < 12; ++ky) {
+        const int wy = fy ? 11 - ky : ky;  // window row read for kernel row ky
+        const int row = (2 * r + wy) * SW + 2 * cb;
+        float w[24];
+        for (int k = 0; k < 24; ++k) w[k] = src[row + k];
+        for (int kx = 0; kx < 12; ++kx) {
+            const float kb = sk[q * 144 + ky * 12 + kx];
+            const int o = fx ? 11 - kx : kx;
+            for (int j = 0; j < 4; ++j) b[j] += kb * w[4 * j + o];
+        }
+        const int dy = wy - py;
+        if (dy == 3 || dy == 5 || dy == 7) {
+            float c[19];  // the row's samples of this thread's colour, from window column 3 + px
+            for (int k = 0; k < 19; ++k) c[k] = px == 0 ? w[k + 3] : w[k + 4];
+            lo0 = min(lo0, min(c[0], min(c[2], c[4])));
+            hi0 = max(hi0, max(c[0], max(c[2], c[4])));
+            lo1 = min(lo1, min(c[4], min(c[6], c[8])));
+            hi1 = max(hi1, max(c[4], max(c[6], c[8])));
+            lo2 = min(lo2, min(c[8], min(c[10], c[12])));
+            hi2 = max(hi2, max(c[8], max(c[10], c[12])));
+            lo3 = min(lo3, min(c[12], min(c[14], c[16])));
+            hi3 = max(hi3, max(c[12], max(c[14], c[16])));
+        }
+    }
+    if (Y >= int(pc.oh)) return;
+    const int site = 2 * (Y & 1) + (X & 1);
+    const float gn = 1.0 / pc.gains[site];
+    const float lo[4] = float[4](lo0, lo1, lo2, lo3), hi[4] = float[4](hi0, hi1, hi2, hi3);
+    for (int j = 0; j < 4; ++j) {
+        if (X + 2 * j >= int(pc.ow)) break;
+        imageStore(outW, ivec2(X + 2 * j, Y), uvec4(toCode(clamp(b[j], lo[j], hi[j]) * gn, site)));
+    }
+}

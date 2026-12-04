@@ -1,0 +1,239 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+
+// 17U fast recording path: RAW -> P010 in one dispatch.
+//
+// One thread per 2x2 Bayer cell (the quad demosaic of video_quad_core.glsl),
+// then lens shading, white balance and the HL-off ceiling clamp per pixel. The
+// whole render (camera->AP1, exposure, look, LUT chain, trims) is a per-pixel
+// function of that white-balanced camera RGB, so the host bakes it every frame
+// with the regular video tonemap into a small LUT (log shaper, slices of B
+// stacked vertically) and this shader only samples it. A 2x2 cell is exactly
+// one 4:2:0 chroma sample, so luma and chroma go straight into the encoder
+// buffer, and the cell average is the half-resolution monitor pixel. No
+// full-resolution intermediate image is written or read.
+#ifndef YUV_10BIT
+#define YUV_10BIT 1
+#endif
+#define VIDEO_QT 16
+layout(local_size_x = VIDEO_QT, local_size_y = VIDEO_QT, local_size_z = 1) in;
+#define VIDEO_RAW_IMAGE_BINDING 0
+#define VIDEO_RAW_BUFFER_BINDING 1
+#define VIDEO_LSC_BINDING 3
+#define VIDEO_QUAD_HALF_CACHE 1
+// VIDEO_FAST_WARP: the stabilised variant. Each output pixel samples the sensor at a rotated, sub-pixel shifted
+// position (gyro stabilisation and horizon levelling, geometry/Stabilizer.h), bilinear between demosaiced pixels.
+// The workgroup's RAW tile follows the warped position of its output tile. The tile's cells are demosaiced once into
+// a shared RGB tile and every output pixel interpolates from it: each demosaiced pixel then serves the ~4 output
+// pixels around it instead of being recomputed per tap. The ring around the tile is what costs: with
+// VIDEO_FAST_WARP_TURN (horizon levelling: turn and 1.1x zoom, a pixel moves up to ~4 px inside the tile at 10
+// degrees) it is 3 cells, ~2.4x the GPU work of the plain pass on the 17U; the shift-only variant needs 1 cell.
+#ifdef VIDEO_FAST_WARP
+#ifdef VIDEO_FAST_WARP_TURN
+#define VIDEO_QUAD_CELL_RING 4
+#define VIDEO_RGB_CELL_RING 3
+#else
+#define VIDEO_QUAD_CELL_RING 2
+#define VIDEO_RGB_CELL_RING 1
+#endif
+// The RGB tile reuses the shared memory of the plane and the RAW cache (built into registers first, then written
+// after a barrier), which keeps the workgroup's shared memory near the plain pass's and its occupancy up.
+#define VIDEO_QUAD_SHARED_POOL 1
+#define VIDEO_RGB_SIDE (2 * VIDEO_QT + 4 * VIDEO_RGB_CELL_RING)
+#define VIDEO_QUAD_POOL_EXTRA (VIDEO_RGB_SIDE * VIDEO_RGB_SIDE + VIDEO_RGB_SIDE * VIDEO_RGB_SIDE / 2)
+#define VIDEO_CUSTOM_TILE_BASE 1
+#endif
+
+layout(std140, binding = 2) uniform FastParams {
+    vec4 gains;   // rgb: WB gains; w: common channel ceiling (HL off clamp)
+    vec4 shaper;  // x: toe offset c; y: log2(c); z: 1 / (log2(max + c) - log2(c)); w: LUT size n
+    uvec4 yuv0;   // yOffsetWords, yStrideWords, cOffsetWords, cStrideWords
+    uvec4 yuv1;   // swapUV, monitorEnabled
+    vec4 warp;    // VIDEO_FAST_WARP: scale * cos, scale * sin of the rotation; x, y shift in sensor pixels
+} fp;
+#include "video_quad_core.glsl"
+
+#ifdef VIDEO_FAST_WARP
+// Sensor position sampled for output position o (sensor pixels, centres at +0.5): rotation (and the levelling zoom,
+// scale < 1) about the record crop's centre, then the shift. Image axes: x right, y down; a positive angle turns x towards y.
+vec2 warpSource(vec2 o) {
+    vec2 c = vec2(pc.cropX, pc.cropY) + 0.5 * vec2(pc.outWidth, pc.outHeight);
+    vec2 d = o - c;
+    return c + vec2(fp.warp.x * d.x - fp.warp.y * d.y, fp.warp.y * d.x + fp.warp.x * d.y) + fp.warp.zw;
+}
+
+ivec2 videoTileBase() {
+    vec2 tileCentre = vec2(pc.cropX, pc.cropY) + vec2(gl_WorkGroupID.xy) * float(2 * VIDEO_QT) + float(VIDEO_QT);
+    vec2 sourceCentre = warpSource(tileCentre);
+    // Nearest even position (CFA phase) keeps the tile centred on its source within a pixel.
+    return ivec2(round(sourceCentre * 0.5)) * 2 - ivec2(VIDEO_QT);
+}
+
+const int kRgbCellRing = VIDEO_RGB_CELL_RING;
+const int kRgbRing = 2 * kRgbCellRing;
+const int kRgbSide = 2 * VIDEO_QT + 2 * kRgbRing;
+const int kRgbCells = VIDEO_QT + 2 * kRgbCellRing;
+// Demosaiced camera RGB of the tile plus its ring, in the shared pool once the plane is no longer read: R and G as
+// a half pair per pixel, then B as half pairs along a row.
+const int kRgbWords = kRgbSide * kRgbSide;
+#define RGB_RG(i) videoPool[(i)]
+#define RGB_B(i) videoPool[kRgbWords + (i)]
+const int kRgbPasses = (kRgbCells * kRgbCells + VIDEO_QT * VIDEO_QT - 1) / (VIDEO_QT * VIDEO_QT);
+
+void warpBuildRgb() {
+    // 1. Demosaic this thread's cells (at most kRgbPasses) into registers while the plane and RAW cache are intact.
+    uvec2 packedRG[kRgbPasses][2];
+    uint packedB[kRgbPasses][2];
+    [[unroll]] for (int pass = 0; pass < kRgbPasses; ++pass) {
+        uint index = gl_LocalInvocationIndex + uint(pass * VIDEO_QT * VIDEO_QT);
+        if (index < uint(kRgbCells * kRgbCells)) {
+            ivec2 cell = ivec2(int(index % uint(kRgbCells)), int(index / uint(kRgbCells)));
+            ivec2 origin = gTileBase + 2 * (cell - kRgbCellRing);
+            videoLoadCellPlane(origin);
+            [[unroll]] for (int dy = 0; dy < 2; ++dy) {
+                vec3 left = videoPixelRgb(0, dy, videoCachedAt(origin + ivec2(0, dy)));
+                vec3 right = videoPixelRgb(1, dy, videoCachedAt(origin + ivec2(1, dy)));
+                packedRG[pass][dy] = uvec2(packHalf2x16(left.rg), packHalf2x16(right.rg));
+                packedB[pass][dy] = packHalf2x16(vec2(left.b, right.b));
+            }
+        }
+    }
+    barrier();
+    // 2. Write them over the pool.
+    [[unroll]] for (int pass = 0; pass < kRgbPasses; ++pass) {
+        uint index = gl_LocalInvocationIndex + uint(pass * VIDEO_QT * VIDEO_QT);
+        if (index < uint(kRgbCells * kRgbCells)) {
+            ivec2 cell = ivec2(int(index % uint(kRgbCells)), int(index / uint(kRgbCells)));
+            [[unroll]] for (int dy = 0; dy < 2; ++dy) {
+                int at = (2 * cell.y + dy) * kRgbSide + 2 * cell.x;
+                RGB_RG(at) = packedRG[pass][dy].x;
+                RGB_RG(at + 1) = packedRG[pass][dy].y;
+                RGB_B(at >> 1) = packedB[pass][dy];
+            }
+        }
+    }
+    barrier();
+}
+
+vec3 warpRgbAt(ivec2 q) {
+    ivec2 local = q - gTileBase + ivec2(kRgbRing);
+    int at = local.y * kRgbSide + local.x;
+    vec2 rg = unpackHalf2x16(RGB_RG(at));
+    vec2 b = unpackHalf2x16(RGB_B(at >> 1));
+    return vec3(rg, (at & 1) == 0 ? b.x : b.y);
+}
+#endif
+layout(binding = 4) uniform sampler2D toneLut;  // n x (n * n), RGBA16F, linear filtering
+#if YUV_10BIT
+layout(std430, binding = 5) writeonly buffer EncoderBuffer { uint words[]; } dst;
+#else
+// NV12: a cell owns 16 bits of a 32-bit word (two luma bytes per row, one CbCr
+// pair); the neighbouring cell owns the other half, so the halves are written
+// with atomics that only touch the cell's own bits.
+layout(std430, binding = 5) buffer EncoderBuffer { uint words[]; } dst;
+void putHalf(uint word, uint shift, uint value) {
+    atomicAnd(dst.words[word], ~(0xFFFFu << shift));
+    atomicOr(dst.words[word], (value & 0xFFFFu) << shift);
+}
+#endif
+layout(binding = 6, rgba8) uniform writeonly image2D monitorImage;
+
+const vec3 kLuma = vec3(0.2126, 0.7152, 0.0722);
+
+// The regular WB pass with HL off: sanitize, then clamp every channel to the
+// lowest post-WB channel ceiling.
+vec3 fastWhiteBalance(vec3 camera) {
+    vec3 wb = camera * fp.gains.rgb;
+    bool valid = !any(isnan(wb)) && !any(isinf(wb));
+    wb = valid ? clamp(wb, vec3(0.0), vec3(60000.0)) : vec3(0.0);
+    return min(wb, vec3(fp.gains.w));
+}
+
+vec3 fastTone(vec3 wb) {
+    float n = fp.shaper.w;
+    vec3 s = clamp((log2(wb + fp.shaper.x) - fp.shaper.y) * fp.shaper.z, 0.0, 1.0);
+    vec3 g = s * (n - 1.0);
+    float k0 = floor(g.b);
+    float k1 = min(k0 + 1.0, n - 1.0);
+    float t = g.b - k0;
+    // Within one slice the hardware filters R and G; texel centres keep the
+    // footprint inside the slice. B is interpolated between two slices here.
+    vec2 inv = vec2(1.0 / n, 1.0 / (n * n));
+    vec2 uv = g.rg + 0.5;
+    vec3 a = textureLod(toneLut, vec2(uv.x, uv.y + k0 * n) * inv, 0.0).rgb;
+    vec3 b = textureLod(toneLut, vec2(uv.x, uv.y + k1 * n) * inv, 0.0).rgb;
+    return clamp(mix(a, b, t), 0.0, 1.0);
+}
+
+uint p010(float v, float offset, float range) { return uint(clamp(round(offset + range * v), 0.0, 1023.0)) << 6u; }
+uint u8(float v, float offset, float range) { return uint(clamp(round(offset + range * v), 0.0, 255.0)); }
+
+void main() {
+    videoLoadTile();
+    videoBuildPlane();
+#ifdef VIDEO_FAST_WARP
+    warpBuildRgb();
+#endif
+    ivec2 cell = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outPixel = cell * 2;
+    if (outPixel.x >= int(pc.outWidth) || outPixel.y >= int(pc.outHeight)) return;
+    ivec2 base = ivec2(pc.cropX, pc.cropY) + outPixel;
+#ifdef VIDEO_FAST_WARP
+    // Lens shading once per cell at its warped centre; green averages the two rows' map channels.
+    vec4 shadingWarp = lensShadingGainsAt(warpSource(vec2(base) + 1.0));
+    vec3 warpGain = vec3(shadingWarp.x, 0.5 * (shadingWarp.y + shadingWarp.z), shadingWarp.w);
+#else
+    videoLoadCellPlane(base);
+#endif
+    // Lens shading once per cell: all four map channels at the cell centre (lensShadingGainsAt) instead of three
+    // bilinear lookups per pixel (12 per cell). The cell's pixels are within a pixel of the centre and a grid step
+    // spans hundreds, so the gain differs by far less than a code; green takes the map channel of its row.
+#ifndef VIDEO_FAST_WARP
+    vec4 shading = lensShadingGainsAt(vec2(base) + 0.5);
+#endif
+    float luma[4];
+    vec3 sum = vec3(0.0);
+    [[unroll]] for (int dy = 0; dy < 2; ++dy) {
+        [[unroll]] for (int dx = 0; dx < 2; ++dx) {
+            ivec2 q = base + ivec2(dx, dy);
+#ifdef VIDEO_FAST_WARP
+            vec2 source = warpSource(vec2(q) + 0.5) - 0.5;
+            ivec2 i0 = ivec2(floor(source));
+            vec2 f = source - vec2(i0);
+            vec3 top = mix(warpRgbAt(i0), warpRgbAt(i0 + ivec2(1, 0)), f.x);
+            vec3 bottom = mix(warpRgbAt(i0 + ivec2(0, 1)), warpRgbAt(i0 + ivec2(1, 1)), f.x);
+            vec3 camera = mix(top, bottom, f.y) * warpGain;
+#else
+            vec3 gain = vec3(shading.x, ((q.y & 1) == 0) ? shading.y : shading.z, shading.w);
+            vec3 camera = videoPixelRgb(dx, dy, videoCachedAt(q)) * gain;
+#endif
+            vec3 encoded = fastTone(fastWhiteBalance(camera));
+            luma[dy * 2 + dx] = dot(kLuma, encoded);
+            sum += encoded;
+        }
+    }
+    vec3 average = sum * 0.25;
+    float averageLuma = dot(kLuma, average);
+    vec2 chroma = vec2((average.b - averageLuma) / 1.8556, (average.r - averageLuma) / 1.5748);
+    if (fp.yuv1.x != 0u) chroma = chroma.yx;
+#if YUV_10BIT
+    // P010: 10 significant bits at the top of each 16-bit sample, BT.709 limited range.
+    [[unroll]] for (int r = 0; r < 2; ++r) {
+        uint word = fp.yuv0.x + uint(outPixel.y + r) * fp.yuv0.y + uint(outPixel.x >> 1);
+        dst.words[word] = p010(luma[r * 2], 64.0, 876.0) | (p010(luma[r * 2 + 1], 64.0, 876.0) << 16u);
+    }
+    uint chromaWord = fp.yuv0.z + uint(outPixel.y >> 1) * fp.yuv0.w + uint(outPixel.x >> 1);
+    dst.words[chromaWord] = p010(chroma.x, 512.0, 896.0) | (p010(chroma.y, 512.0, 896.0) << 16u);
+#else
+    // NV12: 8-bit samples, BT.709 limited range; strides and offsets in 32-bit words.
+    uint shift = uint(outPixel.x & 2) * 8u;
+    [[unroll]] for (int r = 0; r < 2; ++r) {
+        uint word = fp.yuv0.x + uint(outPixel.y + r) * fp.yuv0.y + uint(outPixel.x >> 2);
+        putHalf(word, shift, u8(luma[r * 2], 16.0, 219.0) | (u8(luma[r * 2 + 1], 16.0, 219.0) << 8u));
+    }
+    uint chromaWord = fp.yuv0.z + uint(outPixel.y >> 1) * fp.yuv0.w + uint(outPixel.x >> 2);
+    putHalf(chromaWord, shift, u8(chroma.x, 128.0, 224.0) | (u8(chroma.y, 128.0, 224.0) << 8u));
+#endif
+    if (fp.yuv1.y != 0u) imageStore(monitorImage, cell, vec4(average, 1.0));
+}

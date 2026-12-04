@@ -1,0 +1,2917 @@
+#include "camera/NativeCameraController.h"
+#include "camera/JavaCameraDriver.h"
+#include "capture/BurstLimits.h"
+
+#include <android/log.h>
+#include <camera/NdkCameraMetadataTags.h>
+#include <sys/system_properties.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iomanip>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <sstream>
+#include <string_view>
+#include <thread>
+#include <utility>
+
+#include "camera/CameraCallbacks.h"
+#include "camera/CameraControlCapabilities.h"
+#include "camera/CameraDeviceSession.h"
+#include "camera/CameraFocusControls.h"
+#include "camera/FlickerPeriod.h"
+#include "camera/CameraProfileJson.h"
+#include "camera/CameraRequestPipeline.h"
+#include "camera/CameraResultProcessor.h"
+#include "imaging/LoficGrab.h"
+#include "camera/CameraStartLadder.h"
+#include "camera/CameraWhiteBalanceControls.h"
+#include "camera/LensOpticalGroup.h"
+#include "camera/FullSizeSequence.h"
+#include "camera/SessionRecipe.h"
+#include "camera/VendorGatePreset.h"
+#include "camera/SensitivityProbeStartup.h"
+#include "camera/StillFocus.h"
+#include "camera/StillExposureGuard.h"
+#include "camera/ViewfinderExposure.h"
+#include "geometry/OrientationTransform.h"
+#include "metadata/MetadataDiagnostics.h"
+
+namespace rawrcam::camera {
+namespace {
+constexpr const char* kTag = "RawrCamCameraNDK";
+#define CAMI(...) __android_log_print(ANDROID_LOG_INFO, kTag, __VA_ARGS__)
+#define CAME(...) __android_log_print(ANDROID_LOG_ERROR, kTag, __VA_ARGS__)
+
+std::string systemProperty(const char* name) {
+    char value[PROP_VALUE_MAX] = {};
+    __system_property_get(name, value);
+    return value;
+}
+
+// `adb shell setprop debug.rawr.camera_profile generic|<built-in id>|file:<absolute path>`
+// overrides the device's matched built-in profile (and any user lens profile)
+// for bring-up on new devices. A file is a profile JSON the app can read (its own
+// files directory), for running an exact recipe without going through the lens editor.
+const std::string& profileIdFromSetprop() {
+    static const std::string overridden = [] {
+        const std::string value = systemProperty("debug.rawr.camera_profile");
+        return isBuiltInProfileId(value) || value.rfind("file:", 0) == 0 ? value : std::string();
+    }();
+    return overridden;
+}
+
+// The profile named by a file: override; nullopt (with the reason) when it can't be read or parsed.
+std::optional<CameraProfile> profileFromSetpropFile(std::string* error) {
+    const auto& value = profileIdFromSetprop();
+    if (value.rfind("file:", 0) != 0) return std::nullopt;
+    std::ifstream in(value.substr(5));
+    if (!in) {
+        *error = "unreadable " + value.substr(5);
+        return std::nullopt;
+    }
+    std::stringstream text;
+    text << in.rdbuf();
+    return parseCameraProfile(text.str(), error);
+}
+
+ProfileMatch deviceProfileMatch() {
+    return matchBuiltInProfile([](const std::string& name) { return systemProperty(name.c_str()); });
+}
+
+const std::string& activeProfileId(const ProfileMatch& match) {
+    const auto& overridden = profileIdFromSetprop();
+    return isBuiltInProfileId(overridden) ? overridden : match.profileId;
+}
+
+CameraProfile initialProfile(const ProfileMatch& match) {
+    std::string error;
+    if (auto file = profileFromSetpropFile(&error)) return std::move(*file);
+    if (!error.empty()) CAME("CAMERA_PROFILE_FILE_REJECTED %s", error.c_str());
+    return builtInCameraProfile(activeProfileId(match));
+}
+
+std::string describeRoute(const LensRoute& route) { return serializeCameraProfile({"", {route}}); }
+
+}  // namespace
+
+struct NativeCameraController::Impl final : CameraEventSink {
+    explicit Impl(PreviewCallbacks cb)
+        : callbacks(std::move(cb)),
+          ndkCallbacks(*this),
+          requests([this](const std::string& line) { diag(line); }),
+          results([this](const std::string& line) { diag(line); }) {
+        // Unverified: matched a model nobody has tested these lenses on yet.
+        diag("CAMERA_PROFILE_BUILTIN profile=" + builtInMatch.profileId + " model=" + deviceModel +
+             " rule=" + builtInMatch.rule + " verified=" + (builtInMatch.verified ? "true" : "false") +
+             " override=" + (profileIdFromSetprop().empty() ? "none" : profileIdFromSetprop()));
+        publishProfileLocked();
+    }
+    ~Impl() {
+        shutdown();
+        ndkCallbacks.revoke();
+    }
+    CameraDeviceSession deviceSession;
+    PreviewCallbacks callbacks;
+    CameraCallbacks ndkCallbacks;
+    CameraRequestPipeline requests;
+    CameraResultProcessor results;
+
+    CameraControlState control{};
+    CameraFocusControls focusControls;
+    CameraSpotMeteringControls spotMetering;
+    CameraCadencePolicy cadencePolicy;
+    mutable std::mutex mutex;
+    std::condition_variable captureChanged;
+    FullSizeSequence fullSizeSequence;
+    bool preparingFocus = false;
+    std::optional<float> fullSizeFocusDistance;
+    bool retainFullSizeFocus = false;
+    // Preview frames left with the lens held after a single full-size still.
+    int focusHoldFramesLeft = 0;
+    static constexpr int kFocusHoldFrames = 20;
+    static constexpr int kFocusHoldHiddenFrames = 4;
+    // The decision frame submitted before a full-size still, until its result
+    // (or failure) arrives.
+    enum class FullSizeDecision : uint8_t { None, Waiting, Seen, Failed };
+    FullSizeDecision fullSizeDecision = FullSizeDecision::None;
+    // The viewfinder request is replaced (decision request, then nothing) while
+    // full-size stills are in flight (CameraDeviceSession::repeatFullSizeDecision).
+    bool fullSizeDecisionRepeating = false;
+    // Separate-photo-session lenses (CameraDeviceSession::captureFullSizeInPhotoSession): the viewfinder session
+    // is configured again on the control tick once a shot's stills are in, never inside a camera callback (which
+    // keeps the session alive while its close is awaited).
+    bool fullSizeRestorePending = false;
+    bool fullSizeRestoreInProgress = false;
+    int64_t fullSizeLastCompleteMs = 0;
+    // The companion is dropped from the repeating request after the first frame (see startLocked), and again
+    // after a photo session.
+    bool companionDetachAfterStart = false;
+    bool photoSessionBusyLocked() const {
+        return fullSizeRestorePending || fullSizeRestoreInProgress || deviceSession.viewfinderSessionDown();
+    }
+    StillExposureGuard stillExposureGuard;
+    std::function<void()> pendingFocus;
+    std::function<void()> pendingFocusMode;
+    // Bounded retire for worker-driven stop/start-failure paths. Healthy
+    // retires complete in ~0.4s; beyond this the HAL is wedged (fatal device
+    // error with no onClosed) and the caller force-retires instead of
+    // blocking cameraWorker forever.
+    static constexpr std::chrono::milliseconds kStopRetireTimeout{4000};
+    std::chrono::milliseconds stopRetireTimeout() const {
+        const std::string prop = systemProperty("debug.rawr.stop_close_ms");
+        const int ms = prop.empty() ? 1200 : std::atoi(prop.c_str());
+        return std::chrono::milliseconds(std::clamp(ms, 200, 4000));
+    }
+    static constexpr std::chrono::milliseconds kFailedDeviceCloseWait{100};
+    bool active = false;
+    bool starting = false;
+    bool shutDown = false;
+    // A start rejected because the camera service does not list the camera yet (a device still closing after a
+    // forced close: vivo X300 FE, 3x) retries from the control tick every kSelectRetryIntervalMs, not by blocking the
+    // camera lane, until kSelectRetryBudgetMs. Without it nothing retried until the session policy's 8 s stall
+    // watchdog, so the preview stayed dead for 9-17 s. 0 = no retry pending; any stop, lens switch or start ends it.
+    static constexpr int64_t kSelectRetryIntervalMs = 250;
+    static constexpr int64_t kSelectRetryBudgetMs = 15000;
+    int64_t selectRetryNextMs = 0;
+    int64_t selectRetryUntilMs = 0;
+    void clearSelectRetryLocked() {
+        selectRetryNextMs = 0;
+        selectRetryUntilMs = 0;
+    }
+    // Empty or unknown lens ids resolve to the profile's first lens at start.
+    std::string lensId;
+    // Exposure/WB/focus intent each physical camera had when the user left it,
+    // restored on return (1x at ISO 100, tele at ISO 800 stay as they were).
+    std::map<std::string, CameraControlState> controlByCamera;
+    // Shared exposure memory: one set of exposure/WB/focus intent carried across every camera (one body).
+    bool sharedControls = false;
+    // Shared intent restored at app start (the "*" line), before any camera is open.
+    std::optional<CameraControlState> sharedStartIntent;
+    // Built-in profile for this device model until the app supplies the
+    // user's lens profile (setProfile).
+    const std::string deviceModel = systemProperty("ro.product.model");
+    const ProfileMatch builtInMatch = deviceProfileMatch();
+    CameraProfile profile = initialProfile(builtInMatch);
+    std::string preferredCameraId;
+    // cameraId/physicalCameraId routes whose HAL rejected the companion YUV
+    // stream; they start RAW-only for the rest of this process.
+    // Configure-time RAW-only retry for routes the start ladder doesn't cover
+    // (capture-stream routes, whose companion is required).
+    std::set<std::string> rawOnlyRoutes;
+    CameraStartLadder startLadder;
+    // RAW-only lenses kept across launches (CameraStartLadder::rememberedRawOnly).
+    std::string ladderStorePath;
+    std::vector<std::string> ladderStoreSaved;
+    // Generation whose device reported an error (onError): its session's onClosed
+    // only arrives once the device is closed, so retiring it doesn't wait.
+    uint64_t failedDeviceGeneration = 0;
+    // Generation the start ladder watches for its first frame; 0 = none. Lets
+    // per-frame and capture-failure callbacks skip the mutex.
+    std::atomic<uint64_t> ladderGeneration{0};
+    std::string accessRoute = "direct";
+    uint32_t fullSizeBurstLimit = 0;
+    bool fullSizeBurstSequential = false;
+    bool oisEnabledPreference = true;
+    // User preference to bypass Camera2 AE priority; the HAL's advertised
+    // support is kept so the preference can be turned back off live.
+    bool aePriorityDisabledPreference = false;
+    bool halShutterPriority = false;
+    bool halIsoPriority = false;
+    uint8_t antibandingPreference = ACAMERA_CONTROL_AE_ANTIBANDING_MODE_AUTO;
+    NativeCameraController::RawrAeConfig rawrAeConfig;
+    // Frame lane -> camera lane: latest solved pair packed as
+    // exposureNs << 24 | ISO, so a tick never reads a torn pair (0 = none).
+    std::atomic<uint64_t> rawrAePending{0};
+    // Last mains flicker Camera2 detected (1 = 50 Hz, 2 = 60 Hz); sticky,
+    // AE OFF frames may stop reporting it.
+    std::atomic<int32_t> lastSceneFlicker{0};
+    // Flicker period the phone's flicker sensor confirmed (FlickerPeriod.h); 0 = none or not allowed here.
+    std::atomic<int64_t> sensedFlickerPeriodNs{0};
+    mutable std::mutex rawrAeContextMutex;  // never held across camera calls
+    NativeCameraController::RawrAeContext rawrAePublished;
+    int autoMinFpsPreference = 15;
+    int recordingFpsPreference = 0;
+    // Ingress toggle, mirrored from SessionEngine for diagnostics. The bridge
+    // allocation / AHB reader usage is fixed at session configure time, so the
+    // value logged at SELECTION is the one this session configures with —
+    // provided the setter ran before start (guaranteed by the Kotlin
+    // start-gate for the initial sync).
+    bool experimentalZeroCopyEnabled = false;
+    std::atomic<uint64_t> companionDetachGeneration{0};
+    void diag(const std::string& line) {
+        CAMI("%s", line.c_str());
+        if (callbacks.diagnostic) callbacks.diagnostic(line);
+    }
+
+    void setActive(bool value) {
+        std::unique_lock<std::mutex> lock(mutex);
+        if (active == value) return;
+        active = value;
+        if (!active) clearSelectRetryLocked();
+        if (active) {
+            startLocked(lock);
+            return;
+        }
+        // Bounded wait: after a fatal device error (e.g. ERROR_CAMERA_DEVICE
+        // from a stop racing a start) onClosed may never arrive. An
+        // indefinite wait wedged cameraWorker forever -> all later starts
+        // queued behind it never ran -> black viewfinder with live UI until
+        // process restart. Force retirement so the next start recovers.
+        // Rawr 17U fork: the 17U often never reports the session closed on stop (leaving the app): every such stop
+        // waited the whole 4 s, and coming straight back (gallery, home) showed a black viewfinder until then (Nov 29:
+        // CAMERA_STOP_CLOSE_TIMEOUT on most pauses). The device close below ends the session anyway: wait 1.2 s.
+        // debug.rawr.stop_close_ms (200-4000) to tune.
+        if (!retireSessionLocked(lock, stopRetireTimeout(), "CAMERA_STOP")) {
+            forceRetireSessionLocked(lock, "CAMERA_STOP");
+        }
+        teardownCameraResourcesLocked(lock);
+    }
+
+    // A lens switch within one logical camera keeps the device open on the
+    // Galaxy S23 Ultra (SM-S918B), whose HAL refuses to reopen a just-closed camera for
+    // 1.5-3.5 s (Android 17, diagnostics from two users). Everywhere else the device closes
+    // and reopens as before. debug.rawr.keep_device=1 opts another device in, =0 opts out.
+    bool keepDeviceAcrossLensSwitch() const {
+        const std::string prop = systemProperty("debug.rawr.keep_device");
+        if (prop == "0") return false;
+        if (prop == "1") return true;
+        return deviceModel == "SM-S918B";
+    }
+
+    void setLens(const std::string& value) {
+        std::unique_lock<std::mutex> lock(mutex);
+        if (lensId == value) return;
+        startLadder.resetGivenUp();
+        clearSelectRetryLocked();
+
+        const bool restart = active;
+        if (!restart) {
+            lensId = value;
+            return;
+        }
+
+        // Reject any late result from the retiring lens while its session drains.
+        active = false;
+        // A session that won't close (after a device error) is force-retired, as
+        // a stop does: aborting here dropped the switch and left the old session
+        // holding the camera until the stall watchdog fired.
+        if (!retireSessionLocked(lock, std::chrono::seconds(3), "CAMERA_LENS_SWITCH")) {
+            diag("CAMERA_LENS_SWITCH_FORCED from=" + lensId + " to=" + value + " reason=session_close_timeout");
+            forceRetireSessionLocked(lock, "CAMERA_LENS_SWITCH");
+        } else if (keepDeviceAcrossLensSwitch() && preferredCameraId.empty()) {
+            // Same logical camera -> keep the device open, rebuild only the session.
+            const auto from = routeForLens(profile, lensId);
+            const auto to = routeForLens(profile, value);
+            if (from && to && !to->cameraId.empty() && from->cameraId == to->cameraId)
+                deviceSession.keepDeviceForNextOpen(to->cameraId);
+        }
+
+        // Session is now closed or force-retired. It is safe to release the remaining
+        // old-camera resources and create an independent vendor-session context.
+        teardownCameraResourcesLocked(lock);
+        lensId = value;
+        active = true;
+        diag("CAMERA_LENS_SWITCH_RESTART lensId=" + lensId +
+             " generation=" + std::to_string(deviceSession.generation()));
+        startLocked(lock);
+    }
+
+    void publishProfileLocked() {
+        control.capabilities.cameraProfileId = profile.id;
+        control.capabilities.profileLenses.clear();
+        control.capabilities.profileLensGroups.clear();
+        for (const auto& lens : profile.lenses) {
+            control.capabilities.profileLenses.emplace_back(lens.lensId, lens.lensId);
+            control.capabilities.profileLensGroups.push_back(lensOpticalGroup(lens));
+        }
+    }
+
+    // Replaces the lens profile. Restarts the camera only when the running
+    // lens's route actually changed (or the lens is gone).
+    // A profile the app sent could not be applied. The running profile stays; the reason goes to the log
+    // and, through the control state, to the viewfinder, so the user is never left believing it took effect.
+    void rejectProfile(const std::string& error) {
+        std::lock_guard<std::mutex> lock(mutex);
+        profileError = error.empty() ? "invalid lens profile" : error;
+        diag("CAMERA_PROFILE_REJECTED error=" + profileError + " keeping=" + profile.id);
+        CAME("CAMERA_PROFILE_REJECTED error=%s keeping=%s", profileError.c_str(), profile.id.c_str());
+    }
+    std::string profileError;  // guarded by mutex
+
+    bool setProfile(CameraProfile next) {
+        std::unique_lock<std::mutex> lock(mutex);
+        if (!profileIdFromSetprop().empty()) {
+            diag("CAMERA_PROFILE_USER_IGNORED reason=setprop_override profile=" + profile.id);
+            return false;
+        }
+        const auto before = routeForLens(profile, lensId);
+        startLadder.resetGivenUp();
+        profileError.clear();
+        profile = std::move(next);
+        publishProfileLocked();
+        auto after = routeForLens(profile, lensId);
+        if (!after && !profile.lenses.empty()) after = defaultLensRoute(profile);
+        const bool routeChanged = !before || !after || describeRoute(*before) != describeRoute(*after);
+        diag("CAMERA_PROFILE_APPLIED profile=" + profile.id + " lenses=" + std::to_string(profile.lenses.size()) +
+             " lensId=" + lensId + " routeChanged=" + (routeChanged ? "true" : "false"));
+        // One line per lens (logcat truncates long lines): enough to rebuild
+        // the profile JSON from a diagnostics bundle or `adb logcat`.
+        for (const auto& lens : profile.lenses) diag("CAMERA_PROFILE_LENS " + describeRoute(lens));
+        if (!routeChanged || !active || !preferredCameraId.empty()) return true;
+        active = false;
+        if (!retireSessionLocked(lock, std::chrono::seconds(3), "CAMERA_PROFILE_SWITCH")) {
+            diag("CAMERA_PROFILE_SWITCH_FORCED reason=session_close_timeout");
+            forceRetireSessionLocked(lock, "CAMERA_PROFILE_SWITCH");
+        }
+        teardownCameraResourcesLocked(lock);
+        active = true;
+        startLocked(lock);
+        return true;
+    }
+
+    std::optional<LensRoute> selectedRouteLocked() const {
+        auto route = !preferredCameraId.empty() ? std::optional<LensRoute>(routeForCameraId(profile, preferredCameraId))
+                                                : routeForLens(profile, lensId);
+        // `adb shell setprop debug.rawr.raw_format raw10|raw16` forces the
+        // stream format (largest size) to exercise both ingress paths.
+        const std::string forcedFormat = systemProperty("debug.rawr.raw_format");
+        if (route && (forcedFormat == "raw10" || forcedFormat == "raw16")) {
+            route->preferredStream = {
+                forcedFormat == "raw10" ? geometry::RawPixelFormat::Raw10 : geometry::RawPixelFormat::Raw16, 0, 0};
+        }
+        return route;
+    }
+
+    // Long frames are capped by the handheld shutter limit and the manual
+    // gain range; Camera2 AE's own frames may go further with digital gain.
+    static constexpr int64_t kLongFrameMaxNs = 66'666'667;  // OIS keeps 1/15 s sharp
+    static constexpr double kMinLongFrameGainEv = 0.5;
+    // Most a long frame can gain over a frame at (exposure, reported ISO),
+    // in EV; nullopt when unknown (no session, unknown ISO coordinate).
+    std::optional<double> longFrameRoomEvLocked(int64_t exposureTimeNs, int32_t reportedSensitivity) const {
+        if (!deviceSession.hasSession() || !control.capabilities.manualExposureSupported || exposureTimeNs <= 0 ||
+            reportedSensitivity <= 0)
+            return std::nullopt;
+        double sensitivity = reportedSensitivity;
+        if (const auto ratio = results.sensitivityReportedPerRequest(); ratio && *ratio > 0.0)
+            sensitivity /= *ratio;
+        else if (deviceSession.sensorModeOverridden())
+            return std::nullopt;
+        const auto& caps = control.capabilities;
+        const int64_t timeMax = std::max(caps.exposureTimeMinNs, std::min(exposureTimeNs, caps.exposureTimeMaxNs));
+        const int64_t longTimeMax = std::max(timeMax, std::min(kLongFrameMaxNs, caps.exposureTimeMaxNs));
+        const double isoMax = std::max(caps.sensitivityMin, caps.sensitivityMax);
+        return std::log2(double(longTimeMax) * isoMax / (double(exposureTimeNs) * sensitivity));
+    }
+    // Long exposure in flight: tag, length, CLOCK_MONOTONIC ms the press was
+    // submitted (the ring runs from here; -1 = none).
+    bool fullSizeMoreExposures = false;
+    uint64_t fullSizeCaptureSerial = 0;
+    int64_t fullSizeLastExposureTimestamp = 0;
+    std::atomic<uint64_t> longExposureTag{0};
+    std::atomic<int64_t> longExposureNs{0};
+    std::atomic<int64_t> longExposureStartMs{-1};
+    // MONOTONIC ms the press was submitted; the ring runs from here so the
+    // user holds still through the sensor-switch queue, not just the exposure.
+    std::atomic<int64_t> longExposureSubmitMs{-1};
+    // Predicted hold (queue + exposure + readout) the ring fills over. The
+    // started callback can arrive a full exposure late (HAL reports at
+    // readout), so the total starts as queue-estimate + exposure + readout and
+    // is corrected to the true total once the sensor timestamp is known. The
+    // ring never jumps backwards: only the denominator changes.
+    std::atomic<int64_t> longExposureTotalMs{0};
+    // EMA of submit-to-exposure-start (sensor switch + preview drain, ~0.6 s
+    // at 15 fps on V2562); seeds the predicted total for the next capture.
+    std::atomic<int64_t> longExposureQueueEstMs{600};
+    // Tagged frames still to come before the cue ends (a full-size burst has several).
+    std::atomic<int32_t> longExposureFramesLeft{0};
+    // A burst's frames go to the ZSL ring through the preview submit, which
+    // drops hidden frames: only a single long frame freezes the viewfinder.
+    std::atomic<bool> longExposureHidesPreview{true};
+    // Frames the long exposure submitted: only the first start samples the queue.
+    std::atomic<int32_t> longExposureCount{0};
+    // The cue ends when the sensor is done with the last tagged frame, not at
+    // its result: vivo's 200 MP main-camera result comes ~4 s after the
+    // exposure (HAL processing), and the user need not hold still for that.
+    std::atomic<int32_t> longExposureStartsLeft{0};
+    std::atomic<int64_t> longExposureEndMs{-1};
+    static constexpr int64_t kReadoutMarginMs = 150;  // after the last frame's exposure
+    // EMA of the gap a burst leaves between one frame's exposure end and the
+    // next one's start, measured from sensor timestamps: ~20 ms on the
+    // viewfinder stream, 1-2 s between 200 MP stills. [0] viewfinder stream,
+    // [1] capture stream (full size).
+    std::array<std::atomic<int64_t>, 2> longExposureGapEstMs{150, 150};
+    // Exposure start of the burst's previous frame (MONOTONIC ms; -1 none).
+    std::atomic<int64_t> longExposureLastStartMs{-1};
+    std::atomic<int32_t> longExposureGapSlot{0};
+    int64_t burstGapEstMs(bool photoStream) const {
+        return longExposureGapEstMs[photoStream ? 1 : 0].load(std::memory_order_relaxed);
+    }
+    std::atomic<int> lastLongExposureHonored{-1};  // -1 none yet, 0 shortened, 1 honored
+    std::chrono::steady_clock::time_point longExposureSubmitted{};
+    static int64_t monotonicMs() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    }
+    // CLOCK_BOOTTIME (sensor/sensor-timestamp domain) for converting capture
+    // timestamps to the MONOTONIC domain the UI renders.
+    static int64_t bootMs() {
+        struct timespec ts {};
+        clock_gettime(CLOCK_BOOTTIME, &ts);
+        return int64_t(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
+    }
+    std::optional<NativeCameraController::LongExposure> deferredCaptureExposureLocked() const {
+        if (!deviceSession.session() || !control.capabilities.manualExposureSupported) return std::nullopt;
+        const auto& caps = control.capabilities;
+        const int64_t shutter = std::clamp(control.requestedExposureTimeNs, caps.exposureTimeMinNs,
+                                           std::max(caps.exposureTimeMinNs, caps.exposureTimeMaxNs));
+        if (!deferredLongExposure(shutter)) return std::nullopt;
+        const int32_t isoMin = std::max(1, caps.sensitivityMin);
+        const int32_t isoMax = std::max(isoMin, caps.sensitivityMax);
+        if (control.exposureMode == ExposureControlMode::Manual)
+            return NativeCameraController::LongExposure{shutter,
+                                                        std::clamp(control.requestedSensitivity, isoMin, isoMax)};
+        // rawr S: the viewfinder runs the capped shutter at the solved
+        // exposure; the capture keeps that exposure at the user's shutter.
+        if (control.exposureMode == ExposureControlMode::ShutterPriority && control.rawrAeActive &&
+            control.rawrAeExposureTimeNs > 0 && control.rawrAeSensitivity > 0) {
+            const double product = double(control.rawrAeExposureTimeNs) * double(control.rawrAeSensitivity);
+            const auto iso = int32_t(std::clamp<double>(std::llround(product / double(shutter)), isoMin, isoMax));
+            return NativeCameraController::LongExposure{shutter, iso};
+        }
+        return std::nullopt;
+    }
+    std::optional<NativeCameraController::LongExposure> deferredCaptureExposure() const {
+        std::lock_guard<std::mutex> lock(mutex);
+        return deferredCaptureExposureLocked();
+    }
+    // Full-size stills of a capture-stream route at the viewfinder's exposure.
+    bool captureFullSize(uint64_t requestId, uint32_t count, bool retainFocus, bool moreExposures) {
+        std::unique_lock<std::mutex> lock(mutex);
+        // Queue the whole burst as one sequence. Only an unrelated capture is
+        // blocked while that sequence remains unresolved.
+        if (requestId == 0 || count == 0 || count > capture::kMaxBurstFrames || fullSizeSequence.busy() || fullSizeSequence.failed() ||
+            fullSizeRestorePending || fullSizeRestoreInProgress || !deviceSession.hasCaptureStream())
+            return false;
+        const auto generation = deviceSession.generation();
+        if (!fullSizeSequence.begin(generation, requestId)) return false;
+        fullSizeMoreExposures = moreExposures;
+        ++fullSizeCaptureSerial;
+        fullSizeLastExposureTimestamp = 0;
+        longExposureEndMs.store(-1, std::memory_order_relaxed);
+        preparingFocus = true;
+        retainFullSizeFocus = retainFocus;
+        const auto valid = [&] {
+            return !fullSizeSequence.failed() && generation == deviceSession.generation() && active;
+        };
+        const auto abandon = [&] {
+            // A photo session releases the lock while sessions close: a stop or restart may own this generation now.
+            if (generation != deviceSession.generation() || !active) return false;
+            fullSizeSequence.abandonPreparation();
+            fullSizeMoreExposures = false;
+            fullSizeLastExposureTimestamp = 0;
+            if (deviceSession.viewfinderSessionDown()) {
+                // Failing here, the tick tries again and restarts the device if that fails too.
+                if (!restoreViewfinderSessionLocked(lock) && generation == deviceSession.generation() && active)
+                    fullSizeRestorePending = true;
+                if (generation != deviceSession.generation() || !active) return false;
+            } else {
+                restoreViewfinderLocked();
+            }
+            preparingFocus = false;
+            fullSizeFocusDistance.reset();
+            retainFullSizeFocus = false;
+            captureChanged.notify_all();
+            return false;
+        };
+        // Observe the existing preview AF. Shutter must not switch repeating
+        // requests to MF, issue START/CANCEL, or refocus after the still.
+        // Every request in the burst uses the same focus plan. Capture proceeds
+        // without waiting for an AF scan or manual lens movement to settle.
+        if (!valid()) return abandon();
+        if (!fullSizeFocusDistance) {
+            if (control.capabilities.manualFocusSupported) {
+                if (control.focusMode == FocusControlMode::Manual)
+                    fullSizeFocusDistance = requestedFocusDiopters(control);
+                else if (control.appliedFocusDistance)
+                    fullSizeFocusDistance = *control.appliedFocusDistance;
+            }
+        }
+        // This copy belongs only to the still; preview controls remain untouched.
+        auto stillControl = control;
+        stillControl.viewfinderFocusHold.reset();  // the still uses its own focus plan
+        stillControl.stillFocusDistance = fullSizeFocusDistance;
+        diag("CAMERA_STILL_FOCUS tag=" + std::to_string(requestId) + " epoch=" + std::to_string(control.focusEpoch) +
+             " mode=" + std::to_string(int(control.focusMode)) +
+             " distance=" + std::to_string(fullSizeFocusDistance.value_or(0)) +
+             " observed=" + std::to_string(control.appliedFocusDistance.value_or(-1)) +
+             " timestampNs=" + std::to_string(control.focusTimestampNs) +
+             " ageMs=" + std::to_string(monotonicMs() - control.focusObservedAtMs));
+        preparingFocus = false;
+        CameraRequestPipeline::BracketExposure e{};
+        // Past the viewfinder cap, the stills take the capture's own pair.
+        if (const auto deferred = deferredCaptureExposureLocked()) {
+            e = {deferred->exposureTimeNs, deferred->sensitivity};
+        } else if (control.exposureMode == ExposureControlMode::Manual) {
+            e = {control.requestedExposureTimeNs, control.requestedSensitivity};
+        } else if (control.rawrAeActive && control.rawrAeExposureTimeNs > 0 && control.rawrAeSensitivity > 0) {
+            e = {control.rawrAeExposureTimeNs, control.rawrAeSensitivity};
+        } else if (control.appliedExposureTimeNs && control.appliedSensitivity) {
+            e = {*control.appliedExposureTimeNs, *control.appliedSensitivity};
+        }
+        // With levels the viewfinder's black floor confirms, the still takes that checked frame's exposure. Unconfirmed
+        // or mismatched levels never cancel the still: it goes out with the normal exposure and the log says so, since
+        // a full-size frame with a doubtful exposure is still evidence and a cancelled one is none.
+        if (deviceSession.cameraContext()->guardStillExposure && control.exposureMode != ExposureControlMode::Manual) {
+            const auto checked = stillExposureGuard.checked(generation, monotonicMs());
+            const auto measured = checked ? StillExposureGuard::requestExposure(*checked,
+                results.sensitivityReportedPerRequest().value_or(1.0),
+                control.exposureMode == ExposureControlMode::ShutterPriority ? control.requestedExposureTimeNs : 0,
+                control.exposureMode == ExposureControlMode::IsoPriority ? control.requestedSensitivity : 0)
+                                          : std::nullopt;
+            if (measured) {
+                e = {measured->exposureTimeNs, measured->sensitivity};
+                diag("CAMERA_STILL_EXPOSURE_CHECK timestampNs=" + std::to_string(checked->timestampNs) + " levels=consistent");
+            } else {
+                diag("CAMERA_STILL_EXPOSURE_CHECK levels=unverified tag=" + std::to_string(requestId) +
+                     " exposure=normal " + stillExposureGuard.describe(generation, monotonicMs()));
+            }
+        }
+        if (e.exposureTimeNs <= 0 || e.sensitivity <= 0) {
+            diag("CAMERA_FULL_SIZE_SUBMIT sent=0 reason=no_exposure tag=" + std::to_string(requestId));
+            return abandon();
+        }
+        // The HAL keeps its last full-size/binned choice until a decision frame
+        // (see CameraDeviceSession::repeatFullSizeDecision): repeat it until
+        // one is in, then nothing repeats until the stills are in. A missing
+        // result still takes the still: a binned answer is caught when the
+        // frame comes in.
+        const bool photoSession = deviceSession.separatePhotoSession();
+        if (!photoSession && deviceSession.hasFullSizeDecision()) {
+            fullSizeDecision = FullSizeDecision::Waiting;
+            const bool decisionSent = deviceSession.repeatFullSizeDecision(
+                requests, control, metadata::kFullSizeDecisionRequestId,
+                [this](const std::string& line) { diag(line); });
+            fullSizeDecisionRepeating = decisionSent;
+            const bool answered =
+                decisionSent && captureChanged.wait_for(lock, std::chrono::milliseconds(2000), [&] {
+                    return !valid() || fullSizeDecision != FullSizeDecision::Waiting;
+                });
+            diag("CAMERA_FULL_SIZE_DECISION tag=" + std::to_string(requestId) +
+                 " sent=" + std::to_string(decisionSent ? 1 : 0) +
+                 " result=" + (fullSizeDecision == FullSizeDecision::Seen     ? "seen"
+                               : fullSizeDecision == FullSizeDecision::Failed ? "failed"
+                               : answered                                     ? "invalid"
+                                                                              : "timeout"));
+            fullSizeDecision = FullSizeDecision::None;
+            if (!valid()) return abandon();
+            if (fullSizeDecisionRepeating) (void)deviceSession.stopRepeating([this](const std::string& line) { diag(line); });
+        }
+        if (!photoSession && deviceSession.stopViewfinderForPhotos() && !fullSizeDecisionRepeating) {
+            if (!deviceSession.stopRepeating([this](const std::string& line) { diag(line); })) return abandon();
+            fullSizeDecisionRepeating = true;  // Existing completion/abandon path restores the viewfinder.
+        }
+        const std::vector<CameraRequestPipeline::BracketExposure> exposures(count, e);
+        // The ring runs from the press over queue + exposure + readout: the
+        // started callback can arrive a full exposure late, so waiting for it
+        // would show a spinner through the whole exposure and flash the ring.
+        const int64_t submitMs = monotonicMs();
+        longExposureTag.store(requestId, std::memory_order_relaxed);
+        longExposureNs.store(e.exposureTimeNs, std::memory_order_relaxed);
+        longExposureFramesLeft.store(int32_t(count), std::memory_order_relaxed);
+        longExposureStartsLeft.store(int32_t(count), std::memory_order_relaxed);
+        longExposureCount.store(int32_t(count), std::memory_order_relaxed);
+        longExposureLastStartMs.store(-1, std::memory_order_relaxed);
+        longExposureHidesPreview.store(true, std::memory_order_relaxed);
+        longExposureGapSlot.store(1, std::memory_order_relaxed);
+        longExposureEndMs.store(-1, std::memory_order_relaxed);
+        longExposureSubmitMs.store(submitMs, std::memory_order_relaxed);
+        longExposureStartMs.store(submitMs, std::memory_order_relaxed);
+        longExposureTotalMs.store(
+            longExposureQueueEstMs.load(std::memory_order_relaxed) + int64_t(count) * (e.exposureTimeNs / 1000000) +
+                int64_t(count - 1) * burstGapEstMs(true) + kReadoutMarginMs,
+            std::memory_order_relaxed);
+        longExposureSubmitted = std::chrono::steady_clock::now();
+        // The still queues behind the in-flight preview requests (~0.6 s at
+        // 15 fps on V2562). abortCaptures would skip them, but the camera then
+        // hands out new buffers, which the RAW import and descriptor caches
+        // can't absorb shot after shot.
+        const bool sent =
+            photoSession ? deviceSession.captureFullSizeInPhotoSession(lock, requests, stillControl, exposures, requestId,
+                                                                       [this](const std::string& line) { diag(line); })
+                         : deviceSession.captureFullSize(requests, stillControl, exposures, requestId,
+                                                         [this](const std::string& line) { diag(line); });
+        if (photoSession && !valid()) {
+            // The lock was released while the viewfinder session closed; a stop or failure owns the state now.
+            longExposureTag.store(0, std::memory_order_relaxed);
+            longExposureStartMs.store(-1, std::memory_order_relaxed);
+            longExposureSubmitMs.store(-1, std::memory_order_relaxed);
+            return false;
+        }
+        if (!sent) {
+            longExposureTag.store(0, std::memory_order_relaxed);
+            longExposureStartMs.store(-1, std::memory_order_relaxed);
+            longExposureSubmitMs.store(-1, std::memory_order_relaxed);
+            abandon();
+        } else {
+            fullSizeSequence.submitted(requests.lastCaptureSequence(), monotonicMs(), e.exposureTimeNs, count);
+        }
+        diag("CAMERA_FULL_SIZE_SUBMIT sent=" + std::to_string(sent ? 1 : 0) + " tag=" + std::to_string(requestId) +
+             " count=" + std::to_string(count) + " exposureNs=" + std::to_string(e.exposureTimeNs) +
+             " iso=" + std::to_string(e.sensitivity));
+        return sent;
+    }
+    bool waitFullSizeIdle(int64_t timeoutMs) {
+        std::unique_lock<std::mutex> lock(mutex);
+        return captureChanged.wait_for(lock, std::chrono::milliseconds(timeoutMs), [&] {
+            return (!fullSizeSequence.busy() && !fullSizeRestorePending && !fullSizeRestoreInProgress) ||
+                   fullSizeSequence.failed();
+        }) && !fullSizeSequence.failed();
+    }
+    bool hasFullSizeCapture() const {
+        std::lock_guard<std::mutex> lock(mutex);
+        return deviceSession.hasCaptureStream();
+    }
+
+    bool captureLongExposure(uint64_t requestId, NativeCameraController::LongExposure* submitted, uint32_t count) {
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto pair = deferredCaptureExposureLocked();
+        if (!pair || requestId == 0 || count == 0 || count > capture::kMaxBurstFrames || !deviceSession.request())
+            return false;
+        longExposureTag.store(requestId, std::memory_order_relaxed);
+        longExposureNs.store(pair->exposureTimeNs, std::memory_order_relaxed);
+        longExposureFramesLeft.store(int32_t(count), std::memory_order_relaxed);
+        longExposureStartsLeft.store(int32_t(count), std::memory_order_relaxed);
+        longExposureCount.store(int32_t(count), std::memory_order_relaxed);
+        longExposureLastStartMs.store(-1, std::memory_order_relaxed);
+        longExposureHidesPreview.store(count == 1, std::memory_order_relaxed);
+        longExposureGapSlot.store(0, std::memory_order_relaxed);
+        longExposureEndMs.store(-1, std::memory_order_relaxed);
+        // Ring runs from the press (see captureFullSize): the started callback
+        // can arrive a full exposure late.
+        const int64_t submitMs = monotonicMs();
+        longExposureSubmitMs.store(submitMs, std::memory_order_relaxed);
+        longExposureStartMs.store(submitMs, std::memory_order_relaxed);
+        longExposureTotalMs.store(
+            longExposureQueueEstMs.load(std::memory_order_relaxed) +
+                int64_t(count) * (pair->exposureTimeNs / 1000000) + int64_t(count - 1) * burstGapEstMs(false) +
+                kReadoutMarginMs,
+            std::memory_order_relaxed);
+        longExposureSubmitted = std::chrono::steady_clock::now();
+        const std::vector<CameraRequestPipeline::BracketExposure> exposures(
+            count, CameraRequestPipeline::BracketExposure{pair->exposureTimeNs, pair->sensitivity});
+        const bool sent = requests.captureBracket(deviceSession.session(), deviceSession.request(), control, exposures, requestId);
+        diag("CAMERA_LONG_EXPOSURE_SUBMIT sent=" + std::to_string(sent ? 1 : 0) + " tag=" + std::to_string(requestId) +
+             " count=" + std::to_string(count) +
+             " exposureNs=" + std::to_string(pair->exposureTimeNs) + " iso=" + std::to_string(pair->sensitivity) +
+             " advertisedMaxNs=" + std::to_string(control.capabilities.advertisedExposureTimeMaxNs));
+        if (!sent) {
+            longExposureTag.store(0, std::memory_order_relaxed);
+            longExposureStartMs.store(-1, std::memory_order_relaxed);
+            longExposureSubmitMs.store(-1, std::memory_order_relaxed);
+            return false;
+        }
+        if (submitted) *submitted = *pair;
+        return true;
+    }
+    std::optional<double> longFrameRoomEv() const {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!control.appliedExposureTimeNs || !control.appliedSensitivity) return std::nullopt;
+        return longFrameRoomEvLocked(*control.appliedExposureTimeNs, *control.appliedSensitivity);
+    }
+
+    bool captureExposureBracket(uint64_t requestId, int64_t baseExposureTimeNs, int32_t baseReportedSensitivity,
+                                const std::vector<float>& evOffsets) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!deviceSession.hasSession() || !deviceSession.request() || !control.capabilities.manualExposureSupported ||
+            baseExposureTimeNs <= 0 || baseReportedSensitivity <= 0 || evOffsets.empty()) {
+            diag("CAMERA_BRACKET_REJECTED session=" + std::to_string(deviceSession.hasSession() ? 1 : 0) +
+                 " manual=" + std::to_string(control.capabilities.manualExposureSupported ? 1 : 0));
+            return false;
+        }
+        // CaptureResult ISO -> request coordinate (a vendor sensor mode may
+        // report a different scale, e.g. DCG; same conversion as the M/I seed).
+        int32_t sensitivity = baseReportedSensitivity;
+        if (const auto ratio = results.sensitivityReportedPerRequest(); ratio && *ratio > 0.0) {
+            sensitivity = static_cast<int32_t>(std::llround(baseReportedSensitivity / *ratio));
+        } else if (deviceSession.sensorModeOverridden()) {
+            diag("CAMERA_BRACKET_REJECTED reportedPerRequest=unavailable sensorModeKeys=on");
+            return false;
+        }
+        const auto& caps = control.capabilities;
+        const int32_t isoMin = caps.sensitivityMin, isoMax = std::max(caps.sensitivityMin, caps.sensitivityMax);
+        const int64_t timeMin = caps.exposureTimeMinNs;
+        // Never longer than the preview frame (motion blur, capture time).
+        const int64_t timeMax = std::max(timeMin, std::min(baseExposureTimeNs, caps.exposureTimeMaxNs));
+        // Long frames may exceed it, up to a handheld limit.
+        const int64_t longTimeMax = std::max(timeMax, std::min(kLongFrameMaxNs, caps.exposureTimeMaxNs));
+        std::vector<CameraRequestPipeline::BracketExposure> exposures;
+        // Long frames the shutter/gain limits leave nearly as dark as the
+        // burst add little shadow signal but still cost the user a 15 fps
+        // hold: skip them (the merge stays a uniform burst merge). The shutter
+        // usually checks first (longFrameRoomEv) and freezes a longer burst.
+        double bestLongEv = 0.0;
+        bool anyLong = false;
+        for (const float ev : evOffsets) {
+            if (ev > 0.0f) {
+                // Longer shutter first at the reference gain (more light, not
+                // more gain), then gain for what the handheld limit leaves.
+                const double target = double(baseExposureTimeNs) * double(sensitivity) * std::exp2(ev);
+                const int32_t baseIso = std::clamp(sensitivity, isoMin, isoMax);
+                const int64_t time =
+                    std::clamp<int64_t>(std::llround(target / double(baseIso)), timeMin, longTimeMax);
+                const auto iso = static_cast<int32_t>(
+                    std::clamp<double>(std::round(target / double(time)), double(isoMin), double(isoMax)));
+                exposures.push_back({time, iso});
+                anyLong = true;
+                bestLongEv = std::max(bestLongEv, std::log2(double(time) * double(iso) /
+                                                            (double(baseExposureTimeNs) * double(sensitivity))));
+                continue;
+            }
+            // Lower gain first, down to base ISO: at high ISO highlights clip
+            // in the gain stage, so the same shutter at lower gain keeps all
+            // the light and only adds headroom. A shorter shutter takes the
+            // rest. The preview ISO may exceed the manual maximum (AE digital
+            // gain), so the product, not the ISO, is matched.
+            const double target = double(baseExposureTimeNs) * double(sensitivity) * std::exp2(ev);
+            const auto iso = static_cast<int32_t>(std::clamp<double>(
+                std::round(target / double(timeMax)), double(isoMin), double(isoMax)));
+            const int64_t time = std::clamp<int64_t>(std::llround(target / double(iso)), timeMin, timeMax);
+            exposures.push_back({time, iso});
+        }
+        if (anyLong && bestLongEv < kMinLongFrameGainEv) {
+            char gain[16];
+            std::snprintf(gain, sizeof(gain), "%.2f", bestLongEv);
+            diag(std::string("CAMERA_BRACKET_SKIPPED longEv=") + gain + " limit=exposure");
+            return false;
+        }
+        return requests.captureBracket(deviceSession.session(), deviceSession.request(), control, exposures, requestId);
+    }
+
+    // Calibration is part of lens startup, before any preview is published.
+    SensitivityProbeStartup sensitivityStartup;
+    bool sensitivityCalibrationWanted = false;
+    // Reported/requested ISO ratios already measured, per camera, lens,
+    // profile and the exact session keys applied: the ratio belongs to the
+    // sensor mode those keys select, so editing a key value re-probes. A
+    // device constant otherwise: later sessions skip the probe.
+    std::map<std::string, double> sensitivityRatioCache;
+    std::string sensitivityCacheKeyLocked() const {
+        const auto& context = deviceSession.cameraContext();
+        if (!context || !deviceSession.sensorModeOverridden()) return {};
+        std::string key = context->cameraId + "/" + context->lensId + "/" + profile.id;
+        if (const auto route = selectedRouteLocked()) {
+            std::ostringstream keys;
+            keys.precision(17);
+            for (const auto& setting : route->vendorKeys) {
+                if (!setting.enabled || !keyAppliesIn(setting.scope, CameraKeySetting::Scope::Session)) continue;
+                keys << '|' << setting.tag << '=';
+                for (std::size_t i = 0; i < setting.values.size(); ++i) keys << (i ? "," : "") << setting.values[i];
+            }
+            key += keys.str();
+        }
+        return key;
+    }
+    // Saved across launches so the probe runs once per camera, ever.
+    std::string sensitivityStorePath;
+    void loadSensitivityStoreLocked() {
+        std::ifstream in(sensitivityStorePath);
+        std::string key;
+        double ratio = 0.0;
+        while (in >> std::quoted(key) >> ratio)
+            if (std::isfinite(ratio) && ratio > 0.0) sensitivityRatioCache[key] = ratio;
+    }
+    void loadLadderStoreLocked() {
+        std::ifstream in(ladderStorePath);
+        std::string key;
+        while (in >> std::quoted(key))
+            if (!key.empty()) startLadder.restoreRawOnly(key);
+        ladderStoreSaved = startLadder.rememberedRawOnly();
+        if (!ladderStoreSaved.empty())
+            diag("CAMERA_START_LADDER_RESTORED rawOnlyLenses=" + std::to_string(ladderStoreSaved.size()));
+    }
+    void syncLadderStoreLocked() {
+        if (ladderStorePath.empty()) return;
+        auto remembered = startLadder.rememberedRawOnly();
+        if (remembered == ladderStoreSaved) return;
+        const std::string temp = ladderStorePath + ".tmp";
+        {
+            std::ofstream out(temp, std::ios::trunc);
+            for (const auto& key : remembered) out << std::quoted(key) << '\n';
+            if (!out) return;
+        }
+        if (std::rename(temp.c_str(), ladderStorePath.c_str()) != 0) return;
+        ladderStoreSaved = std::move(remembered);
+        diag("CAMERA_START_LADDER_STORED rawOnlyLenses=" + std::to_string(ladderStoreSaved.size()));
+    }
+    void saveSensitivityStoreLocked() const {
+        if (sensitivityStorePath.empty()) return;
+        const std::string temp = sensitivityStorePath + ".tmp";
+        {
+            std::ofstream out(temp, std::ios::trunc);
+            out.precision(9);
+            for (const auto& [key, ratio] : sensitivityRatioCache) out << std::quoted(key) << ' ' << ratio << '\n';
+            if (!out) return;
+        }
+        std::rename(temp.c_str(), sensitivityStorePath.c_str());
+    }
+    // Seeds this session from the cache, or records a fresh measurement.
+    void syncSensitivityCacheLocked() {
+        const std::string key = sensitivityCacheKeyLocked();
+        if (key.empty()) return;
+        if (const auto measured = results.sensitivityReportedPerRequest()) {
+            auto& cached = sensitivityRatioCache[key];
+            if (std::abs(cached - *measured) > 1e-6) {
+                cached = *measured;
+                saveSensitivityStoreLocked();
+            }
+        } else if (const auto it = sensitivityRatioCache.find(key); it != sensitivityRatioCache.end()) {
+            results.seedSensitivityRatio(it->second);
+            diag("CAMERA_SENSITIVITY_RATIO_CACHED ratio=" + std::to_string(it->second));
+        }
+    }
+    bool sensitivityProbeEligibleLocked() const {
+        // rawr AE needs the coordinate too: it refuses to run without it.
+        return rawrAeConfig.enabled && deviceSession.sensorModeOverridden() &&
+               control.capabilities.manualExposureSupported && !control.videoMode && control.recordingFps <= 0;
+    }
+    bool probeSensitivityCoordinateLocked() {
+        if (!control.appliedExposureTimeNs || *control.appliedExposureTimeNs <= 0) return false;
+        const int64_t exposure =
+            std::clamp(*control.appliedExposureTimeNs, control.capabilities.exposureTimeMinNs,
+                       std::max(control.capabilities.exposureTimeMinNs, control.capabilities.exposureTimeMaxNs));
+        const auto& caps = control.capabilities;
+        // Geometric midpoint avoids the manual endpoints that can be clamped.
+        const int32_t probeIso = static_cast<int32_t>(std::llround(
+            std::sqrt(double(std::max(1, caps.sensitivityMin)) * double(std::max(1, caps.advertisedSensitivityMax)))));
+        const bool sent = requests.captureBracket(deviceSession.session(), deviceSession.request(), control,
+                                                  {{exposure, probeIso}}, metadata::kSensitivityProbeRequestId);
+        diag(std::string("CAMERA_SENSITIVITY_PROBE sent=") + (sent ? "1" : "0") + " exposureNs=" +
+             std::to_string(exposure) + " iso=" + std::to_string(probeIso));
+        return sent;
+    }
+
+    void restartForSensitivityCalibrationLocked(std::unique_lock<std::mutex>& lock) {
+        syncSensitivityCacheLocked();
+        if (!active || starting || !sensitivityStartup.finished() || !sensitivityProbeEligibleLocked() ||
+            results.sensitivityReportedPerRequest()) return;
+        // Enabling bracket mode after preview appeared must use a new startup,
+        // never insert a calibration flash into the running viewfinder.
+        active = false;
+        if (!retireSessionLocked(lock, kStopRetireTimeout, "CAMERA_CALIBRATION_RESTART")) {
+            forceRetireSessionLocked(lock, "CAMERA_CALIBRATION_RESTART");
+        }
+        teardownCameraResourcesLocked(lock);
+        active = true;
+        startLocked(lock);
+    }
+
+    bool submitRepeatingLocked() {
+        if (fullSizeSequence.failed() || (fullSizeSequence.busy() && !preparingFocus)) return false;
+        if (deviceSession.viewfinderSessionDown()) return false;
+        publishHeadroomLocked();
+        // AF triggers go out once, as a one-shot copy after the repeating
+        // request (which keeps the new AF mode / region at IDLE).
+        auto metering = meteringRequestLocked();
+        const auto trigger = metering.trigger;
+        metering.trigger = CameraFocusTrigger::Idle;
+        const bool submitted = requests.submit(deviceSession.session(), deviceSession.request(), control, metering);
+        if (submitted && trigger != CameraFocusTrigger::Idle) {
+            if (requests.captureAfTrigger(deviceSession.session(), deviceSession.request(), control, trigger))
+                focusControls.finishTrigger();
+            else
+                diag(std::string("CAMERA_AF_TRIGGER_FAILED trigger=") +
+                     (trigger == CameraFocusTrigger::Start ? "start" : "cancel"));
+        }
+        return submitted;
+    }
+
+    // Separate photo session: configures the viewfinder session again with the current controls. Releases the lock
+    // while the photo session closes.
+    bool restoreViewfinderSessionLocked(std::unique_lock<std::mutex>& lock) {
+        const auto generation = deviceSession.generation();
+        fullSizeDecisionRepeating = false;
+        if (!deviceSession.restoreViewfinderSession(lock, control, meteringRequestLocked(),
+                                                    [this](const std::string& line) { diag(line); }))
+            return false;
+        if (generation != deviceSession.generation() || !active) return false;
+        fullSizeRestorePending = false;
+        // The restored session targets the companion again: drop it after its first frame, as after the start.
+        // Kept on every frame, it holds each capture result back and the preview pairer drops frames.
+        if (companionDetachAfterStart) companionDetachGeneration.store(generation, std::memory_order_release);
+        const bool sent = submitRepeatingLocked();
+        diag(std::string("CAMERA_FULL_SIZE_VIEWFINDER_RESTORED session=1 sent=") + (sent ? "1" : "0"));
+        return true;
+    }
+
+    // Back to the normal viewfinder request after full-size stills.
+    void restoreViewfinderLocked() {
+        if (!fullSizeDecisionRepeating) return;
+        fullSizeDecisionRepeating = false;
+        diag(std::string("CAMERA_FULL_SIZE_VIEWFINDER_RESTORED sent=") + (submitRepeatingLocked() ? "1" : "0"));
+    }
+
+    CameraMeteringRequest meteringRequestLocked() const {
+        return focusControls.request(spotMetering.region(
+            control, deviceSession.cameraContext() ? &deviceSession.cameraContext()->geometry : nullptr));
+    }
+
+    void rollbackCameraStartLocked(std::unique_lock<std::mutex>& lock, const std::string& reason) {
+        active = false;
+        starting = false;
+        clearSelectRetryLocked();
+        if (deviceSession.hasSession()) {
+            if (!retireSessionLocked(lock, kStopRetireTimeout, "CAMERA_START_FAILURE"))
+                forceRetireSessionLocked(lock, "CAMERA_START_FAILURE");
+        } else
+            deviceSession.rollbackUnacceptedContext();
+        teardownCameraResourcesLocked(lock);
+        diag("CAMERA_NDK_START_ROLLBACK reason=" + reason);
+    }
+
+    void startLocked(std::unique_lock<std::mutex>& lock) {
+        if (!active || deviceSession.hasDevice() || starting || shutDown) return;
+        fullSizeSequence.reset();
+        fullSizeMoreExposures = false;
+        fullSizeLastExposureTimestamp = 0;
+        fullSizeDecisionRepeating = false;
+        fullSizeRestorePending = fullSizeRestoreInProgress = false;
+        fullSizeLastCompleteMs = 0;
+        if (preferredCameraId.empty() && !routeForLens(profile, lensId) && !profile.lenses.empty()) {
+            if (!lensId.empty())
+                diag("CAMERA_LENS_FALLBACK from=" + lensId + " to=" + defaultLensRoute(profile).lensId +
+                     " reason=lens_not_in_profile");
+            lensId = defaultLensRoute(profile).lensId;
+        }
+        const auto requested = selectedRouteLocked();
+        if (!requested) {
+            diag("CAMERA_NDK_SELECTION_REJECT lensId=" + lensId + " profile=" + profile.id +
+                 " reason=lens_not_in_profile");
+            active = false;
+            deviceSession.closeKeptDevice([this](const std::string& line) { diag(line); }, "reason=lens_not_in_profile");
+            return;
+        }
+        requests.retire();
+        results.reset();
+        sensitivityStartup.reset();
+        rawrAePending.store(0, std::memory_order_relaxed);
+        focusControls.reset(control);
+        starting = true;
+        LensRoute requestedRoute = *requested;
+        if (const auto outcome = applyCameraApiOverride(requestedRoute, systemProperty("debug.rawr.camera_api"));
+            !outcome.empty())
+            diag("CAMERA_API_OVERRIDE lens=" + requestedRoute.lensId + " " + outcome);
+        const std::optional<LensRoute> selected =
+            deviceSession.select(requestedRoute, [this](const std::string& line) { diag(line); },
+                                 /*retry=*/selectRetryUntilMs != 0);
+        if (!selected) {
+            starting = false;
+            if (deviceSession.lastSelectRejectedTransient()) {
+                const int64_t now = monotonicMs();
+                if (selectRetryUntilMs == 0) {
+                    selectRetryUntilMs = now + kSelectRetryBudgetMs;
+                    diag("CAMERA_NDK_SELECTION_RETRY lens=" + lensId + " budgetMs=" + std::to_string(kSelectRetryBudgetMs));
+                }
+                if (now < selectRetryUntilMs) {
+                    selectRetryNextMs = now + kSelectRetryIntervalMs;  // active stays set: the tick starts it again
+                    return;
+                }
+                diag("CAMERA_NDK_SELECTION_RETRY_GAVE_UP lens=" + lensId);
+            }
+            clearSelectRetryLocked();
+            active = false;
+            deviceSession.closeKeptDevice([this](const std::string& line) { diag(line); }, "reason=selection_rejected");
+            return;
+        }
+        const LensRoute& route = *selected;
+        // Session recreation (notably sensor-mode key changes) must not erase the user's
+        // semantic exposure intent. Preserve request-side controls only when
+        // reopening the same physical camera; a lens/camera change gets a fresh
+        // control state because its legal ranges and capabilities may differ.
+        const CameraControlState previousControl = control;
+        const bool sameCameraRestart =
+            !previousControl.capabilities.cameraId.empty() && previousControl.capabilities.cameraId == route.cameraId;
+        // Leaving a camera remembers its controls; returning to one restores them (clamped below).
+        if (!previousControl.capabilities.cameraId.empty() && !sameCameraRestart)
+            controlByCamera[previousControl.capabilities.cameraId] = previousControl;
+        const auto saved = controlByCamera.find(route.cameraId);
+        const bool hadCamera = !previousControl.capabilities.cameraId.empty();
+        const CameraControlState* restore = sameCameraRestart ? &previousControl
+            : sharedControls ? (hadCamera ? &previousControl : (sharedStartIntent ? &*sharedStartIntent : nullptr))
+            : saved != controlByCamera.end() ? &saved->second : nullptr;
+        control = deviceSession.initialControls(route);
+        // Vendor full-size modes: the HAL's S/I priority AE crashes the camera
+        // provider once it raises gain (vivo X300 Ultra 50 MP); only rawr AE
+        // may own S/I there.
+        const CameraWorkarounds workarounds = effectiveWorkarounds(route);
+        halShutterPriority = control.capabilities.shutterPrioritySupported && !workarounds.appPriorityAe;
+        halIsoPriority = control.capabilities.isoPrioritySupported && !workarounds.appPriorityAe;
+        applyAePriorityPreferenceLocked();
+        publishProfileLocked();
+        control.focusRequestId = previousControl.focusRequestId;
+        control.whiteBalanceRequestId = previousControl.whiteBalanceRequestId;
+
+        if (restore) {
+            const auto mode = restore->exposureMode;
+            const bool modeSupported =
+                mode == ExposureControlMode::Auto ||
+                (mode == ExposureControlMode::Manual && control.capabilities.manualExposureSupported) ||
+                (mode == ExposureControlMode::ShutterPriority && control.capabilities.shutterPrioritySupported) ||
+                (mode == ExposureControlMode::IsoPriority && control.capabilities.isoPrioritySupported);
+            control.exposureMode = modeSupported ? mode : ExposureControlMode::Auto;
+            control.requestedExposureTimeNs =
+                std::clamp(restore->requestedExposureTimeNs, control.capabilities.exposureTimeMinNs,
+                           control.capabilities.exposureTimeMaxNs);
+            control.requestedSensitivity =
+                std::clamp(restore->requestedSensitivity, control.capabilities.sensitivityMin,
+                           control.capabilities.sensitivityMax);
+            control.requestedEvSteps = std::clamp(restore->requestedEvSteps, control.capabilities.evMinSteps,
+                                                  control.capabilities.evMaxSteps);
+            // Preserve white-balance intent across same-camera restarts (e.g.
+            // sensor-mode key changes). A lens/camera change gets fresh WB state because
+            // the newly read capabilities/seed may differ.
+            const auto wbMode = restore->whiteBalanceMode;
+            const bool wbSupported =
+                wbMode == WhiteBalanceControlMode::Auto ||
+                (wbMode == WhiteBalanceControlMode::ManualTempTint && control.capabilities.manualGainsSupported) ||
+                std::find(control.capabilities.supportedAwbModes.begin(), control.capabilities.supportedAwbModes.end(),
+                          static_cast<uint8_t>(wbMode)) != control.capabilities.supportedAwbModes.end();
+            control.whiteBalanceMode = wbSupported ? wbMode : WhiteBalanceControlMode::Auto;
+            control.requestedWhiteBalanceTemperatureK =
+                std::clamp(restore->requestedWhiteBalanceTemperatureK, 2000, 10000);
+            control.requestedWhiteBalanceTint = std::clamp(restore->requestedWhiteBalanceTint, -50, 50);
+            // Same-sensor restart keeps the manual entry baseline so an
+            // in-progress manual session doesn't snap to absolute gains.
+            // A new camera gets fresh state from readInitial (above).
+            // Shared memory carrying another camera's intent: its WB entry gains and focus belong to that sensor
+            // and lens, so only the semantic values (mode, ISO, shutter, EV, temperature/tint) follow.
+            const bool foreignRestore = restore == &previousControl && !sameCameraRestart;
+            if (!foreignRestore) {
+                control.manualWhiteBalanceEntryGains = restore->manualWhiteBalanceEntryGains;
+                control.hasManualWhiteBalanceEntryGains = restore->hasManualWhiteBalanceEntryGains;
+                control.manualWhiteBalanceEntryTempK = restore->manualWhiteBalanceEntryTempK;
+                control.manualWhiteBalanceEntryTint = restore->manualWhiteBalanceEntryTint;
+                control.focusMode = restore->focusMode;
+                control.requestedManualFocusNormalized = restore->requestedManualFocusNormalized;
+            }
+            diag(std::string("CAMERA_CONTROL_INTENT_RESTORED source=") + (sameCameraRestart ? "restart" : foreignRestore ? "shared" : "lens_return") +
+                 " cameraId=" + route.cameraId +
+                 " exposureMode=" + std::to_string(static_cast<int>(control.exposureMode)) +
+                 " shutterNs=" + std::to_string(control.requestedExposureTimeNs) +
+                 " sensitivity=" + std::to_string(control.requestedSensitivity) +
+                 " wbMode=" + std::to_string(static_cast<int>(control.whiteBalanceMode)));
+        }
+        control.oisEnabled = oisEnabledPreference;
+        control.requestedAntibandingMode = antibandingPreference;
+        control.autoMinFps = std::clamp(autoMinFpsPreference, 5, 30);
+        const auto fixedFpsSupported = [&] {
+            return std::any_of(control.capabilities.aeTargetFpsRanges.begin(),
+                               control.capabilities.aeTargetFpsRanges.end(), [&](const auto& range) {
+                                   return range[0] == recordingFpsPreference && range[1] == recordingFpsPreference;
+                               });
+        };
+        control.recordingFps = recordingFpsPreference > 0 && fixedFpsSupported() ? recordingFpsPreference : 0;
+        cadencePolicy.setRecordingFps(control.recordingFps);
+        if (!sameCameraRestart) cadencePolicy.clearShutterAngle();
+        applyHeldShutterLocked();
+        // Vendor full-size modes (vivo X300 Ultra 50 MP) crash the camera
+        // provider on an AF region change (its focus search, in dim scenes) and
+        // on a request without a target fps range (AE off). Continuous AF
+        // without regions and manual focus stay.
+        // Device safety survives imported/user-edited lens profiles.
+        control.capabilities.tapAfHoldsUntilNextTap = workarounds.holdTapFocus;
+        control.capabilities.keepTemplateRegions = workarounds.keepTemplateRegions || workarounds.keepTemplateEntries;
+        control.capabilities.keepTemplateEntries = workarounds.keepTemplateEntries;
+        control.capabilities.faceAfSteering = !control.capabilities.tapAfHoldsUntilNextTap;
+        control.capabilities.dngOnly = photoOutputDngOnly(route);
+        control.capabilities.frameRate = route.frameRate;
+        control.capabilities.minimalRequestDefaults = route.requestDefaults == RequestDefaults::Minimal;
+        if (workarounds.noTapFocus) {
+            control.capabilities.tapAfSupported = false;
+            control.capabilities.maxAfRegions = 0;
+        }
+        if (workarounds.alwaysSendFrameRate) control.capabilities.targetFpsRangeRequired = true;
+        diag(describeCameraControlCapabilities(control));
+
+        diag(metadata::describe(*deviceSession.cameraContext()));
+        // Verified models stream RAW alone. Elsewhere a small YUV stream rides
+        // along: some HALs (MediaTek) accept a RAW-only session but never
+        // deliver a RAW buffer. Vendor full-size modes (unlisted streams) are
+        // always RAW-only: the HAL can't scale an 8160-wide readout down to the
+        // companion size and fails every request (X300 Ultra CN, Android 17).
+        // `debug.rawr.companion_stream 0|1` overrides.
+        const std::string companionOverride = systemProperty("debug.rawr.companion_stream");
+        const std::string companionRouteKey = route.cameraId + '/' + route.physicalCameraId;
+        // Capture-stream routes default to a YUV output: vivo seamless stills
+        // require it. Other recipes can explicitly opt out.
+        // The companion the unverified-device rule adds may be dropped by the
+        // start ladder; a forced one (override, capture-stream route) may not.
+        const bool companionByRule = !route.disableCompanion && companionOverride != "0" &&
+                                     !builtInMatch.verified && !workarounds.noAutoCompanion;
+        const bool ladderEligible = CameraStartLadder::eligible(companionByRule, route.photoStream.has_value(),
+                                                                route.companionSize.has_value(), companionOverride == "1");
+        const std::string ladderKey = route.lensId + '|' + describeRoute(route);
+        const int64_t viewfinderExposureNs =
+            control.exposureMode == ExposureControlMode::Auto ? 0 : control.requestedExposureTimeNs;
+        if (effectiveCameraApi(route) == CameraApi::Java && !javaCameraBackendInstalled()) {
+            // Operating mode and stream use case exist only on the Java API. Fail visibly; running the lens without
+            // them would give a different mode with no explanation.
+            diag("CAMERA_API lens=" + route.lensId + " cameraApi=java available=0 reason=not_installed");
+            control.capabilities.lensUnavailable = true;
+            rollbackCameraStartLocked(lock, "backend_unavailable");
+            return;
+        }
+        const auto ladderPlan =
+            startLadder.begin(ladderKey, deviceSession.generation(), monotonicMs(), viewfinderExposureNs, ladderEligible);
+        ladderGeneration.store(startLadder.watching(deviceSession.generation()) ? deviceSession.generation() : 0,
+                               std::memory_order_release);
+        if (ladderPlan == CameraStartLadder::Plan::GaveUp) {
+            diag("CAMERA_START_LADDER lens=" + route.lensId + " step=gave_up action=not_started");
+            control.capabilities.lensUnavailable = true;
+            rollbackCameraStartLocked(lock, "start_ladder_gave_up");
+            return;
+        }
+        const SessionRecipe recipe = resolveSessionRecipe(
+            route, RecipeInputs{companionOverride == "1",
+                                companionByRule && ladderPlan != CameraStartLadder::Plan::RawOnly &&
+                                    !rawOnlyRoutes.count(companionRouteKey)});
+        const bool companionStream = recipe.companion.has_value();
+        if (route.disableCompanion)
+            diag("CAMERA_COMPANION_DISABLED lens=" + route.lensId + " source=profile");
+        if (ladderPlan == CameraStartLadder::Plan::RawOnly)
+            diag("CAMERA_START_LADDER lens=" + route.lensId + " step=raw_only companion=0");
+        std::ostringstream selection;
+        selection << "CAMERA_NDK_SELECTION profile=" << profile.id << " model=" << deviceModel
+                  << " lensId=" << route.lensId << " cameraId=" << route.cameraId
+                  << " physicalCameraId=" << (route.physicalCameraId.empty() ? "none" : route.physicalCameraId)
+                  << " generation=" << deviceSession.generation() << " raw=" << route.stream.width << 'x'
+                  << route.stream.height << " rawFormat=" << geometry::rawPixelFormatName(route.stream.format)
+                  << " ingress=" << (experimentalZeroCopyEnabled ? "imported_AHB_STORAGE_direct" : "vkCmdCopyImage")
+                  << " zeroCopy=" << (experimentalZeroCopyEnabled ? "true" : "false") << " accessRoute=" << accessRoute
+                  << " companion=" << (companionStream ? 1 : 0);
+        diag(selection.str());
+        const auto setupGeneration = deviceSession.generation();
+        const auto setupContext = deviceSession.cameraContext();
+        const auto setupCapabilities = control.capabilities;
+        diag("CAMERA_START_CONFIGURE_BEGIN generation=" + std::to_string(setupGeneration));
+        // Session-facing operations must never run under the camera mutex.
+        lock.unlock();
+        bool configured = false;
+        ANativeWindow* window = nullptr;
+        ANativeWindow* captureWindow = nullptr;
+        try {
+            configured = callbacks.configurePreview &&
+                         callbacks.configurePreview(setupGeneration, *setupContext, setupCapabilities);
+            if (configured && callbacks.createRawWindow)
+                window = callbacks.createRawWindow(setupGeneration, route.stream.width, route.stream.height,
+                                                   route.stream.format);
+            if (configured && window && route.photoStream && callbacks.createCaptureWindow)
+                captureWindow = callbacks.createCaptureWindow(setupGeneration, route.photoStream->width,
+                                                              route.photoStream->height,
+                                                              route.photoStream->format);
+        } catch (...) {
+            configured = false;
+        }
+        lock.lock();
+        if (!active || shutDown || setupGeneration != deviceSession.generation()) {
+            lock.unlock();
+            if (window && callbacks.destroyRawWindow) callbacks.destroyRawWindow(setupGeneration);
+            if (captureWindow && callbacks.destroyCaptureWindow) callbacks.destroyCaptureWindow(setupGeneration);
+            lock.lock();
+            return;
+        }
+        if (!configured || !window || (route.photoStream && !captureWindow)) {
+            // Not handed to the device session yet: nothing else owns them.
+            lock.unlock();
+            if (configured && window && callbacks.destroyRawWindow) callbacks.destroyRawWindow(setupGeneration);
+            if (captureWindow && callbacks.destroyCaptureWindow) callbacks.destroyCaptureWindow(setupGeneration);
+            lock.lock();
+            rollbackCameraStartLocked(lock, !configured ? "configure_preview"
+                                            : !window   ? "create_raw_window"
+                                                        : "create_capture_window");
+            return;
+        }
+        deviceSession.setRawWindow(window);
+        deviceSession.setCaptureWindow(captureWindow);
+        fullSizeBurstLimit = route.mergeFrameLimit;
+        fullSizeBurstSequential = route.mergeFramesOneByOne;
+        const auto stillCurrent = [&] {
+            return active && !shutDown && setupGeneration == deviceSession.generation();
+        };
+        const bool opened = deviceSession.open(route, ndkCallbacks,
+            [this](const std::string& line) { diag(line); }, lock, stillCurrent);
+        // A stop or lens switch may have retired this start while open waited.
+        // Its teardown owns the old window; do not roll back a newer generation.
+        if (!stillCurrent()) return;
+        const bool sessionCreated = opened && deviceSession.createSession(window, selected, recipe, control, meteringRequestLocked(),
+                                         ndkCallbacks, requests, [this](const std::string& line) { diag(line); },
+                                         [&](int32_t delayMs) {
+                                             captureChanged.wait_for(lock, std::chrono::milliseconds(delayMs),
+                                                                     [&] { return !stillCurrent(); });
+                                             return stillCurrent();
+                                         });
+        if (!stillCurrent()) return;
+        if (!sessionCreated && opened && deviceSession.lastOpenReused()) {
+            // A kept device can fail its next configure (S23 Ultra, once after a launch:
+            // device error, then "Broken pipe" on configure). That says nothing about the route's companion
+            // stream: close the device and start this lens again with a fresh open, with no RAW-only penalty.
+            diag("CAMERA_NDK_DEVICE_REUSE_FAILED lensId=" + lensId + " retry=fresh_open");
+            rollbackCameraStartLocked(lock, "reused_device_session");
+            // The dead device drops the camera id from the service for a moment (characteristics
+            // -10001), so an immediate start is rejected at selection and only the stall watchdog
+            // (~8 s) would bring the camera back. Retry the start for up to the open budget instead.
+            const std::string retryLens = lensId;
+            const auto retryDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(3500);
+            for (int attempt = 1;; ++attempt) {
+                if (shutDown || lensId != retryLens) return;
+                active = true;
+                startLocked(lock);
+                if (deviceSession.hasDevice() || starting || shutDown) {
+                    if (attempt > 1) diag("CAMERA_NDK_DEVICE_REUSE_RECOVERED attempts=" + std::to_string(attempt));
+                    return;
+                }
+                if (std::chrono::steady_clock::now() >= retryDeadline) {
+                    diag("CAMERA_NDK_DEVICE_REUSE_RETRY_GAVE_UP attempts=" + std::to_string(attempt));
+                    return;
+                }
+                lock.unlock();
+                std::this_thread::sleep_for(std::chrono::milliseconds(150));
+                lock.lock();
+            }
+        }
+        if (!sessionCreated) {
+            // Some HALs reject RAW + YUV at configure time (observed: physical
+            // RAW16 + YUV on a Xiaomi logical camera). Retry this route once
+            // RAW-only through a full reopen: the failed configure can take
+            // the device down with it.
+            const bool retryRawOnly =
+                opened && companionStream && companionOverride != "1" && !route.companionSize &&
+                (ladderEligible ? !startLadder.rawOnly(ladderKey) : rawOnlyRoutes.insert(companionRouteKey).second);
+            if (retryRawOnly) {
+                if (ladderEligible) startLadder.configureRejected(ladderKey);
+                rollbackCameraStartLocked(lock, "companion_session_rejected");
+                if (shutDown) return;
+                diag("CAMERA_COMPANION_FALLBACK route=" + companionRouteKey + " retry=raw_only");
+                active = true;
+                startLocked(lock);
+                return;
+            }
+            rollbackCameraStartLocked(lock, "device_or_session");
+            return;
+        }
+        starting = false;
+        if (selectRetryUntilMs != 0) {
+            diag("CAMERA_NDK_SELECTION_RETRY_RECOVERED lens=" + lensId + " afterMs=" +
+                 std::to_string(monotonicMs() - (selectRetryUntilMs - kSelectRetryBudgetMs)));
+            clearSelectRetryLocked();
+        }
+        // The companion only has to start the pipeline. Producing it on every
+        // frame holds each capture result back about a frame behind its RAW
+        // image, which starves the preview pairer.
+        // A profile companion stays targeted: the mode needs it on every frame.
+        companionDetachAfterStart = companionStream && recipe.companion->detach;
+        companionDetachGeneration.store(companionDetachAfterStart ? deviceSession.generation() : 0,
+                                        std::memory_order_release);
+        diag("CAMERA_START_DONE generation=" + std::to_string(deviceSession.generation()));
+    }
+
+    bool retireSessionLocked(std::unique_lock<std::mutex>& lock, std::optional<std::chrono::milliseconds> timeout,
+                             const char* prefix) {
+        // After a device error (onError) the HAL sends the session's onClosed only once the device
+        // is closed (OPPO CPH2841: it arrived after teardown), so the full wait always timed out and
+        // every failed start cost 4 s. Wait briefly, then let the caller force-retire, as it did after
+        // the timeout. A plain disconnect keeps the full wait.
+        if (failedDeviceGeneration != 0 && failedDeviceGeneration == deviceSession.generation()) {
+            diag(std::string(prefix) + "_CLOSE_WAIT_SHORT reason=device_failed generation=" +
+                 std::to_string(failedDeviceGeneration));
+            timeout = std::min(timeout.value_or(kFailedDeviceCloseWait), kFailedDeviceCloseWait);
+        }
+        return deviceSession.retire(lock, timeout, prefix, [this](const std::string& line) { diag(line); });
+    }
+
+    // Last-resort recovery when onClosed never arrives (observed after
+    // ACAMERA_ERROR_CAMERA_DEVICE from a stop racing a start). Orphans the
+    // closing session: onSessionClosed only clears matching pointers and
+    // deletes its own context, so a late arrival stays harmless, while the
+    // leaked context is bounded to one small struct per wedge. Must be
+    // followed by teardownCameraResourcesLocked() so the next start reopens
+    // the device instead of no-op'ing on the leaked handle.
+    // Logs a start-ladder step. Returns true when the start failed and the
+    // caller must request a restart (a device error restarts on its own).
+    bool noteLadderOutcomeLocked(CameraStartLadder::Outcome outcome, const char* reason) {
+        using Outcome = CameraStartLadder::Outcome;
+        if (outcome == Outcome::None) return false;
+        ladderGeneration.store(0, std::memory_order_release);
+        if (outcome == Outcome::GaveUp) syncLadderStoreLocked();  // a remembered lens is forgotten
+        const char* step = outcome == Outcome::Retry          ? "retry"
+                           : outcome == Outcome::RetryRawOnly ? "raw_only"
+                                                              : "gave_up";
+        diag("CAMERA_START_LADDER lens=" + lensId + " step=" + step + " reason=" + reason +
+             " generation=" + std::to_string(deviceSession.generation()));
+        return true;
+    }
+
+    void forceRetireSessionLocked(std::unique_lock<std::mutex>&, const char* prefix) {
+        deviceSession.forceRetire(prefix, [this](const std::string& line) { diag(line); });
+    }
+
+    void teardownCameraResourcesLocked(std::unique_lock<std::mutex>& lock) {
+        if (deviceSession.hasSession()) {
+            diag("CAMERA_NDK_TEARDOWN_DEFERRED reason=session_not_retired");
+            return;
+        }
+        fullSizeSequence.reset();
+        fullSizeMoreExposures = false;
+        fullSizeLastExposureTimestamp = 0;
+        fullSizeDecisionRepeating = false;
+        fullSizeRestorePending = fullSizeRestoreInProgress = false;
+        fullSizeLastCompleteMs = 0;
+        preparingFocus = false;
+        retainFullSizeFocus = false;
+        pendingFocus = {};
+        pendingFocusMode = {};
+        fullSizeFocusDistance.reset();
+        control.viewfinderFocusHold.reset();
+        focusHoldFramesLeft = 0;
+        invalidateFocus(control);
+        captureChanged.notify_all();
+        focusControls.reset(control);
+        const auto retired = deviceSession.release([this](const std::string& line) { diag(line); });
+        requests.retire();
+        starting = false;
+        // Session cleanup takes its mutex. Generation scopes cleanup to its reader.
+        lock.unlock();
+        if (retired.destroy && callbacks.destroyRawWindow) callbacks.destroyRawWindow(retired.generation);
+        if (retired.destroy && callbacks.destroyCaptureWindow) callbacks.destroyCaptureWindow(retired.generation);
+        lock.lock();
+    }
+
+    void shutdown() {
+        std::unique_lock<std::mutex> lock(mutex);
+        if (shutDown) return;
+        shutDown = true;
+        active = false;
+
+        // Callback contexts retain CallbackLifetime, whose owner is revoked in
+        // ~Impl. A broken HAL must not block app shutdown indefinitely.
+        if (!retireSessionLocked(lock, kStopRetireTimeout, "CAMERA_SHUTDOWN")) {
+            forceRetireSessionLocked(lock, "CAMERA_SHUTDOWN");
+        }
+        teardownCameraResourcesLocked(lock);
+    }
+
+    void steerAfToFacesLocked() {
+        if (fullSizeSequence.busy() || photoSessionBusyLocked() || retainFullSizeFocus) return;
+        const auto change = focusControls.steerFaces(
+            control, deviceSession.cameraContext() ? &deviceSession.cameraContext()->geometry : nullptr,
+            deviceSession.request() && deviceSession.session());
+        if (change == FaceFocusChange::None) return;
+        submitRepeatingLocked();
+        if (change == FaceFocusChange::Cleared) {
+            diag("CAMERA_FACE_AF_REGION cleared reason=no_faces");
+            return;
+        }
+        const auto selected = std::find_if(control.faceDetections.begin(), control.faceDetections.end(),
+                                           [](const auto& f) { return f.afTarget; });
+        if (selected == control.faceDetections.end()) return;
+        const auto& face = *selected;
+        const auto region = focusControls.request(std::nullopt).afRegion;
+        std::ostringstream d;
+        d << "CAMERA_FACE_AF_REGION face=" << face.x << ',' << face.y << ',' << face.w << ',' << face.h
+          << " score=" << static_cast<int>(face.score) << " eye=" << face.afEye.has_value() << " region=" << (*region)[0] << ',' << (*region)[1] << ','
+          << (*region)[2] << ',' << (*region)[3];
+        diag(d.str());
+    }
+
+    void cameraDeviceEvent(uint64_t callbackGeneration, const std::string& message) override {
+        // Diagnostic publication does not enter the session mutex.
+        std::lock_guard<std::mutex> lock(mutex);
+        if (callbackGeneration == deviceSession.generation()) diag(message);
+    }
+    void cameraCaptureStarted(uint64_t callbackGeneration, const CameraRequest* requestCopy, int64_t sensorTimestamp) override {
+        // Validate before reading borrowed provenance, including late callbacks
+        // from a forcibly retired session whose request storage is gone.
+        std::lock_guard<std::mutex> lock(mutex);
+        if (callbackGeneration != deviceSession.generation() || !active) return;
+        const uint64_t tag = longExposureTag.load(std::memory_order_relaxed);
+        if (tag == 0) return;
+        void* userContext = nullptr;
+        if (!requestCopy || requestCopy->userContext(&userContext) != ACAMERA_OK || !userContext) return;
+        if (static_cast<const CameraRequestProvenance*>(userContext)->optimizedStillRequestId != tag) return;
+        if (deviceSession.hasCaptureStream())
+            fullSizeLastExposureTimestamp = sensorTimestamp + longExposureNs.load(std::memory_order_relaxed);
+        const int64_t now = monotonicMs();
+        // The started callback can arrive after the sensor already exposed:
+        // this HAL reports a long/full-size start at readout, ~one exposure
+        // late. The timestamp param is the exposure start (BOOTTIME, like
+        // SENSOR_TIMESTAMP): convert it to the MONOTONIC domain, correct the
+        // predicted total to the true hold, and feed the queue estimate. Only
+        // the total changes, so the ring never jumps backwards.
+        int64_t frameStartMs = now;
+        if (sensorTimestamp > 0) {
+            const int64_t sensorBootMs = sensorTimestamp / 1000000;
+            const int64_t suspendSkewMs = bootMs() - now;
+            const int64_t candidate = sensorBootMs - suspendSkewMs;
+            if (candidate > 0 && candidate <= now) frameStartMs = candidate;
+        }
+        // Rawr 17U fork: the 17U calls back at the end of a 30 s frame with a timestamp ~4 s before the callback (not
+        // the exposure start): the ring then added another exposure and counted ~25 s past the photo. A callback a
+        // whole exposure (or more) after the submit means the frame is over: it cannot have started later than
+        // one exposure before now. The burst's first frame only (later ones start an exposure or more after it).
+        if (const int64_t submitAtMs = longExposureSubmitMs.load(std::memory_order_relaxed);
+            submitAtMs > 0 && now - submitAtMs >= longExposureNs.load(std::memory_order_relaxed) / 1000000 &&
+            longExposureStartsLeft.load(std::memory_order_relaxed) >= longExposureCount.load(std::memory_order_relaxed))
+            frameStartMs = std::max(submitAtMs,
+                                    std::min(frameStartMs, now - longExposureNs.load(std::memory_order_relaxed) / 1000000));
+        // Ring start stays at the press (first submit wins); only correct the
+        // total to submit-to-true-end. The end is set on the last start of a
+        // burst (see StartsLeft below).
+        // Frames of the burst still to expose, this one included.
+        const int32_t framesLeft = std::max(1, longExposureStartsLeft.fetch_sub(1, std::memory_order_relaxed));
+        const int64_t frameMs = longExposureNs.load(std::memory_order_relaxed) / 1000000;
+        // Measure the burst's gap between frames (start to start, minus the
+        // exposure) for the frames still to come and the next capture.
+        auto& gapEst = longExposureGapEstMs[longExposureGapSlot.load(std::memory_order_relaxed) ? 1 : 0];
+        const int64_t lastStartMs = longExposureLastStartMs.exchange(frameStartMs, std::memory_order_relaxed);
+        if (lastStartMs > 0 && frameStartMs > lastStartMs) {
+            const int64_t gapMs = frameStartMs - lastStartMs - frameMs;
+            if (gapMs >= 0 && gapMs <= 10000) {
+                const int64_t prev = gapEst.load(std::memory_order_relaxed);
+                gapEst.store((prev + gapMs * 3) / 4, std::memory_order_relaxed);
+            }
+        }
+        const int64_t gapMs = gapEst.load(std::memory_order_relaxed);
+        const int64_t submitMs = longExposureSubmitMs.load(std::memory_order_relaxed);
+        if (submitMs > 0 && frameStartMs >= submitMs) {
+            const int64_t queueSampleMs = frameStartMs - submitMs;
+            if (queueSampleMs <= 10000 && framesLeft >= longExposureCount.load(std::memory_order_relaxed)) {
+                const int64_t prev = longExposureQueueEstMs.load(std::memory_order_relaxed);
+                longExposureQueueEstMs.store((prev * 7 + queueSampleMs) / 8, std::memory_order_relaxed);
+            }
+            longExposureTotalMs.store(frameStartMs - submitMs + framesLeft * frameMs + (framesLeft - 1) * gapMs +
+                                          kReadoutMarginMs,
+                                      std::memory_order_relaxed);
+        }
+        if (framesLeft <= 1)
+            longExposureEndMs.store(frameStartMs + frameMs + kReadoutMarginMs, std::memory_order_relaxed);
+        // Rawr 17U fork: the ring's timing per long frame (the 17U's 30 s shot finished while the ring still counted).
+        diag("CAMERA_LONG_EXPOSURE_STARTED tag=" + std::to_string(tag) + " callbackAfterSubmitMs=" +
+             std::to_string(submitMs > 0 ? now - submitMs : -1) + " startAfterSubmitMs=" +
+             std::to_string(submitMs > 0 ? frameStartMs - submitMs : -1) + " fromSensor=" +
+             std::string(frameStartMs != now ? "1" : "0") + " ringTotalMs=" +
+             std::to_string(longExposureTotalMs.load(std::memory_order_relaxed)) + " framesLeft=" +
+             std::to_string(framesLeft));
+    }
+    void cameraCaptureFailed(uint64_t callbackGeneration, int64_t frameNumber) override {
+        // Set once at construction; the receiver checks the generation.
+        if (callbacks.captureFailed) callbacks.captureFailed(callbackGeneration, frameNumber);
+        if (ladderGeneration.load(std::memory_order_acquire) != callbackGeneration) return;
+        bool restart = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (callbackGeneration != deviceSession.generation()) return;
+            restart = noteLadderOutcomeLocked(startLadder.captureFailed(callbackGeneration, frameNumber), "capture_failed");
+        }
+        if (restart && callbacks.acquisitionFailed) callbacks.acquisitionFailed(callbackGeneration, 0);
+    }
+    void cameraStillFailed(uint64_t generation, const CameraRequest* request, const char* kind, int64_t frameNumber,
+                           int reason) override {
+        uint64_t tag = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (generation != deviceSession.generation()) return;
+            void* provenance = nullptr;
+            if (!request || request->userContext(&provenance) != ACAMERA_OK || !provenance) return;
+            tag = static_cast<const CameraRequestProvenance*>(provenance)->optimizedStillRequestId;
+            if (!tag) return;
+            // Every failed still is logged, past the per-session cap on failure lines: it is what the bundle is for.
+            diag(std::string("CAMERA_STILL_FAILED tag=") + std::to_string(tag) + " kind=" + kind +
+                 " frame=" + std::to_string(frameNumber) + " reason=" + std::to_string(reason) +
+                 " lens=" + control.capabilities.lensId);
+            if (tag == metadata::kFullSizeDecisionRequestId) {
+                // Not a capture: the still that follows is still submitted.
+                if (fullSizeDecision == FullSizeDecision::Waiting) fullSizeDecision = FullSizeDecision::Failed;
+                captureChanged.notify_all();
+                return;
+            }
+            invalidateFocus(control);
+            // A failed still must not leave the shutter ring spinning: a
+            // pending cue (startMs 0, end -1) would otherwise never expire.
+            if (tag == longExposureTag.load(std::memory_order_relaxed)) {
+                longExposureTag.store(0, std::memory_order_relaxed);
+                longExposureStartMs.store(-1, std::memory_order_relaxed);
+            longExposureSubmitMs.store(-1, std::memory_order_relaxed);
+            }
+            captureChanged.notify_all();
+        }
+        if (callbacks.acquisitionFailed) callbacks.acquisitionFailed(generation, tag);
+    }
+    void cameraDeviceFailed(uint64_t generation, bool deviceError) override {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (generation != deviceSession.generation()) return;
+            if (deviceError) failedDeviceGeneration = generation;
+            // The restart that follows (acquisitionFailed below) uses the new step.
+            (void)noteLadderOutcomeLocked(startLadder.deviceFailed(generation), "device_error");
+            fullSizeSequence.fail();
+            longExposureTag.store(0, std::memory_order_relaxed);
+            longExposureStartMs.store(-1, std::memory_order_relaxed);
+            longExposureSubmitMs.store(-1, std::memory_order_relaxed);
+            invalidateFocus(control);
+            captureChanged.notify_all();
+        }
+        if (callbacks.acquisitionFailed) callbacks.acquisitionFailed(generation, 0);
+    }
+    void cameraSequenceEnded(uint64_t generation, int sequence, bool aborted) override {
+        uint64_t failedTag = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (generation != deviceSession.generation()) return;
+            const auto tag = fullSizeSequence.complete(generation, sequence);
+            if (!tag) return;
+            if (aborted) {
+                failedTag = *tag;
+                fullSizeMoreExposures = false;
+                fullSizeLastExposureTimestamp = 0;
+                if (*tag == longExposureTag.load(std::memory_order_relaxed)) {
+                    longExposureTag.store(0, std::memory_order_relaxed);
+                    longExposureStartMs.store(-1, std::memory_order_relaxed);
+            longExposureSubmitMs.store(-1, std::memory_order_relaxed);
+                }
+            }
+            if (deviceSession.separatePhotoSession()) {
+                // The next stills of the same shot reuse the photo session; the tick restores the viewfinder.
+                fullSizeLastCompleteMs = monotonicMs();
+                if (aborted || !fullSizeMoreExposures) fullSizeRestorePending = true;
+            } else {
+                restoreViewfinderLocked();
+                // A remosaic still (1x 50 MP single frame) switches the sensor mode and the HAL
+                // resets the lens when the preview mode comes back; continuous AF then hunted from infinity.
+                // Hold the preview at the pre-still distance for a few frames, then hand back to continuous AF.
+                if (!aborted && !retainFullSizeFocus && fullSizeFocusDistance && std::isfinite(*fullSizeFocusDistance) &&
+                    control.focusMode == FocusControlMode::Continuous && !control.tapAfActive &&
+                    control.capabilities.manualFocusSupported) {
+                    control.viewfinderFocusHold = *fullSizeFocusDistance;
+                    focusHoldFramesLeft = kFocusHoldFrames;
+                    diag("CAMERA_FOCUS_HOLD diopters=" + std::to_string(*fullSizeFocusDistance) +
+                         " frames=" + std::to_string(kFocusHoldFrames) +
+                         " sent=" + (submitRepeatingLocked() ? "1" : "0"));
+                }
+            }
+            if (!retainFullSizeFocus || aborted) {
+                fullSizeFocusDistance.reset();
+                retainFullSizeFocus = false;
+            }
+            captureChanged.notify_all();
+        }
+        if (failedTag && callbacks.acquisitionFailed) callbacks.acquisitionFailed(generation, failedTag);
+    }
+    void cameraSessionClosed(uint64_t callbackGeneration, const void* session) override {
+        std::lock_guard<std::mutex> lock(mutex);
+        diag("CAMERA_NDK_SESSION_CLOSED generation=" + std::to_string(callbackGeneration));
+        deviceSession.sessionClosed(callbackGeneration, session);
+    }
+    void cameraCaptureCompleted(uint64_t callbackGeneration, const CameraRequest* requestCopy,
+                                const ACameraMetadata* result) override {
+        std::unique_lock<std::mutex> lock(mutex);
+        results.auditCallback(callbackGeneration, deviceSession.generation(), active,
+                              bool(deviceSession.cameraContext()), result != nullptr);
+        // Validate before decoding a request's borrowed provenance pointer.
+        if (!active || callbackGeneration != deviceSession.generation() || !deviceSession.cameraContext() || !result)
+            return;
+        deviceSession.logKeyResultsOnce(result, [this](const std::string& line) { diag(line); });
+        auto actions = results.process(requestCopy, result, control, deviceSession.cameraContext(),
+                                       deviceSession.staticLevels(), deviceSession.captureStaticLevels(), deviceSession.hasCaptureStream(), deviceSession.sensorModeOverridden(),
+                                       requests.latestSubmittedSerial());
+        captureChanged.notify_all();
+        if (!actions.frame) return;
+        // Rawr 17U fork: on the tele, the HAL reports the 75 mm focal length whatever position the optics were sent to
+        // (xiaomi.zoomRatio.debug.setZoomRatioCode, 3.2 = 75 mm to 4.3 = 100 mm, 0.044 per mm as in Telezoom). The
+        // frame's focal length follows the position its own result carries, so EXIF and DNG name the real one.
+        // Only while the HAL still reports the 75 mm end (19.9 mm on the 17 Ultra), so a HAL that reports the real
+        // focal length is never scaled twice.
+        if (actions.frame->focalLengthMm && *actions.frame->focalLengthMm < 21.0f) {
+            if (const auto code = deviceSession.vendorResultReal(result, "xiaomi.zoomRatio.debug.setZoomRatioCode");
+                code && *code >= 3.2 && *code <= 4.31) {
+                const double mm = 75.0 + (*code - 3.2) / 0.044;
+                actions.frame->focalLengthMm = float(*actions.frame->focalLengthMm * mm / 75.0);
+            }
+        }
+        // The decision frame only fills the discarded companion: no viewfinder
+        // or capture consumer may see its metadata.
+        if (actions.frame->optimizedStillRequestId == metadata::kFullSizeDecisionRequestId) {
+            diag("CAMERA_FULL_SIZE_DECISION_RESULT iso=" + std::to_string(actions.frame->sensitivity) +
+                 " exposureNs=" + std::to_string(actions.frame->exposureTimeNs));
+            if (fullSizeDecision == FullSizeDecision::Waiting) fullSizeDecision = FullSizeDecision::Seen;
+            captureChanged.notify_all();
+            return;
+        }
+        {
+            // Rawr 17U fork: the OIS mode the HAL reports, logged when it changes (does a lens ignore OIS off?).
+            static int lastOisResult = -2;
+            static bool lastOisRequest = true;
+            ACameraMetadata_const_entry oisNow{};
+            const int reportedOis = ACameraMetadata_getConstEntry(result, ACAMERA_LENS_OPTICAL_STABILIZATION_MODE,
+                                                                  &oisNow) == ACAMERA_OK && oisNow.count == 1
+                                        ? int(oisNow.data.u8[0]) : -1;
+            if (reportedOis != lastOisResult || control.oisEnabled != lastOisRequest) {
+                lastOisResult = reportedOis;
+                lastOisRequest = control.oisEnabled;
+                diag("CAMERA_OIS_RESULT requested=" + std::string(control.oisEnabled ? "on" : "off") +
+                     " result=" + (reportedOis < 0 ? std::string("missing") : std::to_string(reportedOis)) +
+                     " supported=" + (control.capabilities.oisSupported ? "1" : "0") +
+                     " cameraId=" + control.capabilities.cameraId);
+            }
+        }
+        if (actions.optimizedStill && actions.frame->optimizedStillRequestId) {
+            // OIS as the HAL applied it to this still (the preview's mode is copied onto the still request).
+            ACameraMetadata_const_entry oisResult{};
+            const bool reported = ACameraMetadata_getConstEntry(result, ACAMERA_LENS_OPTICAL_STABILIZATION_MODE,
+                                                                &oisResult) == ACAMERA_OK && oisResult.count == 1;
+            diag("CAMERA_STILL_OIS tag=" + std::to_string(*actions.frame->optimizedStillRequestId) +
+                 " preference=" + (control.oisEnabled ? "on" : "off") +
+                 " supported=" + (control.capabilities.oisSupported ? "1" : "0") +
+                 " result=" + (reported ? std::to_string(oisResult.data.u8[0]) : "missing"));
+        }
+        // The first preview frames after the still still show the HAL's reset lens (one frame on the Xiaomi 17 Ultra):
+        // keep them off the viewfinder, as Rexture's frozen preview already does for its burst.
+        if (control.viewfinderFocusHold && !actions.optimizedStill &&
+            focusHoldFramesLeft > kFocusHoldFrames - kFocusHoldHiddenFrames)
+            actions.frame->hidePreview = true;
+        if (control.viewfinderFocusHold && !actions.optimizedStill && --focusHoldFramesLeft <= 0) {
+            control.viewfinderFocusHold.reset();
+            focusHoldFramesLeft = 0;
+            diag(std::string("CAMERA_FOCUS_HOLD_RELEASED sent=") + (submitRepeatingLocked() ? "1" : "0"));
+        }
+        if (actions.optimizedStill && deviceSession.hasCaptureStream()) {
+            // What the HAL reports it did with a full-size still: some vendors
+            // skip the sensor switch and return the binned readout in the
+            // corner of the full-size buffer.
+            std::string line = "CAMERA_FULL_SIZE_RESULT tag=" +
+                               std::to_string(actions.frame->optimizedStillRequestId.value_or(0)) +
+                               " timestampNs=" + std::to_string(actions.frame->timestampNs);
+            for (const auto& probe : gatePreset(deviceSession.stillGate()).resultProbes) {
+                const auto value = deviceSession.vendorResultValue(result, probe.tag);
+                line += " " + probe.tag + "=" + (value ? std::to_string(*value) : "missing");
+                if (probe.alias == "seamlessMode") actions.frame->vendorSeamlessMode = value;
+            }
+            diag(line);
+        }
+        const uint64_t longTag = longExposureTag.load(std::memory_order_relaxed);
+        // Freeze the viewfinder on the press until a single long frame is in,
+        // and never show it (burst frames must reach the ZSL ring).
+        if (longTag != 0 && longExposureHidesPreview.load(std::memory_order_relaxed)) actions.frame->hidePreview = true;
+        if (const uint64_t tag = longTag; tag != 0 && actions.frame->optimizedStillRequestId == tag &&
+                                              longExposureFramesLeft.fetch_sub(1, std::memory_order_relaxed) <= 1) {
+            // Honored when the sensor reports the shutter and the frame took
+            // about that long; a HAL that clamps returns early.
+            const auto requested = longExposureNs.load(std::memory_order_relaxed);
+            const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       std::chrono::steady_clock::now() - longExposureSubmitted)
+                                       .count();
+            const bool honored = actions.frame->exposureTimeNs >= requested * 9 / 10 &&
+                                 elapsedMs * 1'000'000LL >= requested * 8 / 10;
+            diag("CAMERA_LONG_EXPOSURE_RESULT tag=" + std::to_string(tag) + " requestedNs=" + std::to_string(requested) +
+                 " reportedNs=" + std::to_string(actions.frame->exposureTimeNs) +
+                 " iso=" + std::to_string(actions.frame->sensitivity) + " elapsedMs=" + std::to_string(elapsedMs) +
+                 " honored=" + std::to_string(honored ? 1 : 0));
+            lastLongExposureHonored.store(honored ? 1 : 0, std::memory_order_relaxed);
+            longExposureTag.store(0, std::memory_order_relaxed);
+            longExposureStartMs.store(-1, std::memory_order_relaxed);
+            longExposureSubmitMs.store(-1, std::memory_order_relaxed);
+        }
+        if (actions.fallbackToAuto) {
+            // A HAL S/I priority that ignores the user's axis (17U 1x: ISO priority keeps the HAL's own ISO)
+            // falls back to rawr's app-side priority when it can run, so the lock holds; otherwise Auto.
+            const auto failed = control.exposureMode;
+            const bool coordinateKnown =
+                results.sensitivityReportedPerRequest().has_value() || !deviceSession.sensorModeOverridden();
+            const bool rawrPriority =
+                rawrAeConfig.enabled && control.capabilities.manualExposureSupported && coordinateKnown;
+            // Results still in flight from the HAL-priority requests may report the same violation once more:
+            // after the demotion they are ignored instead of dropping the lock.
+            if (rawrPriority && failed == ExposureControlMode::IsoPriority) {
+                if (halIsoPriority) {
+                    halIsoPriority = false;
+                    applyAePriorityPreferenceLocked();
+                    diag("CAMERA_AE_PRIORITY_HAL_DEMOTED axis=iso cameraId=" + control.capabilities.cameraId +
+                         " now=app_priority");
+                }
+            } else if (rawrPriority && failed == ExposureControlMode::ShutterPriority) {
+                if (halShutterPriority) {
+                    halShutterPriority = false;
+                    applyAePriorityPreferenceLocked();
+                    diag("CAMERA_AE_PRIORITY_HAL_DEMOTED axis=shutter cameraId=" + control.capabilities.cameraId +
+                         " now=app_priority");
+                }
+            } else {
+                control.exposureMode = ExposureControlMode::Auto;
+            }
+            submitRepeatingLocked();
+        }
+        if (actions.expectedStillFocus && actions.frame->optimizedStillRequestId) {
+            const auto observed = actions.frame->focusDistanceDiopters;
+            const auto tag = *actions.frame->optimizedStillRequestId;
+            diag("CAMERA_STILL_FOCUS_RESULT tag=" + std::to_string(tag) +
+                 " requested=" + std::to_string(*actions.expectedStillFocus) +
+                 " observed=" + (observed ? std::to_string(*observed) : "missing") +
+                 " requestAfMode=" + std::to_string(actions.requestAfMode.value_or(255)) +
+                 " resultAfMode=" + std::to_string(actions.resultAfMode.value_or(255)) +
+                 " lensState=" + std::to_string(actions.resultLensState.value_or(255)));
+            if (observed && !focusDistanceMatches(*observed, *actions.expectedStillFocus))
+                diag("CAMERA_STILL_FOCUS_DIFFERENCE tag=" + std::to_string(tag) + " action=keep_frame");
+        }
+        if (!actions.optimizedStill) steerAfToFacesLocked();
+        const auto& frame = *actions.frame;
+        if (frame.sceneFlicker == ACAMERA_STATISTICS_SCENE_FLICKER_50HZ ||
+            frame.sceneFlicker == ACAMERA_STATISTICS_SCENE_FLICKER_60HZ)
+            lastSceneFlicker.store(frame.sceneFlicker, std::memory_order_relaxed);
+        const bool autoSettled = frame.aeMode > ACAMERA_CONTROL_AE_MODE_OFF &&
+            (frame.aeState == ACAMERA_CONTROL_AE_STATE_CONVERGED ||
+             frame.aeState == ACAMERA_CONTROL_AE_STATE_LOCKED ||
+             frame.aeState == ACAMERA_CONTROL_AE_STATE_FLASH_REQUIRED || frame.aeState < 0);
+        const bool wasReady = sensitivityStartup.finished();
+        syncSensitivityCacheLocked();
+        const auto decision = sensitivityStartup.observe(frame, sensitivityProbeEligibleLocked(),
+            results.sensitivityReportedPerRequest().has_value(), autoSettled, SensitivityProbeStartup::Clock::now());
+        actions.frame->suppressPreview = decision.suppressPreview;
+        if (decision.requestProbe && !probeSensitivityCoordinateLocked()) sensitivityStartup.submissionFailed();
+        if (frame.optimizedStillRequestId == metadata::kSensitivityProbeRequestId)
+            diag("CAMERA_SENSITIVITY_PROBE_RESULT requested=" + std::to_string(frame.requestedSensitivity.value_or(0)) +
+                 " reported=" + std::to_string(frame.sensitivity) + " ratio=" +
+                 std::to_string(results.sensitivityReportedPerRequest().value_or(0.0)));
+        if (!wasReady && sensitivityStartup.finished())
+            diag("CAMERA_CALIBRATION_PREVIEW_READY timeout=" + std::to_string(sensitivityStartup.timedOut()) +
+                 " timestampNs=" + std::to_string(frame.timestampNs));
+        lock.unlock();
+        if (callbacks.submitMetadata) (void)callbacks.submitMetadata(*actions.frame);
+        lock.lock();
+        if (!active || callbackGeneration != deviceSession.generation()) return;
+    }
+
+    bool stillMetadataReady() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return !fullSizeSequence.failed() && !photoSessionBusyLocked() && deviceSession.request() && deviceSession.session() &&
+               deviceSession.cameraContext();
+    }
+
+    CameraControlState getControlState() const {
+        std::lock_guard<std::mutex> lock(mutex);
+        CameraControlState snapshot = control;
+        snapshot.capabilities.profileError = profileError;
+        if (control.focusObservedEpoch != control.focusEpoch || control.focusObservedAtMs <= 0 ||
+            monotonicMs() - control.focusObservedAtMs > 1500)
+            snapshot.afState.reset();
+        snapshot.videoMode = cadencePolicy.videoMode();
+        snapshot.videoPreviewFps = cadencePolicy.videoFps();
+        if (const auto deferred = deferredCaptureExposureLocked()) {
+            snapshot.deferredCaptureExposureNs = deferred->exposureTimeNs;
+            const double ratio = results.sensitivityReportedPerRequest().value_or(1.0);
+            snapshot.deferredCaptureReportedSensitivity = int32_t(std::llround(deferred->sensitivity * ratio));
+        }
+        snapshot.fullSizeCaptureSerial = fullSizeCaptureSerial;
+        snapshot.fullSizeLastExposureTimestamp = fullSizeSequence.failed() ? 0 : fullSizeLastExposureTimestamp;
+        const auto exposureEnd = longExposureEndMs.load(std::memory_order_relaxed);
+        snapshot.fullSizeExposurePending = !fullSizeSequence.failed() &&
+            ((fullSizeSequence.busy() && (exposureEnd < 0 || monotonicMs() < exposureEnd)) ||
+             fullSizeMoreExposures);
+        snapshot.longExposureNs = longExposureNs.load(std::memory_order_relaxed);
+        snapshot.longExposureStartMs = longExposureStartMs.load(std::memory_order_relaxed);
+        snapshot.longExposureTotalMs = longExposureTotalMs.load(std::memory_order_relaxed);
+        // Exposure over: the frame is in the sensor's hands no longer; the
+        // result (and the viewfinder freeze) may still be on its way.
+        if (const int64_t end = longExposureEndMs.load(std::memory_order_relaxed); end >= 0 && monotonicMs() >= end)
+            snapshot.longExposureStartMs = -1;
+        snapshot.lastLongExposureHonored = lastLongExposureHonored.load(std::memory_order_relaxed);
+        snapshot.requestedShutterAngleDegrees = cadencePolicy.shutterAngle();
+        snapshot.shutterAngleChoices = cadencePolicy.shutterChoices(control.capabilities.exposureTimeMinNs,
+                                                                    control.capabilities.exposureTimeMaxNs);
+        publishWhiteBalanceEstimate(snapshot);
+        return snapshot;
+    }
+
+    bool setExposureModeValue(ExposureControlMode mode) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (mode == ExposureControlMode::Manual && !control.capabilities.manualExposureSupported) {
+            diag("CAMERA_CONTROL_REQUEST exposureMode=M rejected=unsupported");
+            return false;
+        }
+        if (mode == ExposureControlMode::ShutterPriority && !control.capabilities.shutterPrioritySupported) {
+            diag("CAMERA_CONTROL_REQUEST exposureMode=S rejected=unsupported");
+            return false;
+        }
+        if (mode == ExposureControlMode::IsoPriority && !control.capabilities.isoPrioritySupported) {
+            diag("CAMERA_CONTROL_REQUEST exposureMode=I rejected=unsupported");
+            return false;
+        }
+        const auto sensitivityReportedPerRequest = results.sensitivityReportedPerRequest();
+        if (mode != ExposureControlMode::Auto && control.exposureMode != mode) {
+            // Seed application-owned axes from the most recently applied exposure.
+            // Shutter is already in one coordinate. Sensitivity may not be: a
+            // vendor sensor mode (e.g. DCG) can report roughly 8x the request coordinate, so convert it through the
+            // provenance-learned ratio instead of copying CaptureResult ISO verbatim.
+            // An axis the previous mode already owned keeps the user's value:
+            // past the viewfinder cap the applied shutter is the cap, not theirs.
+            const auto previous = control.exposureMode;
+            const bool ownedShutter =
+                previous == ExposureControlMode::Manual || previous == ExposureControlMode::ShutterPriority;
+            const bool ownedIso = previous == ExposureControlMode::Manual || previous == ExposureControlMode::IsoPriority;
+            if (control.appliedExposureTimeNs && !ownedShutter) {
+                control.requestedExposureTimeNs =
+                    std::clamp(*control.appliedExposureTimeNs, control.capabilities.exposureTimeMinNs,
+                               control.capabilities.exposureTimeMaxNs);
+            }
+            if ((mode == ExposureControlMode::Manual || mode == ExposureControlMode::IsoPriority) &&
+                control.appliedSensitivity && !ownedIso) {
+                if (sensitivityReportedPerRequest && *sensitivityReportedPerRequest > 0.0) {
+                    const auto inferredRequestSensitivity = static_cast<int32_t>(std::llround(
+                        static_cast<double>(*control.appliedSensitivity) / *sensitivityReportedPerRequest));
+                    control.requestedSensitivity =
+                        std::clamp(inferredRequestSensitivity, control.capabilities.sensitivityMin,
+                                   control.capabilities.sensitivityMax);
+                    diag("CAMERA_SENSITIVITY_COORDINATE_SEED reported=" + std::to_string(*control.appliedSensitivity) +
+                         " request=" + std::to_string(control.requestedSensitivity) +
+                         " reportedPerRequest=" + std::to_string(*sensitivityReportedPerRequest));
+                } else if (!deviceSession.sensorModeOverridden()) {
+                    control.requestedSensitivity =
+                        std::clamp(*control.appliedSensitivity, control.capabilities.sensitivityMin,
+                                   control.capabilities.sensitivityMax);
+                } else {
+                    diag("CAMERA_SENSITIVITY_COORDINATE_SEED retainedRequest=" +
+                         std::to_string(control.requestedSensitivity) + " reported=" +
+                         std::to_string(*control.appliedSensitivity) + " reportedPerRequest=unavailable sensorModeKeys=on");
+                }
+            }
+        }
+        control.exposureMode = mode;
+        if (mode != ExposureControlMode::Auto) control.spotAeActive = false;
+        if (mode == ExposureControlMode::Manual || mode == ExposureControlMode::ShutterPriority) {
+            cadencePolicy.bindShutter(control.requestedExposureTimeNs, control.capabilities.exposureTimeMinNs,
+                                      control.capabilities.exposureTimeMaxNs);
+            applyHeldShutterLocked();
+        }
+        const char* modeName = mode == ExposureControlMode::Manual            ? "M"
+                               : mode == ExposureControlMode::ShutterPriority ? "S"
+                               : mode == ExposureControlMode::IsoPriority     ? "I"
+                                                                              : "A";
+        diag(std::string("CAMERA_CONTROL_REQUEST exposureMode=") + modeName);
+        submitRepeatingLocked();
+        return true;
+    }
+    void setManualExposure(int64_t value) {
+        std::lock_guard<std::mutex> lock(mutex);
+        cadencePolicy.clearShutterAngle();
+        control.requestedExposureTimeNs = cadencePolicy.heldExposure(value, control.capabilities.exposureTimeMinNs,
+                                                                     control.capabilities.exposureTimeMaxNs);
+        diag("CAMERA_CONTROL_REQUEST shutterNs=" + std::to_string(control.requestedExposureTimeNs));
+        submitRepeatingLocked();
+    }
+    void setManualIso(int32_t value) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (control.capabilities.sensitivityMax > 0)
+            control.requestedSensitivity =
+                std::clamp(value, control.capabilities.sensitivityMin, control.capabilities.sensitivityMax);
+        diag("CAMERA_CONTROL_REQUEST sensitivity=" + std::to_string(control.requestedSensitivity));
+        submitRepeatingLocked();
+    }
+    // Per-camera control intent kept across app restarts. One line per physical camera:
+    // "id mode shutterNs iso evSteps wbMode tempK tint focusMode focusNormalized".
+    std::string exportCameraControlsText() {
+        std::lock_guard<std::mutex> lock(mutex);
+        auto all = controlByCamera;
+        if (!control.capabilities.cameraId.empty()) all[control.capabilities.cameraId] = control;
+        // "*" = the shared intent (the open camera's, else the one restored at start).
+        if (!control.capabilities.cameraId.empty()) all["*"] = control;
+        else if (sharedStartIntent) all["*"] = *sharedStartIntent;
+        std::ostringstream out;
+        for (const auto& [id, c] : all) {
+            if (id.empty() || id.find_first_of(" \t\n") != std::string::npos) continue;
+            out << id << ' ' << static_cast<int>(c.exposureMode) << ' ' << c.requestedExposureTimeNs << ' '
+                << c.requestedSensitivity << ' ' << c.requestedEvSteps << ' ' << static_cast<int>(c.whiteBalanceMode)
+                << ' ' << c.requestedWhiteBalanceTemperatureK << ' ' << c.requestedWhiteBalanceTint << ' '
+                << static_cast<int>(c.focusMode) << ' ' << c.requestedManualFocusNormalized << '\n';
+        }
+        return out.str();
+    }
+    // Before the first camera opens: fills the per-camera memory the start path restores from.
+    // applyOpen (UNDO after a reset) also puts the open camera's line back on the live session.
+    void importCameraControlsText(const std::string& text, bool applyOpen) {
+        std::lock_guard<std::mutex> lock(mutex);
+        std::optional<CameraControlState> openLine;
+        std::istringstream in(text);
+        std::string line;
+        int count = 0;
+        while (std::getline(in, line)) {
+            std::istringstream fields(line);
+            std::string id;
+            int mode = 0, wb = 0, focus = 0;
+            CameraControlState c;
+            if (!(fields >> id >> mode >> c.requestedExposureTimeNs >> c.requestedSensitivity >> c.requestedEvSteps >> wb >>
+                  c.requestedWhiteBalanceTemperatureK >> c.requestedWhiteBalanceTint >> focus >>
+                  c.requestedManualFocusNormalized))
+                continue;
+            if (id.empty()) continue;
+            if (id == "*") {
+                c.exposureMode = mode >= 0 && mode <= 3 ? static_cast<ExposureControlMode>(mode) : ExposureControlMode::Auto;
+                c.whiteBalanceMode = wb >= 1 && wb <= 255 ? static_cast<WhiteBalanceControlMode>(wb) : WhiteBalanceControlMode::Auto;
+                // Focus belongs to one lens: the shared start intent opens with continuous AF.
+                c.focusMode = FocusControlMode::Continuous;
+                if (control.capabilities.cameraId.empty()) sharedStartIntent = c;
+                continue;
+            }
+            c.exposureMode = mode >= 0 && mode <= 3 ? static_cast<ExposureControlMode>(mode) : ExposureControlMode::Auto;
+            c.whiteBalanceMode = wb >= 1 && wb <= 255 ? static_cast<WhiteBalanceControlMode>(wb) : WhiteBalanceControlMode::Auto;
+            // A tap-AF lock has no tap point after a restart: continuous AF instead.
+            c.focusMode = focus == static_cast<int>(FocusControlMode::Manual) ? FocusControlMode::Manual
+                                                                              : FocusControlMode::Continuous;
+            if (!std::isfinite(c.requestedManualFocusNormalized)) c.requestedManualFocusNormalized = 1.0f;
+            // The open camera keeps its live state unless this is an UNDO.
+            if (id == control.capabilities.cameraId) {
+                if (applyOpen) openLine = c;
+                continue;
+            }
+            controlByCamera[id] = c;
+            ++count;
+        }
+        diag("CAMERA_CONTROL_INTENT_IMPORTED cameras=" + std::to_string(count) +
+             " open=" + (openLine ? "applied" : "kept"));
+        if (openLine) applyControlIntentLocked(*openLine);
+    }
+    void applyControlIntentLocked(const CameraControlState& s) {
+        const auto& caps = control.capabilities;
+        const auto mode = s.exposureMode;
+        const bool modeSupported = mode == ExposureControlMode::Auto ||
+                                   (mode == ExposureControlMode::Manual && caps.manualExposureSupported) ||
+                                   (mode == ExposureControlMode::ShutterPriority && caps.shutterPrioritySupported) ||
+                                   (mode == ExposureControlMode::IsoPriority && caps.isoPrioritySupported);
+        control.exposureMode = modeSupported ? mode : ExposureControlMode::Auto;
+        control.requestedExposureTimeNs = std::clamp(s.requestedExposureTimeNs, caps.exposureTimeMinNs,
+                                                     std::max(caps.exposureTimeMinNs, caps.exposureTimeMaxNs));
+        control.requestedSensitivity =
+            std::clamp(s.requestedSensitivity, caps.sensitivityMin, std::max(caps.sensitivityMin, caps.sensitivityMax));
+        control.requestedEvSteps =
+            std::clamp(s.requestedEvSteps, std::min(caps.evMinSteps, caps.evMaxSteps), caps.evMaxSteps);
+        if (control.exposureMode == ExposureControlMode::Manual ||
+            control.exposureMode == ExposureControlMode::ShutterPriority) {
+            cadencePolicy.bindShutter(control.requestedExposureTimeNs, caps.exposureTimeMinNs, caps.exposureTimeMaxNs);
+            applyHeldShutterLocked();
+        }
+        if (requestWhiteBalanceMode(control, s.whiteBalanceMode, control.whiteBalanceRequestId) &&
+            s.whiteBalanceMode == WhiteBalanceControlMode::ManualTempTint) {
+            control.requestedWhiteBalanceTemperatureK = std::clamp(s.requestedWhiteBalanceTemperatureK, 2000, 10000);
+            control.requestedWhiteBalanceTint = std::clamp(s.requestedWhiteBalanceTint, -50, 50);
+        }
+        if (focusControls.requestMode(control, s.focusMode, control.focusRequestId) &&
+            s.focusMode == FocusControlMode::Manual)
+            control.requestedManualFocusNormalized = std::clamp(s.requestedManualFocusNormalized, 0.0f, 1.0f);
+        diag("CAMERA_CONTROL_INTENT_RESTORED source=undo cameraId=" + caps.cameraId +
+             " exposureMode=" + std::to_string(static_cast<int>(control.exposureMode)) +
+             " sensitivity=" + std::to_string(control.requestedSensitivity));
+        submitRepeatingLocked();
+    }
+    // Back to automatic exposure, WB and focus: the open camera, or every camera.
+    void setSharedControlsValue(bool shared) {
+        std::lock_guard<std::mutex> lock(mutex);
+        sharedControls = shared;
+        diag(std::string("CAMERA_CONTROL_MEMORY mode=") + (shared ? "shared" : "per_camera"));
+    }
+    void resetCameraControlsValue(bool allCameras) {
+        std::lock_guard<std::mutex> lock(mutex);
+        // Shared memory has one set: a reset is always for every camera.
+        if (allCameras || sharedControls) {
+            controlByCamera.clear();
+            sharedStartIntent.reset();
+        }
+        const std::string id = control.capabilities.cameraId;
+        if (id.empty()) return;
+        controlByCamera.erase(id);
+        const auto& caps = control.capabilities;
+        control.exposureMode = ExposureControlMode::Auto;
+        cadencePolicy.clearShutterAngle();
+        control.requestedSensitivity =
+            std::clamp(100, caps.sensitivityMin, std::max(caps.sensitivityMin, caps.sensitivityMax));
+        control.requestedExposureTimeNs = std::clamp<int64_t>(
+            10'000'000, caps.exposureTimeMinNs, std::max(caps.exposureTimeMinNs, caps.exposureTimeMaxNs));
+        control.requestedEvSteps = std::clamp(0, std::min(caps.evMinSteps, caps.evMaxSteps), caps.evMaxSteps);
+        requestWhiteBalanceMode(control, WhiteBalanceControlMode::Auto, control.whiteBalanceRequestId);
+        focusControls.requestMode(control, FocusControlMode::Continuous, control.focusRequestId);
+        diag(std::string("CAMERA_CONTROL_INTENT_RESET cameraId=") + id + " all=" + (allCameras ? "true" : "false"));
+        submitRepeatingLocked();
+    }
+    void setEvSteps(int32_t value) {
+        std::lock_guard<std::mutex> lock(mutex);
+        control.requestedEvSteps = std::clamp(value, control.capabilities.evMinSteps, control.capabilities.evMaxSteps);
+        diag("CAMERA_CONTROL_REQUEST evSteps=" + std::to_string(control.requestedEvSteps));
+        submitRepeatingLocked();
+    }
+    // Rawr 17U fork: the tele's optical zoom position (CameraDeviceSession::setOpticalZoomCode); <= 0 gives the
+    // lens profile's value back at the next session.
+    void setOpticalZoomCode(double code) {
+        std::lock_guard<std::mutex> lock(mutex);
+        deviceSession.setOpticalZoomCode(code > 0 ? std::optional<double>(code) : std::nullopt);
+        const bool applied = code > 0 && deviceSession.applyOpticalZoomCode([this](const std::string& line) { diag(line); });
+        std::ostringstream line;
+        line << "CAMERA_CONTROL_REQUEST opticalZoomCode=" << code << " applied=" << (applied ? "true" : "false");
+        diag(line.str());
+        if (applied) submitRepeatingLocked();
+    }
+    float evStepEvLocked() const {
+        const auto& caps = control.capabilities;
+        return caps.evStepDenominator > 0 && caps.evStepNumerator > 0
+                   ? float(caps.evStepNumerator) / float(caps.evStepDenominator)
+                   : 0.0f;
+    }
+    // Frame-lane requests land here; the camera lane applies them on its tick.
+    std::atomic<float> pendingHdrHeadroomEv{0.0f};
+    void applyHdrHeadroomLocked() {
+        // Stills only: video keeps Camera2 AE exposure.
+        const bool video = control.videoMode || control.recordingFps > 0;
+        const float ev = video ? 0.0f : pendingHdrHeadroomEv.load(std::memory_order_relaxed);
+        const float step = evStepEvLocked();
+        const int32_t target =
+            step > 0.0f ? std::clamp(int32_t(std::lround(std::min(0.0f, ev) / step)),
+                                     control.capabilities.evMinSteps - control.capabilities.evMaxSteps, 0)
+                        : 0;
+        if (target == control.hdrHeadroomSteps) return;
+        // Glide at most 0.2 EV per tick (100 ms): each step re-converges AE a
+        // little instead of all at once; the viewfinder normalizes per frame.
+        const int32_t maxStep = step > 0.0f ? std::max(1, int32_t(std::lround(0.2f / step))) : 1;
+        const int32_t steps = control.hdrHeadroomSteps +
+                              std::clamp(target - control.hdrHeadroomSteps, -maxStep, maxStep);
+        control.previousHdrHeadroomSteps = control.hdrHeadroomSteps;
+        control.hdrHeadroomSteps = steps;
+        if (steps == target) diag("CAMERA_CONTROL_REQUEST hdrHeadroomSteps=" + std::to_string(steps));
+        if (control.exposureMode == ExposureControlMode::Auto && deviceSession.request() && deviceSession.session())
+            submitRepeatingLocked();
+        else
+            publishHeadroomLocked();
+    }
+    // Rawr 17U fork, adaptive LOFIC exposure. The LOFIC lens's Long is ~1 stop noisier than the 1x DCG at the same
+    // exposure (measured 28/11: SNR 0.72x at every level), while its Short keeps ~6.8 EV above the Long's clip. In
+    // Auto exposure this adds EV while the Short's bright end (99.9th percentile) stays at least kLoficShortMarginEv
+    // below its clip, up to a cap (debug.rawr.lofic_ev_cap, default 1 EV, 0..3): cleaner shadows, highlights kept.
+    static constexpr float kLoficShortMarginEv = 1.0f;
+    float loficBiasTargetEv = 0.0f;
+    std::atomic<int32_t> publishedLoficBiasSteps{0};
+    static float loficEvCap() {
+        char value[PROP_VALUE_MAX] = {};
+        if (__system_property_get("debug.rawr.lofic_ev_cap", value) > 0) {
+            const float cap = std::strtof(value, nullptr);
+            if (std::isfinite(cap)) return std::clamp(cap, 0.0f, 3.0f);
+        }
+        return 1.0f;
+    }
+    void applyLoficBiasLocked() {
+        const float step = evStepEvLocked();
+        const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                std::chrono::steady_clock::now().time_since_epoch())
+                                .count();
+        const auto headroom = imaging::LoficGrab::instance().shortHeadroomEv(now);
+        const bool eligible = headroom && step > 0.0f && control.exposureMode == ExposureControlMode::Auto &&
+                              !control.rawrAeActive && !control.videoMode && control.recordingFps <= 0;
+        float target = 0.0f;
+        if (eligible) {
+            // The measured headroom already includes the bias in effect: move by what is left above the margin.
+            const float current = float(control.loficBiasSteps) * step;
+            const float wanted = std::clamp(current + *headroom - kLoficShortMarginEv, 0.0f, loficEvCap());
+            // Hysteresis: keep the last target unless the scene moved by a third of a stop or more.
+            target = std::abs(wanted - loficBiasTargetEv) >= 0.34f ? wanted : loficBiasTargetEv;
+            // Never past the margin, whatever the hysteresis kept.
+            target = std::min(target, std::max(0.0f, current + *headroom - kLoficShortMarginEv));
+        }
+        loficBiasTargetEv = target;
+        const int32_t room = std::max(0, control.capabilities.evMaxSteps - control.requestedEvSteps);
+        const int32_t targetSteps = std::min(room, int32_t(std::floor(target / std::max(step, 1e-3f) + 1e-3f)));
+        if (targetSteps == control.loficBiasSteps) return;
+        // Up gently (0.2 EV per 100 ms tick), down at once so a bright light never clips while AE follows.
+        const int32_t maxUp = std::max(1, int32_t(std::lround(0.2f / std::max(step, 1e-3f))));
+        const int32_t steps = targetSteps < control.loficBiasSteps
+                                  ? targetSteps
+                                  : control.loficBiasSteps + std::min(targetSteps - control.loficBiasSteps, maxUp);
+        control.loficBiasSteps = steps;
+        publishedLoficBiasSteps.store(steps, std::memory_order_relaxed);
+        std::ostringstream line;
+        line << "LOFIC_EV_BIAS steps=" << steps << " ev=" << float(steps) * step << " target=" << target
+             << " shortHeadroom=" << (headroom ? *headroom : -1.0f) << " cap=" << loficEvCap();
+        diag(line.str());
+        if (control.exposureMode == ExposureControlMode::Auto && deviceSession.request() && deviceSession.session())
+            submitRepeatingLocked();
+        else
+            publishHeadroomLocked();
+    }
+    // EV the LOFIC bias added to this frame (its reported compensation steps above the user's), for the viewfinder.
+    float loficBiasEvFor(int32_t aeMode, std::optional<int32_t> appliedSteps) const {
+        if (!appliedSteps || aeMode == ACAMERA_CONTROL_AE_MODE_OFF || !imaging::LoficGrab::instance().active()) return 0.0f;
+        const int32_t user = publishedUserEvSteps.load(std::memory_order_relaxed);
+        return float(std::max(0, *appliedSteps - user)) * publishedEvStepEv.load(std::memory_order_relaxed);
+    }
+    // Lock-free mirror for the per-frame lift (the frame lane must not wait
+    // on camera calls holding mutex). Published whenever these inputs change.
+    std::atomic<int32_t> publishedUserEvSteps{0};
+    std::atomic<int32_t> publishedHeadroomFloorSteps{0};
+    std::atomic<float> publishedEvStepEv{0.0f};
+    void publishHeadroomLocked() {
+        publishedUserEvSteps.store(
+            std::clamp(control.requestedEvSteps, control.capabilities.evMinSteps, control.capabilities.evMaxSteps),
+            std::memory_order_relaxed);
+        publishedHeadroomFloorSteps.store(std::min(control.hdrHeadroomSteps, control.previousHdrHeadroomSteps),
+                                          std::memory_order_relaxed);
+        publishedEvStepEv.store(evStepEvLocked(), std::memory_order_relaxed);
+    }
+    float hdrHeadroomEvFor(int32_t aeMode, std::optional<int32_t> appliedSteps) const {
+        const int32_t floor = publishedHeadroomFloorSteps.load(std::memory_order_relaxed);
+        if (floor >= 0 || !appliedSteps || aeMode == ACAMERA_CONTROL_AE_MODE_OFF) return 0.0f;
+        const int32_t user = publishedUserEvSteps.load(std::memory_order_relaxed);
+        return float(std::clamp(*appliedSteps - user, floor, 0)) * publishedEvStepEv.load(std::memory_order_relaxed);
+    }
+    bool setWhiteBalanceModeValue(WhiteBalanceControlMode mode, int64_t requestId) {
+        std::lock_guard<std::mutex> lock(mutex);
+        const bool accepted = requestWhiteBalanceMode(control, mode, requestId);
+        diag("CAMERA_CONTROL_REQUEST wbMode=" + std::to_string(static_cast<int>(mode)) +
+             " accepted=" + (accepted ? "true" : "false"));
+        if (accepted) submitRepeatingLocked();
+        return accepted;
+    }
+    void setWhiteBalanceTempTint(int32_t temperatureK, int32_t tint, int32_t editedAxes, int64_t requestId) {
+        std::lock_guard<std::mutex> lock(mutex);
+        const bool accepted = requestWhiteBalanceTempTint(control, temperatureK, tint, editedAxes, requestId);
+        diag("CAMERA_CONTROL_REQUEST wbTempK=" + std::to_string(control.requestedWhiteBalanceTemperatureK) +
+             " wbTint=" + std::to_string(control.requestedWhiteBalanceTint) +
+             " accepted=" + (accepted ? "true" : "false"));
+        if (accepted) submitRepeatingLocked();
+    }
+    bool pickWhiteBalance(float ratioR, float ratioB) {
+        std::lock_guard<std::mutex> lock(mutex);
+        const bool accepted = requestWhiteBalancePick(control, ratioR, ratioB);
+        diag("CAMERA_CONTROL_REQUEST wbPick ratioR=" + std::to_string(ratioR) + " ratioB=" + std::to_string(ratioB) +
+             " tempK=" + std::to_string(control.requestedWhiteBalanceTemperatureK) +
+             " tint=" + std::to_string(control.requestedWhiteBalanceTint) +
+             " accepted=" + (accepted ? "true" : "false"));
+        if (accepted) submitRepeatingLocked();
+        return accepted;
+    }
+    void setWhiteBalanceLockedValue(int32_t temperatureK, int32_t tint, int64_t requestId) {
+        std::lock_guard<std::mutex> lock(mutex);
+        const bool accepted = requestWhiteBalanceLocked(control, temperatureK, tint, requestId);
+        diag("CAMERA_CONTROL_REQUEST wbLocked tempK=" + std::to_string(control.requestedWhiteBalanceTemperatureK) +
+             " tint=" + std::to_string(control.requestedWhiteBalanceTint) +
+             " accepted=" + (accepted ? "true" : "false"));
+        if (accepted) submitRepeatingLocked();
+    }
+    void applyAePriorityPreferenceLocked() {
+        // rawr AE solves S/I itself wherever the sensor takes manual exposure,
+        // once the request ISO coordinate is known (calibrated when keys apply).
+        const bool coordinateKnown =
+            results.sensitivityReportedPerRequest().has_value() || !deviceSession.sensorModeOverridden();
+        const bool rawrPriority =
+            rawrAeConfig.enabled && control.capabilities.manualExposureSupported && coordinateKnown;
+        control.capabilities.shutterPrioritySupported = (halShutterPriority || rawrPriority) && !aePriorityDisabledPreference;
+        control.capabilities.isoPrioritySupported = (halIsoPriority || rawrPriority) && !aePriorityDisabledPreference;
+        control.capabilities.halShutterPrioritySupported = halShutterPriority && !aePriorityDisabledPreference;
+        control.capabilities.halIsoPrioritySupported = halIsoPriority && !aePriorityDisabledPreference;
+    }
+    void setAePriorityDisabledValue(bool disabled) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (aePriorityDisabledPreference == disabled) return;
+        aePriorityDisabledPreference = disabled;
+        applyAePriorityPreferenceLocked();
+        // A running S/I mode the HAL may no longer own drops to Auto, as on restore.
+        const bool priorityMode = control.exposureMode == ExposureControlMode::ShutterPriority ||
+                                  control.exposureMode == ExposureControlMode::IsoPriority;
+        if (disabled && priorityMode) control.exposureMode = ExposureControlMode::Auto;
+        diag(std::string("CAMERA_AE_PRIORITY_PREFERENCE disabled=") + (disabled ? "true" : "false"));
+        submitRepeatingLocked();
+    }
+    void setOisEnabledValue(bool enabled) {
+        std::lock_guard<std::mutex> lock(mutex);
+        oisEnabledPreference = enabled;
+        control.oisEnabled = enabled;
+        diag(std::string("CAMERA_OIS_PREFERENCE enabled=") + (enabled ? "true" : "false") +
+             " supported=" + (control.capabilities.oisSupported ? "true" : "false"));
+        submitRepeatingLocked();
+    }
+
+    void setSensedFlickerPeriodValue(int64_t periodNs) {
+        static const bool allowed = [] {
+            char device[PROP_VALUE_MAX]{};
+            char setting[PROP_VALUE_MAX]{};
+            __system_property_get("ro.product.device", device);
+            __system_property_get("debug.rawr.sensed_flicker", setting);
+            return sensedFlickerAllowed(device, setting[0]);
+        }();
+        const int64_t next = allowed && periodNs >= kMinSensedFlickerPeriodNs && periodNs <= kMaxSensedFlickerPeriodNs
+                                 ? periodNs
+                                 : 0;
+        if (sensedFlickerPeriodNs.exchange(next, std::memory_order_relaxed) == next) return;
+        diag("CAMERA_SENSED_FLICKER periodNs=" + std::to_string(next) + " requestedNs=" + std::to_string(periodNs) +
+             " allowed=" + (allowed ? "true" : "false"));
+    }
+    void setAntibandingModeValue(uint8_t mode) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (mode > 3) mode = ACAMERA_CONTROL_AE_ANTIBANDING_MODE_AUTO;
+        if (antibandingPreference == mode) return;
+        antibandingPreference = mode;
+        control.requestedAntibandingMode = mode;
+        diag("CAMERA_ANTIBANDING_PREFERENCE mode=" + std::to_string(mode));
+        submitRepeatingLocked();
+    }
+    bool updatePreviewFloorLocked() {
+        if (cadencePolicy.recording()) return false;
+        const auto fps = std::clamp(cadencePolicy.previewFloor(), 5, 30);
+        if (autoMinFpsPreference == fps) return false;
+        autoMinFpsPreference = fps;
+        control.autoMinFps = fps;
+        diag("CAMERA_AUTO_MIN_FPS_PREFERENCE fps=" + std::to_string(fps));
+        return true;
+    }
+    void setAutoMinFpsValue(int fps) {
+        std::lock_guard<std::mutex> lock(mutex);
+        cadencePolicy.setPhotoFloor(fps);
+        if (updatePreviewFloorLocked()) submitRepeatingLocked();
+    }
+    bool holdsShutter() const {
+        return control.exposureMode == ExposureControlMode::Manual ||
+               control.exposureMode == ExposureControlMode::ShutterPriority;
+    }
+    void applyHeldShutterLocked() {
+        if (!holdsShutter()) return;
+        control.requestedExposureTimeNs =
+            cadencePolicy.resolveHeldExposure(control.requestedExposureTimeNs, control.capabilities.exposureTimeMinNs,
+                                              control.capabilities.exposureTimeMaxNs);
+    }
+    void setVideoModeValue(bool video, int fps) {
+        std::unique_lock<std::mutex> lock(mutex);
+        const auto sanitizedFps = fps > 0 ? fps : 30;
+        if (cadencePolicy.videoMode() == video && cadencePolicy.videoFps() == sanitizedFps) return;
+        const bool enteringVideo = video && !cadencePolicy.videoMode();
+        cadencePolicy.setVideoMode(video, fps);
+        control.videoMode = cadencePolicy.videoMode();
+        control.videoPreviewFps = cadencePolicy.videoFps();
+        if (enteringVideo)
+            cadencePolicy.bindShutter(control.requestedExposureTimeNs, control.capabilities.exposureTimeMinNs,
+                                      control.capabilities.exposureTimeMaxNs);
+        updatePreviewFloorLocked();
+        applyHeldShutterLocked();
+        submitRepeatingLocked();
+        if (!video) restartForSensitivityCalibrationLocked(lock);
+    }
+    void setShutterAngle(double degrees) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!holdsShutter() || !cadencePolicy.selectShutterAngle(degrees, control.capabilities.exposureTimeMinNs,
+                                                                 control.capabilities.exposureTimeMaxNs))
+            return;
+        applyHeldShutterLocked();
+        diag("CAMERA_CONTROL_REQUEST shutterAngle=" + std::to_string(degrees) +
+             " shutterNs=" + std::to_string(control.requestedExposureTimeNs));
+        submitRepeatingLocked();
+    }
+    // Rawr 17U fork: RAW video's monitor surface (CameraDeviceSession::setMonitorWindow). A new window (or none) needs
+    // a new session; the old window is released once the session no longer uses it. Takes ownership of [window].
+    void setRawVideoMonitorValue(ANativeWindow* window) {
+        std::unique_lock<std::mutex> lock(mutex);
+        ANativeWindow* old = deviceSession.monitorWindow();
+        if (window == old) {
+            if (window) ANativeWindow_release(window);
+            return;
+        }
+        deviceSession.setMonitorWindow(window);
+        diag(std::string("CAMERA_RAW_VIDEO_MONITOR window=") + (window ? "set" : "none") + " restart=" +
+             (active && !starting ? "1" : "0"));
+        if (active && !starting) {
+            active = false;
+            if (!retireSessionLocked(lock, kStopRetireTimeout, "CAMERA_RAW_VIDEO_MONITOR_RESTART"))
+                forceRetireSessionLocked(lock, "CAMERA_RAW_VIDEO_MONITOR_RESTART");
+            teardownCameraResourcesLocked(lock);
+            active = true;
+            startLocked(lock);
+        }
+        if (old) ANativeWindow_release(old);
+    }
+    bool setRawVideoMonitorActiveValue(bool on) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!deviceSession.setMonitorTargeted(on, [this](const std::string& line) { diag(line); })) return false;
+        (void)submitRepeatingLocked();
+        return true;
+    }
+
+    bool setRecordingFpsValue(int fps) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (fps == 0) {
+            recordingFpsPreference = 0;
+            control.recordingFps = 0;
+            cadencePolicy.setRecordingFps(0);
+            updatePreviewFloorLocked();
+            applyHeldShutterLocked();
+            if (deviceSession.session()) (void)submitRepeatingLocked();
+            return true;
+        }
+        if (fps < 1 || control.capabilities.exposureTimeMinNs > 1'000'000'000LL / fps ||
+            !std::any_of(control.capabilities.aeTargetFpsRanges.begin(), control.capabilities.aeTargetFpsRanges.end(),
+                         [fps](const auto& range) { return range[0] == fps && range[1] == fps; })) {
+            diag("CAMERA_RECORDING_FPS_UNSUPPORTED fps=" + std::to_string(fps));
+            return false;
+        }
+        if (recordingFpsPreference == fps) return true;
+        const int previous = recordingFpsPreference;
+        const auto previousCadence = cadencePolicy;
+        const auto previousExposure = control.requestedExposureTimeNs;
+        recordingFpsPreference = fps;
+        control.recordingFps = fps;
+        cadencePolicy.setRecordingFps(fps);
+        applyHeldShutterLocked();
+        diag("CAMERA_RECORDING_FPS fps=" + std::to_string(fps));
+        if (submitRepeatingLocked()) return true;
+        recordingFpsPreference = previous;
+        control.recordingFps = previous;
+        cadencePolicy = previousCadence;
+        control.requestedExposureTimeNs = previousExposure;
+        (void)submitRepeatingLocked();
+        return false;
+    }
+    void setSpotMeteringTarget(float nx, float ny, bool active) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!spotMetering.requestTarget(control, active, {nx, ny})) return;
+        const auto point = spotMetering.point();
+        if (active) {
+            diag("CAMERA_AE_REGION_REQUEST active=true source=" + std::to_string(point.x) + "," +
+                 std::to_string(point.y) + " maxRegions=" + std::to_string(control.capabilities.maxAeRegions));
+        } else
+            diag("CAMERA_AE_REGION_REQUEST active=false");
+        submitRepeatingLocked();
+    }
+
+    bool setFocusModeValue(FocusControlMode mode, uint64_t requestId) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (fullSizeSequence.busy() || photoSessionBusyLocked() || retainFullSizeFocus) {
+            pendingFocusMode = [this, mode, requestId] { setFocusModeValue(mode, requestId); };
+            pendingFocus = {};
+            return true;
+        }
+        if (!focusControls.requestMode(control, mode, requestId)) return false;
+        diag("CAMERA_CONTROL_REQUEST focusMode=" + std::to_string(static_cast<int>(mode)));
+        if (mode == FocusControlMode::Continuous)
+            diag("CAMERA_CONTROL_REQUEST tapAfCleared reason=focus_mode_continuous");
+        submitRepeatingLocked();
+        return true;
+    }
+    void setManualFocus(float normalized, uint64_t requestId) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (fullSizeSequence.busy() || photoSessionBusyLocked() || retainFullSizeFocus) {
+            pendingFocusMode = [this, normalized, requestId] { setManualFocus(normalized, requestId); };
+            pendingFocus = {};
+            return;
+        }
+        if (!focusControls.requestManualFocus(control, normalized, requestId)) return;
+        diag("CAMERA_CONTROL_REQUEST manualFocusNormalized=" + std::to_string(control.requestedManualFocusNormalized));
+        submitRepeatingLocked();
+    }
+    void clearTapAf(uint64_t requestId) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (fullSizeSequence.busy() || photoSessionBusyLocked() || retainFullSizeFocus) {
+            pendingFocus = [this, requestId] { clearTapAf(requestId); };
+            return;
+        }
+        control.focusRequestId = std::max(control.focusRequestId, requestId);
+        // A held tap stays until the next tap: returning to continuous AF after
+        // a tap scan crashes the vivo provider (the lens switch sends this clear).
+        if (control.capabilities.tapAfHoldsUntilNextTap && control.tapAfActive) {
+            diag("CAMERA_CONTROL_REQUEST tapAfClearSkipped reason=held_until_next_tap");
+            return;
+        }
+        focusControls.clearTap(control);
+        if (deviceSession.request() && deviceSession.session()) {
+            diag("CAMERA_CONTROL_REQUEST tapAfCleared reason=explicit_clear");
+            submitRepeatingLocked();
+        }
+    }
+    bool rawrAeEligibleLocked() const {
+        const bool coordinateKnown =
+            results.sensitivityReportedPerRequest().has_value() || !deviceSession.sensorModeOverridden();
+        const bool rawrMode = control.exposureMode == ExposureControlMode::Auto ||
+                              control.exposureMode == ExposureControlMode::ShutterPriority ||
+                              control.exposureMode == ExposureControlMode::IsoPriority;
+        return rawrAeConfig.enabled && rawrMode &&
+               control.capabilities.manualExposureSupported && control.capabilities.sensitivityMax > 0 &&
+               coordinateKnown &&
+               deviceSession.request() && deviceSession.session();
+    }
+    void publishRawrAeContextLocked(bool engaged) {
+        NativeCameraController::RawrAeContext c;
+        c.engaged = engaged;
+        c.config = rawrAeConfig;
+        c.mode = control.exposureMode == ExposureControlMode::ShutterPriority ? 1
+                 : control.exposureMode == ExposureControlMode::IsoPriority   ? 2
+                                                                              : 0;
+        c.lockedShutterNs = control.requestedExposureTimeNs;
+        c.lockedIso = control.requestedSensitivity;
+        const auto& caps = control.capabilities;
+        const int32_t sensorIsoMin = std::max(1, caps.sensitivityMin);
+        const int32_t sensorIsoMax = std::max(sensorIsoMin, caps.sensitivityMax);
+        const auto& context = deviceSession.cameraContext();
+        // Extended ISO (lens profile opt-in) is the sensor's real gain by assertion.
+        const int32_t analog = caps.sensitivityMax > caps.advertisedSensitivityMax ? sensorIsoMax
+                               : context && context->maxAnalogSensitivity > 0
+                                   ? std::clamp(context->maxAnalogSensitivity, sensorIsoMin, sensorIsoMax)
+                                   : sensorIsoMax;
+        c.isoMin = rawrAeConfig.isoMin > 0 ? std::clamp(rawrAeConfig.isoMin, sensorIsoMin, sensorIsoMax) : sensorIsoMin;
+        c.isoMax = rawrAeConfig.isoMax > 0 ? std::clamp(rawrAeConfig.isoMax, c.isoMin, sensorIsoMax) : sensorIsoMax;
+        c.isoAnalogMax = std::clamp(analog, c.isoMin, c.isoMax);
+        c.shutterMinNs = std::max<int64_t>(1, caps.exposureTimeMinNs);
+        // Video: never longer than the frame, starting from a 180 degree shutter.
+        c.video = cadencePolicy.videoMode() || control.recordingFps > 0;
+        const int videoFps = control.recordingFps > 0 ? control.recordingFps : cadencePolicy.videoFps();
+        const int64_t framePeriodNs = c.video && videoFps > 0 ? 1'000'000'000LL / videoFps : 0;
+        int64_t sensorShutterMax = std::max(c.shutterMinNs, caps.exposureTimeMaxNs);
+        if (framePeriodNs > 0) sensorShutterMax = std::clamp(framePeriodNs, c.shutterMinNs, sensorShutterMax);
+        // Longer S shutters run only on capture (ViewfinderExposure.h).
+        sensorShutterMax = std::clamp(kViewfinderShutterMaxNs, c.shutterMinNs, sensorShutterMax);
+        c.sensorShutterMaxNs = sensorShutterMax;
+        int64_t ceiling = rawrAeConfig.shutterMaxNs;
+        if (framePeriodNs > 0) {
+            ceiling = ceiling > 0 ? std::min(ceiling, framePeriodNs) : framePeriodNs;
+        } else if (ceiling <= 0) {
+            // Handheld ceiling (OIS keeps 1/15 s sharp). Auto Minimum FPS is the
+            // camera AE's ceiling only; rawr AE's is Longest Shutter.
+            ceiling = kLongFrameMaxNs;
+        }
+        c.shutterMaxNs = std::clamp(ceiling, c.shutterMinNs, sensorShutterMax);
+        const int64_t start = framePeriodNs > 0                ? framePeriodNs / 2
+                              : rawrAeConfig.shutterStartNs > 0 ? rawrAeConfig.shutterStartNs
+                                                                : 33'333'333;
+        c.shutterStartNs = std::clamp<int64_t>(start, c.shutterMinNs, c.shutterMaxNs);
+        c.flickerPeriodNs = rawrAeFlickerPeriodNs(antibandingPreference, lastSceneFlicker.load(std::memory_order_relaxed),
+                                                  sensedFlickerPeriodNs.load(std::memory_order_relaxed));
+        c.userEv = float(std::clamp(control.requestedEvSteps, caps.evMinSteps, caps.evMaxSteps)) * evStepEvLocked();
+        c.reportedPerRequest = results.sensitivityReportedPerRequest().value_or(0.0);
+        c.manualActive = control.exposureMode == ExposureControlMode::Manual;
+        c.manualExposureNs = control.requestedExposureTimeNs;
+        c.manualIso = control.requestedSensitivity;
+        c.spotActive = control.spotAeActive && control.exposureMode == ExposureControlMode::Auto;
+        c.spotX = spotMetering.point().x;
+        c.spotY = spotMetering.point().y;
+        if (const auto& af = focusControls.afRegion(); af && deviceSession.cameraContext())
+            c.focusArea = normalizedRegion(deviceSession.cameraContext()->geometry, *af);
+        std::lock_guard<std::mutex> published(rawrAeContextMutex);
+        rawrAePublished = c;
+    }
+    void applyRawrAeLocked() {
+        // rawr S/I appear once the session's ISO coordinate is known.
+        applyAePriorityPreferenceLocked();
+        control.videoMode = cadencePolicy.videoMode();
+        control.videoPreviewFps = cadencePolicy.videoFps();
+        const bool eligible = rawrAeEligibleLocked();
+        publishRawrAeContextLocked(eligible);
+        const uint64_t pending = rawrAePending.load(std::memory_order_relaxed);
+        auto exposure = static_cast<int64_t>(pending >> 24);
+        auto sensitivity = static_cast<int32_t>(pending & 0xFFFFFFu);
+        bool want = eligible && exposure > 0 && sensitivity > 0;
+        // Rawr 17U fork, LOFIC exposure at the shutter (imaging/LoficGrab setCaptureExposure): while the shutter holds
+        // one, the camera takes it with AE off (the Rawr AE path), whatever Rawr AE would do; Auto stays Auto in the UI.
+        if (const auto lofic = imaging::LoficGrab::instance().captureExposure();
+            lofic.first > 0 && lofic.second > 0 && imaging::LoficGrab::instance().active() &&
+            control.exposureMode == ExposureControlMode::Auto && !control.videoMode) {
+            exposure = lofic.first;
+            sensitivity = lofic.second;
+            want = true;
+        }
+        // A pair solved before eligibility was lost is stale when it returns.
+        if (!eligible) rawrAePending.store(0, std::memory_order_relaxed);
+        if (!want) {
+            if (control.rawrAeActive) {
+                control.rawrAeActive = false;
+                diag("CAMERA_RAWR_AE active=false");
+                if (deviceSession.request() && deviceSession.session()) submitRepeatingLocked();
+            }
+            return;
+        }
+        if (control.rawrAeActive && control.rawrAeExposureTimeNs == exposure && control.rawrAeSensitivity == sensitivity)
+            return;
+        if (!control.rawrAeActive) diag("CAMERA_RAWR_AE active=true");
+        control.rawrAeActive = true;
+        control.rawrAeExposureTimeNs = exposure;
+        control.rawrAeSensitivity = sensitivity;
+        submitRepeatingLocked();
+    }
+    void setRawrAeConfigValue(const NativeCameraController::RawrAeConfig& config) {
+        std::unique_lock<std::mutex> lock(mutex);
+        const bool toggled = rawrAeConfig.enabled != config.enabled;
+        rawrAeConfig = config;
+        if (!config.enabled) rawrAePending.store(0, std::memory_order_relaxed);
+        if (toggled) {
+            diag(std::string("CAMERA_RAWR_AE_PREFERENCE enabled=") + (config.enabled ? "true" : "false"));
+            // rawr owns S/I on cameras without HAL priority: the UI's modes change.
+            applyAePriorityPreferenceLocked();
+            const bool priorityMode = control.exposureMode == ExposureControlMode::ShutterPriority ||
+                                      control.exposureMode == ExposureControlMode::IsoPriority;
+            const bool supported = control.exposureMode == ExposureControlMode::ShutterPriority
+                                       ? control.capabilities.shutterPrioritySupported
+                                       : control.capabilities.isoPrioritySupported;
+            if (priorityMode && !supported) control.exposureMode = ExposureControlMode::Auto;
+        }
+        applyRawrAeLocked();
+        // Sensor-mode keys with an unmeasured ISO coordinate: probe once (cached
+        // per camera and key values across launches), as HDR+ Bracketed does.
+        if (toggled && config.enabled) restartForSensitivityCalibrationLocked(lock);
+    }
+    void tickControls(int64_t nowMs) {
+        std::unique_lock<std::mutex> lock(mutex);
+        if (selectRetryNextMs != 0 && nowMs >= selectRetryNextMs) {
+            selectRetryNextMs = 0;
+            if (active && !shutDown && !starting && !deviceSession.hasDevice())
+                startLocked(lock);
+            else
+                clearSelectRetryLocked();
+            return;
+        }
+        if (const auto watched = ladderGeneration.load(std::memory_order_acquire);
+            watched != 0 && watched == deviceSession.generation() &&
+            noteLadderOutcomeLocked(startLadder.tick(watched, nowMs), "no_first_frame")) {
+            lock.unlock();
+            if (callbacks.acquisitionFailed) callbacks.acquisitionFailed(watched, 0);
+            return;
+        }
+        if (fullSizeSequence.failed()) return;
+        if (fullSizeRestoreInProgress) return;
+        // A shot that announced more stills but sent none for a while gets its viewfinder back.
+        if (!fullSizeRestorePending && fullSizeMoreExposures && !fullSizeSequence.busy() &&
+            deviceSession.photoSessionOpen() && fullSizeLastCompleteMs > 0 && nowMs - fullSizeLastCompleteMs > 2500) {
+            diag("CAMERA_FULL_SIZE_BURST_IDLE action=restore_viewfinder");
+            fullSizeMoreExposures = false;
+            fullSizeRestorePending = true;
+        }
+        if (fullSizeRestorePending && !fullSizeSequence.busy()) {
+            const auto generation = deviceSession.generation();
+            fullSizeRestoreInProgress = true;
+            const bool restored = restoreViewfinderSessionLocked(lock);
+            // A stop or restart may have retired this generation while the photo session closed.
+            if (generation != deviceSession.generation() || !active) return;
+            fullSizeRestoreInProgress = false;
+            if (!restored) {
+                fullSizeRestorePending = false;
+                fullSizeSequence.fail();
+                diag("CAMERA_FULL_SIZE_RESTORE_FAILED recovery=device_restart");
+                captureChanged.notify_all();
+                lock.unlock();
+                if (callbacks.acquisitionFailed) callbacks.acquisitionFailed(generation, 0);
+                return;
+            }
+            captureChanged.notify_all();
+        }
+        if (fullSizeSequence.expire(nowMs)) {
+            invalidateFocus(control);
+            captureChanged.notify_all();
+            longExposureTag.store(0, std::memory_order_relaxed);
+            longExposureStartMs.store(-1, std::memory_order_relaxed);
+            longExposureSubmitMs.store(-1, std::memory_order_relaxed);
+            const auto generation = deviceSession.generation();
+            fullSizeRestorePending = false;
+            diag("CAMERA_FULL_SIZE_SEQUENCE_TIMEOUT recovery=session_retirement");
+            lock.unlock();
+            if (callbacks.acquisitionFailed) callbacks.acquisitionFailed(generation, 0);
+            return;
+        }
+        if (fullSizeSequence.busy() || photoSessionBusyLocked() || retainFullSizeFocus) return;
+        if (pendingFocus || pendingFocusMode) {
+            auto pending = std::move(pendingFocus);
+            auto mode = std::move(pendingFocusMode);
+            pendingFocus = {};
+            pendingFocusMode = {};
+            lock.unlock();
+            if (mode) mode();
+            if (pending) pending();
+            lock.lock();
+            if (fullSizeSequence.busy() || photoSessionBusyLocked() || retainFullSizeFocus) return;
+        }
+        applyRawrAeLocked();
+        applyHdrHeadroomLocked();
+        applyLoficBiasLocked();
+        if (focusControls.expireTap(control, nowMs) && deviceSession.request() && deviceSession.session()) {
+            diag("CAMERA_CONTROL_REQUEST tapAfCleared reason=explicit_clear");
+            submitRepeatingLocked();
+        }
+        holdLockedFocusLocked();
+    }
+    // X14U (Nov 29): AF-L, once its scan has ended (focused or not), holds the lens at the distance it reported, with
+    // AF off: on camera 0 routes the driver refocused an AUTO lock after ~3-4 s. Only where the distance readout is
+    // calibrated (otherwise the lens would move); elsewhere AF-L stays the plain AUTO lock.
+    void holdFocusHere() {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (fullSizeSequence.busy() || retainFullSizeFocus) {
+            pendingFocus = [this] { holdFocusHere(); };
+            return;
+        }
+        auto& c = control;
+        if (c.focusMode != FocusControlMode::LockedAuto) return;
+        // Without a calibrated readout: the plain AUTO lock with no trigger (the lens stays unless the driver moves it).
+        if (!c.capabilities.manualFocusSupported || !c.capabilities.focusDistanceReadoutTrustworthy ||
+            !c.appliedFocusDistance || !std::isfinite(*c.appliedFocusDistance)) return;
+        c.afLockHoldDiopters = *c.appliedFocusDistance;
+        c.afState = ACAMERA_CONTROL_AF_STATE_FOCUSED_LOCKED;
+        diag("CAMERA_CONTROL_REQUEST afLockHold diopters=" + std::to_string(*c.afLockHoldDiopters) + " inPlace=1");
+        if (deviceSession.request() && deviceSession.session()) submitRepeatingLocked();
+    }
+    void holdLockedFocusLocked() {
+        auto& c = control;
+        if (c.focusMode != FocusControlMode::LockedAuto || c.afLockHoldDiopters) return;
+        if (!c.capabilities.manualFocusSupported || !c.capabilities.focusDistanceReadoutTrustworthy) return;
+        if (c.focusObservedEpoch != c.focusEpoch || c.focusTriggerTimestampNs == 0 ||
+            c.focusTimestampNs <= c.focusTriggerTimestampNs) return;
+        if (!c.afState || (*c.afState != ACAMERA_CONTROL_AF_STATE_FOCUSED_LOCKED &&
+                           *c.afState != ACAMERA_CONTROL_AF_STATE_NOT_FOCUSED_LOCKED)) return;
+        if (!c.appliedFocusDistance || !std::isfinite(*c.appliedFocusDistance)) return;
+        if (!deviceSession.request() || !deviceSession.session()) return;
+        c.afLockHoldDiopters = *c.appliedFocusDistance;
+        diag("CAMERA_CONTROL_REQUEST afLockHold diopters=" + std::to_string(*c.afLockHoldDiopters));
+        submitRepeatingLocked();
+    }
+    void focusAt(float nx, float ny, uint64_t requestId) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (fullSizeSequence.busy() || photoSessionBusyLocked() || retainFullSizeFocus) {
+            pendingFocus = [this, nx, ny, requestId] { focusAt(nx, ny, requestId); };
+            return;
+        }
+        control.focusRequestId = std::max(control.focusRequestId, requestId);
+        if (!std::isfinite(nx) || !std::isfinite(ny) || !deviceSession.request() || !deviceSession.cameraContext() ||
+            !control.capabilities.tapAfSupported) {
+            diag(std::string("CAMERA_CONTROL_REQUEST tapAfIgnored hasRequest=") +
+                 (deviceSession.request() ? "true" : "false") +
+                 " hasContext=" + (deviceSession.cameraContext() ? "true" : "false") +
+                 " supported=" + (control.capabilities.tapAfSupported ? "true" : "false"));
+            return;
+        }
+        const auto plan = focusControls.planTap(control, deviceSession.cameraContext()->geometry, {nx, ny});
+        if (!plan) {
+            diag("CAMERA_CONTROL_REQUEST tapAfIgnored reason=bad_crop");
+            return;
+        }
+        // Keep the two submissions ordered: CANCEL the existing trigger first,
+        // then install the new region/START using the same controller lock.
+        // A START from a locked AF state begins a new scan anyway; on vivo-gated
+        // routes the CANCEL itself crashes the provider in a dim scene.
+        if (plan->cancelFirst && !control.capabilities.tapAfHoldsUntilNextTap) {
+            focusControls.cancelTrigger();
+            submitRepeatingLocked();
+        }
+        focusControls.acceptTap(
+            control, *plan,
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+                .count());
+        std::ostringstream d;
+        d << "CAMERA_CONTROL_REQUEST tapAfSensor=" << std::clamp(nx, 0.0f, 1.0f) << ',' << std::clamp(ny, 0.0f, 1.0f)
+          << " region=" << plan->region[0] << ',' << plan->region[1] << ',' << plan->region[2] << ','
+          << plan->region[3];
+        diag(d.str());
+        submitRepeatingLocked();
+    }
+};
+
+NativeCameraController::NativeCameraController(PreviewCallbacks callbacks)
+    : impl_(std::make_unique<Impl>(std::move(callbacks))) {}
+NativeCameraController::~NativeCameraController() = default;
+void NativeCameraController::setActive(bool active) { impl_->setActive(active); }
+void NativeCameraController::setLensId(const std::string& lensId) { impl_->setLens(lensId); }
+const CameraProfile& deviceBuiltInCameraProfile() { return builtInCameraProfile(activeProfileId(deviceProfileMatch())); }
+
+bool NativeCameraController::setProfile(CameraProfile profile) { return impl_->setProfile(std::move(profile)); }
+void NativeCameraController::rejectProfile(const std::string& error) { impl_->rejectProfile(error); }
+void NativeCameraController::setExperimentalZeroCopyEnabled(bool enabled) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->experimentalZeroCopyEnabled = enabled;
+}
+void NativeCameraController::framePaired(uint64_t generation) {
+    if (uint64_t watched = generation;
+        generation != 0 && impl_->ladderGeneration.compare_exchange_strong(watched, 0, std::memory_order_acq_rel)) {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->startLadder.firstFrame(generation);
+        impl_->syncLadderStoreLocked();
+    }
+    uint64_t expected = generation;
+    if (generation == 0 || impl_->companionDetachGeneration.load(std::memory_order_acquire) != generation ||
+        !impl_->companionDetachGeneration.compare_exchange_strong(expected, 0, std::memory_order_acq_rel))
+        return;
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->active || generation != impl_->deviceSession.generation()) return;
+    if (impl_->deviceSession.detachCompanionTarget([this](const std::string& line) { impl_->diag(line); }))
+        impl_->submitRepeatingLocked();
+}
+void NativeCameraController::setPreferredCameraId(const std::string& id) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->preferredCameraId = id;
+}
+void NativeCameraController::setAccessRoute(const std::string& route) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->accessRoute = route.empty() ? "direct" : route;
+}
+CameraControlState NativeCameraController::controlState() const { return impl_->getControlState(); }
+std::optional<double> NativeCameraController::longFrameRoomEv() const { return impl_->longFrameRoomEv(); }
+std::optional<NativeCameraController::LongExposure> NativeCameraController::deferredCaptureExposure() const {
+    return impl_->deferredCaptureExposure();
+}
+bool NativeCameraController::captureFullSize(uint64_t requestId, uint32_t count, bool retainFocus, bool moreExposures) {
+    return impl_->captureFullSize(requestId, count, retainFocus, moreExposures);
+}
+bool NativeCameraController::waitFullSizeIdle(int64_t timeoutMs) { return impl_->waitFullSizeIdle(timeoutMs); }
+void NativeCameraController::releaseFullSizeFocus() {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    // Releasing a software snapshot never changes AF mode or triggers a scan.
+    impl_->fullSizeFocusDistance.reset();
+    impl_->retainFullSizeFocus = false;
+    impl_->fullSizeMoreExposures = false;
+}
+bool NativeCameraController::hasFullSizeCapture() const { return impl_->hasFullSizeCapture(); }
+uint32_t NativeCameraController::fullSizeBurstLimit() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->fullSizeBurstLimit;
+}
+bool NativeCameraController::fullSizeBurstSequential() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->fullSizeBurstSequential;
+}
+bool NativeCameraController::captureLongExposure(uint64_t requestId, LongExposure* submitted, uint32_t count) {
+    return impl_->captureLongExposure(requestId, submitted, count);
+}
+bool NativeCameraController::longFramesWorthwhile() const {
+    const auto room = impl_->longFrameRoomEv();
+    return !room || *room >= Impl::kMinLongFrameGainEv;
+}
+int NativeCameraController::videoRotationDegrees(int deviceRotationDegrees) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->deviceSession.cameraContext() || impl_->deviceSession.cameraContext()->lensFacing < 0) return -1;
+    return geometry::videoRotationDegrees(
+        impl_->deviceSession.cameraContext()->geometry.sensorOrientationDegrees, deviceRotationDegrees,
+        impl_->deviceSession.cameraContext()->lensFacing == ACAMERA_LENS_FACING_FRONT);
+}
+bool NativeCameraController::setExposureMode(ExposureControlMode mode) { return impl_->setExposureModeValue(mode); }
+void NativeCameraController::setManualExposureTimeNs(int64_t value) { impl_->setManualExposure(value); }
+void NativeCameraController::setManualSensitivity(int32_t value) { impl_->setManualIso(value); }
+bool NativeCameraController::captureExposureBracket(uint64_t requestId, int64_t baseExposureTimeNs,
+                                                    int32_t baseReportedSensitivity, const std::vector<float>& evOffsets) {
+    return impl_->captureExposureBracket(requestId, baseExposureTimeNs, baseReportedSensitivity, evOffsets);
+}
+void NativeCameraController::setSensitivityCalibrationStore(const std::string& path) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->sensitivityStorePath = path;
+    impl_->loadSensitivityStoreLocked();
+}
+void NativeCameraController::setSensitivityCalibrationWanted(bool wanted) {
+    std::unique_lock<std::mutex> lock(impl_->mutex);
+    const bool changed = impl_->sensitivityCalibrationWanted != wanted;
+    impl_->sensitivityCalibrationWanted = wanted;
+    if (changed && wanted) impl_->restartForSensitivityCalibrationLocked(lock);
+}
+void NativeCameraController::setStartLadderStore(const std::string& path) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->ladderStorePath = path;
+    impl_->loadLadderStoreLocked();
+}
+void NativeCameraController::setExposureCompensationSteps(int32_t value) { impl_->setEvSteps(value); }
+void NativeCameraController::setOpticalZoomCode(double code) { impl_->setOpticalZoomCode(code); }
+std::string NativeCameraController::exportCameraControls() { return impl_->exportCameraControlsText(); }
+void NativeCameraController::importCameraControls(const std::string& text, bool applyOpen) {
+    impl_->importCameraControlsText(text, applyOpen);
+}
+void NativeCameraController::resetCameraControls(bool allCameras) { impl_->resetCameraControlsValue(allCameras); }
+void NativeCameraController::setSharedCameraControls(bool shared) { impl_->setSharedControlsValue(shared); }
+void NativeCameraController::setRawrAeConfig(const RawrAeConfig& config) { impl_->setRawrAeConfigValue(config); }
+NativeCameraController::RawrAeContext NativeCameraController::rawrAeContext() const {
+    std::lock_guard<std::mutex> lock(impl_->rawrAeContextMutex);
+    return impl_->rawrAePublished;
+}
+void NativeCameraController::observePreviewBlackFloor(const metadata::FrameMetadataSnapshot& frame,
+                                                       const std::optional<std::array<float, 4>>& floor) {
+    if (!frame.cameraContext || !frame.cameraContext->guardStillExposure || frame.optimizedStillRequestId) return;
+    const bool manualResult = frame.aeMode == 0 && frame.requestedSensitivity && frame.requestedExposureTimeNs;
+    const auto four = [](const std::array<float, 4>& v) {
+        char text[64];
+        std::snprintf(text, sizeof(text), "%.0f,%.0f,%.0f,%.0f", v[0], v[1], v[2], v[3]);
+        return std::string(text);
+    };
+    char white[24];
+    std::snprintf(white, sizeof(white), "%.0f", frame.effectiveWhiteLevel);
+    impl_->stillExposureGuard.observe(frame.cameraContext->cameraContextGeneration,
+        {manualResult ? *frame.requestedExposureTimeNs : frame.exposureTimeNs,
+         manualResult ? *frame.requestedSensitivity : frame.sensitivity, !manualResult, frame.timestampNs},
+        Impl::monotonicMs(), blackFloorAgrees(floor, frame.blackLevelPhysicalRggb, frame.effectiveWhiteLevel),
+        "floor=" + (floor ? four(*floor) : std::string("none")) + " black=" + four(frame.blackLevelPhysicalRggb) +
+            " white=" + white);
+}
+void NativeCameraController::setRawrAeRequest(int64_t exposureTimeNs, int32_t sensitivity) {
+    if (exposureTimeNs <= 0 || exposureTimeNs >= (int64_t(1) << 40) || sensitivity <= 0 || sensitivity > 0xFFFFFF)
+        return;
+    impl_->rawrAePending.store(uint64_t(exposureTimeNs) << 24 | uint64_t(sensitivity), std::memory_order_relaxed);
+}
+void NativeCameraController::setHdrHeadroomEv(float ev) {
+    impl_->pendingHdrHeadroomEv.store(std::isfinite(ev) ? std::min(0.0f, ev) : 0.0f, std::memory_order_relaxed);
+}
+float NativeCameraController::hdrHeadroomEvFor(int32_t aeMode, std::optional<int32_t> appliedSteps) const {
+    return impl_->hdrHeadroomEvFor(aeMode, appliedSteps);
+}
+float NativeCameraController::loficBiasEvFor(int32_t aeMode, std::optional<int32_t> appliedSteps) const {
+    return impl_->loficBiasEvFor(aeMode, appliedSteps);
+}
+bool NativeCameraController::setWhiteBalanceMode(WhiteBalanceControlMode mode, int64_t requestId) {
+    return impl_->setWhiteBalanceModeValue(mode, requestId);
+}
+void NativeCameraController::setWhiteBalanceTempTint(int32_t temperatureK, int32_t tint, int32_t editedAxes,
+                                                     int64_t requestId) {
+    impl_->setWhiteBalanceTempTint(temperatureK, tint, editedAxes, requestId);
+}
+bool NativeCameraController::pickWhiteBalance(float ratioR, float ratioB) {
+    return impl_->pickWhiteBalance(ratioR, ratioB);
+}
+void NativeCameraController::setWhiteBalanceLocked(int32_t temperatureK, int32_t tint, int64_t requestId) {
+    impl_->setWhiteBalanceLockedValue(temperatureK, tint, requestId);
+}
+void NativeCameraController::setOisEnabled(bool enabled) { impl_->setOisEnabledValue(enabled); }
+void NativeCameraController::setAntibandingMode(uint8_t mode) { impl_->setAntibandingModeValue(mode); }
+void NativeCameraController::setSensedFlickerPeriodNs(int64_t periodNs) { impl_->setSensedFlickerPeriodValue(periodNs); }
+void NativeCameraController::setAutoMinFps(int fps) { impl_->setAutoMinFpsValue(fps); }
+void NativeCameraController::setAePriorityDisabled(bool disabled) { impl_->setAePriorityDisabledValue(disabled); }
+void NativeCameraController::setVideoMode(bool video, int fps) { impl_->setVideoModeValue(video, fps); }
+void NativeCameraController::setShutterAngleDegrees(double degrees) { impl_->setShutterAngle(degrees); }
+void NativeCameraController::tickControls(int64_t nowMs) { impl_->tickControls(nowMs); }
+void NativeCameraController::setRawVideoMonitor(ANativeWindow* window) { impl_->setRawVideoMonitorValue(window); }
+bool NativeCameraController::setRawVideoMonitorActive(bool on) { return impl_->setRawVideoMonitorActiveValue(on); }
+bool NativeCameraController::setRecordingFps(int fps) {
+    // Camera route/DCG setup can expose control capabilities before the first
+    // repeating request is accepted. Retry a bounded number of times without
+    // holding the camera mutex; unsupported FPS still returns false.
+    for (int attempt = 0; attempt < (fps > 0 ? 8 : 1); ++attempt) {
+        if (impl_->setRecordingFpsValue(fps)) return true;
+        if (fps > 0 && attempt < 7) std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    }
+    return false;
+}
+void NativeCameraController::setSpotMeteringTargetSensorNormalized(bool active, float x, float y) {
+    impl_->setSpotMeteringTarget(x, y, active);
+}
+void NativeCameraController::holdFocusHere() { impl_->holdFocusHere(); }
+bool NativeCameraController::setFocusMode(FocusControlMode mode, uint64_t requestId) {
+    return impl_->setFocusModeValue(mode, requestId);
+}
+void NativeCameraController::focusAtSensorNormalized(float x, float y, uint64_t requestId) {
+    impl_->focusAt(x, y, requestId);
+}
+void NativeCameraController::acknowledgeFocusRequest(uint64_t requestId) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->control.focusRequestId = std::max(impl_->control.focusRequestId, requestId);
+}
+void NativeCameraController::clearTapAf(uint64_t requestId) { impl_->clearTapAf(requestId); }
+void NativeCameraController::setManualFocusNormalized(float value, uint64_t requestId) {
+    impl_->setManualFocus(value, requestId);
+}
+bool NativeCameraController::stillCaptureMetadataReady() { return impl_->stillMetadataReady(); }
+void NativeCameraController::shutdown() { impl_->shutdown(); }
+
+}  // namespace rawrcam::camera

@@ -1,0 +1,487 @@
+{
+  "id": "oppo_x9u_50mp_native_raw",
+  "schema": 2,
+  "name": "OPPO X9U - 50 MP native RAW",
+  "version": 1,
+  "match": {
+    "models": [
+      "CPH2841",
+      "PMA110",
+      "PMA120"
+    ]
+  },
+  "lenses": [
+    {
+      "id": "0.6x",
+      "camera": {
+        "id": "3"
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW10",
+          "width": 4096,
+          "height": 3072
+        },
+        "companion": {
+          "mode": "off"
+        }
+      },
+      "session": {
+        "cameraApi": "java"
+      },
+      "request": {
+        "defaults": "minimal"
+      }
+    },
+    {
+      "id": "H0.6",
+      "camera": {
+        "id": "3"
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW10",
+          "width": 4096,
+          "height": 3072
+        },
+        "photo": {
+          "format": "RAW10",
+          "width": 8192,
+          "height": 6144,
+          "buffers": {
+            "usage": "0x3",
+            "count": 2
+          },
+          "mergeFramesOneByOne": false,
+          "includePreview": false,
+          "mergeFrameLimit": 3
+        },
+        "companion": {
+          "mode": "off"
+        }
+      },
+      "session": {
+        "cameraApi": "java"
+      },
+      "request": {
+        "defaults": "minimal"
+      },
+      "vendorKeys": [
+        {
+          "tag": "com.oplus.is.sdk.camera.package",
+          "type": "byte",
+          "scope": "session",
+          "values": [
+            1
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "com.oplus.is.from.extension",
+          "type": "int32",
+          "scope": "session",
+          "values": [
+            1
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "com.oplus.engineercamera.agingtest.mode.select",
+          "type": "int32",
+          "scope": "still",
+          "values": [
+            5
+          ],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "sensorLayout": {
+          "block": 1,
+          "photoBlock": 2,
+          "photoRemosaic": "detail"
+        }
+      }
+    },
+    {
+      "id": "1x",
+      "camera": {
+        "id": "2"
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW10",
+          "width": 4080,
+          "height": 3064
+        },
+        "companion": {
+          "mode": "off"
+        }
+      },
+      "session": {
+        "cameraApi": "java"
+      },
+      "request": {
+        "defaults": "minimal"
+      }
+    },
+    {
+      "id": "H1x",
+      "camera": {
+        "id": "2"
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW10",
+          "width": 4080,
+          "height": 3064
+        },
+        "photo": {
+          "format": "RAW10",
+          "width": 8160,
+          "height": 6128,
+          "buffers": {
+            "usage": "0x3",
+            "count": 2
+          },
+          "mergeFramesOneByOne": false,
+          "includePreview": false,
+          "mergeFrameLimit": 3
+        },
+        "companion": {
+          "mode": "off"
+        }
+      },
+      "session": {
+        "cameraApi": "java"
+      },
+      "request": {
+        "defaults": "minimal"
+      },
+      "vendorKeys": [
+        {
+          "tag": "com.oplus.is.sdk.camera.package",
+          "type": "byte",
+          "scope": "session",
+          "values": [
+            1
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "com.oplus.is.from.extension",
+          "type": "int32",
+          "scope": "session",
+          "values": [
+            1
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "com.oplus.engineercamera.agingtest.mode.select",
+          "type": "int32",
+          "scope": "still",
+          "values": [
+            13
+          ],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "sensorLayout": {
+          "block": 1,
+          "photoBlock": 2,
+          "photoRemosaic": "detail"
+        }
+      }
+    },
+    {
+      "id": "2x",
+      "camera": {
+        "id": "2"
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 0,
+          "height": 0
+        },
+        "companion": {
+          "mode": "off"
+        }
+      },
+      "vendorKeys": [
+        {
+          "tag": "com.oplus.engineercamera.agingtest.mode.select",
+          "type": "int32",
+          "scope": "request",
+          "values": [
+            15
+          ],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "sensorLayout": {
+          "block": 2,
+          "liveRemosaic": "standard",
+          "photoRemosaic": "detail"
+        }
+      }
+    },
+    {
+      "id": "3x",
+      "camera": {
+        "id": "4"
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW10",
+          "width": 4096,
+          "height": 3072
+        },
+        "companion": {
+          "mode": "off"
+        }
+      },
+      "session": {
+        "cameraApi": "java"
+      },
+      "request": {
+        "defaults": "minimal"
+      }
+    },
+    {
+      "id": "H3x",
+      "camera": {
+        "id": "4"
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW10",
+          "width": 4096,
+          "height": 3072
+        },
+        "photo": {
+          "format": "RAW10",
+          "width": 8192,
+          "height": 6144,
+          "buffers": {
+            "usage": "0x3",
+            "count": 2
+          },
+          "mergeFramesOneByOne": false,
+          "includePreview": false,
+          "mergeFrameLimit": 3
+        },
+        "companion": {
+          "mode": "off"
+        }
+      },
+      "session": {
+        "cameraApi": "java"
+      },
+      "request": {
+        "defaults": "minimal"
+      },
+      "vendorKeys": [
+        {
+          "tag": "com.oplus.is.sdk.camera.package",
+          "type": "byte",
+          "scope": "session",
+          "values": [
+            1
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "com.oplus.is.from.extension",
+          "type": "int32",
+          "scope": "session",
+          "values": [
+            1
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "com.oplus.engineercamera.agingtest.mode.select",
+          "type": "int32",
+          "scope": "still",
+          "values": [
+            8
+          ],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "sensorLayout": {
+          "block": 1,
+          "photoBlock": 2,
+          "photoRemosaic": "detail"
+        }
+      }
+    },
+    {
+      "id": "6x",
+      "camera": {
+        "id": "4"
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 0,
+          "height": 0
+        },
+        "companion": {
+          "mode": "off"
+        }
+      },
+      "vendorKeys": [
+        {
+          "tag": "com.oplus.engineercamera.agingtest.mode.select",
+          "type": "int32",
+          "scope": "request",
+          "values": [
+            45
+          ],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "sensorLayout": {
+          "block": 2,
+          "liveRemosaic": "standard",
+          "photoRemosaic": "detail"
+        }
+      }
+    },
+    {
+      "id": "10x",
+      "camera": {
+        "id": "5"
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW10",
+          "width": 4096,
+          "height": 3072
+        },
+        "companion": {
+          "mode": "off"
+        }
+      },
+      "session": {
+        "cameraApi": "java"
+      },
+      "request": {
+        "defaults": "minimal"
+      }
+    },
+    {
+      "id": "H10x",
+      "camera": {
+        "id": "5"
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW10",
+          "width": 4096,
+          "height": 3072
+        },
+        "photo": {
+          "format": "RAW10",
+          "width": 8192,
+          "height": 6144,
+          "buffers": {
+            "usage": "0x3",
+            "count": 2
+          },
+          "mergeFramesOneByOne": false,
+          "includePreview": false,
+          "mergeFrameLimit": 3
+        },
+        "companion": {
+          "mode": "off"
+        }
+      },
+      "session": {
+        "cameraApi": "java"
+      },
+      "request": {
+        "defaults": "minimal"
+      },
+      "vendorKeys": [
+        {
+          "tag": "com.oplus.is.sdk.camera.package",
+          "type": "byte",
+          "scope": "session",
+          "values": [
+            1
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "com.oplus.is.from.extension",
+          "type": "int32",
+          "scope": "session",
+          "values": [
+            1
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "com.oplus.engineercamera.agingtest.mode.select",
+          "type": "int32",
+          "scope": "still",
+          "values": [
+            25
+          ],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "sensorLayout": {
+          "block": 1,
+          "photoBlock": 2,
+          "photoRemosaic": "detail"
+        }
+      }
+    },
+    {
+      "id": "20x",
+      "camera": {
+        "id": "5"
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 0,
+          "height": 0
+        },
+        "companion": {
+          "mode": "off"
+        }
+      },
+      "vendorKeys": [
+        {
+          "tag": "com.oplus.engineercamera.agingtest.mode.select",
+          "type": "int32",
+          "scope": "request",
+          "values": [
+            9
+          ],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "sensorLayout": {
+          "block": 2,
+          "liveRemosaic": "standard",
+          "photoRemosaic": "detail"
+        }
+      }
+    }
+  ],
+  "default": true,
+  "description": "Standard lenses, 2x / 6x / 20x in-sensor crops and 50 MP native Quad RAW, remosaiced by RAWR. No root required."
+}

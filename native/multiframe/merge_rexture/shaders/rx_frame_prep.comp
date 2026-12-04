@@ -1,0 +1,150 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// Rexture frame preparation: the one pass that reads a raw frame (base or companion).
+// At the default workgroup size, 16 x 16 guide positions cover 32 x 32 raw pixels.
+// From a single 44 x 44 normalised raw tile in shared memory the workgroup writes
+//   l3   alignment guide, full resolution: normalised raw -> separable [1 4 6 4 1]/16 (local5, edge clamp)
+//   l2   VALID Gaussian (sigma 1, 9 taps) of l3, decimated by 2
+//   mean / var   3x3 mean and variance (edge clamp) of the linear half-resolution R / mean-G / B guide
+//   tensor (base only)   2x2 structure tensor sums of the GAT grey (sa, sb, sd), before the Gaussian integration
+// Starts from raw_normalize, alignment_local5, pyramid_gaussian, robust_guide, robust_stats, kernel_estimate (grey, gradient).
+#include "rx_tables.glsl"
+#include "rx_common.glsl"
+
+#ifndef RX_PG
+#define RX_PG 16          // guide positions per workgroup edge (workgroup = RX_PG x RX_PG threads)
+#endif
+layout(local_size_x = RX_PG, local_size_y = RX_PG) in;
+layout(set = 0, binding = 0, r16ui) readonly uniform uimage2D rawU16;
+layout(set = 0, binding = 1, r32f) writeonly uniform image2D l3Out;
+layout(set = 0, binding = 2, r32f) writeonly uniform image2D l2Out;
+layout(set = 0, binding = 3, rgba16f) writeonly uniform image2D meanOut;
+layout(set = 0, binding = 4, rgba16f) writeonly uniform image2D varOut;
+layout(set = 0, binding = 5, rgba16f) writeonly uniform image2D tensorOut;
+layout(push_constant) uniform P {
+    vec4 black;      // per raster phase (y & 1) * 2 + (x & 1)
+    float white;
+    int w, h;        // raw
+    int l2w, l2h;    // VALID l2 extent
+    int cfa;
+    int isBase;      // 1: also write the structure tensor
+    float alpha, beta;
+    int skip;        // (host-side profiling knob, unused here)
+    float gain;      // reference exposure / this frame's exposure (1 for the base and equal-exposure bursts)
+}
+p;
+
+const int PG = RX_PG, NT = RX_PG * RX_PG;
+// Shared vectors hold one 2x2 raster block in row-major order: (00, 10, 01, 11).
+// In each dimension, the 9-tap Gaussian needs four extra L3 blocks and the 5-tap filter needs two more raw blocks.
+const int RAW_BLOCKS = PG + 6, L3_BLOCKS = PG + 4;
+const int G_T = PG + 2;
+shared vec4 sRawL3[RAW_BLOCKS * RAW_BLOCKS];    // raw blocks, then the filtered level-3 blocks
+shared vec4 sFilter[RAW_BLOCKS * L3_BLOCKS];    // horizontal local5, then pairs of vertical Gaussian sums
+shared vec4 sGuide[G_T * G_T];                  // (R, G, B, base-only GAT grey)
+
+float normalizedRaw(ivec2 q, ivec2 size) {
+    q = clamp(q, ivec2(0), size - 1);
+    return p.gain * rxNormFromRaw(float(imageLoad(rawU16, q).x), q, p.black, p.white);
+}
+
+float gat(float x) {
+    float a = p.alpha;
+    return (2.0 / a) * sqrt(max(0.0, a * x + 0.375 * a * a + p.beta));
+}
+
+void main() {
+    const ivec2 tid2 = ivec2(gl_LocalInvocationID.xy);
+    const int tid = tid2.y * PG + tid2.x;
+    const ivec2 g0 = ivec2(gl_WorkGroupID.xy) * PG;      // first guide position of the tile
+    const ivec2 gSize = ivec2(p.w / 2, p.h / 2);
+    const ivec2 rawSize = ivec2(p.w, p.h);
+    const ivec2 rt0 = 2 * g0 - 2;                         // raw coordinate of tile (0, 0)
+
+    for (int i = tid; i < RAW_BLOCKS * RAW_BLOCKS; i += NT) {
+        ivec2 q = rt0 + 2 * ivec2(i % RAW_BLOCKS, i / RAW_BLOCKS);
+        sRawL3[i] = vec4(normalizedRaw(q, rawSize), normalizedRaw(q + ivec2(1, 0), rawSize),
+                         normalizedRaw(q + ivec2(0, 1), rawSize), normalizedRaw(q + 1, rawSize));
+    }
+    barrier();
+
+    const ivec2 red = rxRedOffset(p.cfa);
+    const int redIndex = 2 * red.y + red.x;
+    for (int i = tid; i < G_T * G_T; i += NT) {
+        ivec2 origin = g0 - 1;
+        ivec2 g = clamp(origin + ivec2(i % G_T, i / G_T), ivec2(0), gSize - 1) - origin;
+        vec4 raw = sRawL3[g.y * RAW_BLOCKS + g.x];
+        float grey = 0.0;
+        if (p.isBase != 0) grey = 0.25 * (gat(raw.x) + gat(raw.y) + gat(raw.z) + gat(raw.w));
+        // Flipping the column or row bit of the red site selects the two greens. Flipping both selects blue.
+        sGuide[i] = vec4(raw[redIndex], 0.5 * (raw[redIndex ^ 1] + raw[redIndex ^ 2]), raw[redIndex ^ 3], grey);
+    }
+    // Apply [1 4 6 4 1]/16 to four pixels at a time, keeping each pixel's tap order.
+    for (int i = tid; i < RAW_BLOCKS * L3_BLOCKS; i += NT) {
+        int src = (i / L3_BLOCKS) * RAW_BLOCKS + i % L3_BLOCKS;
+        vec4 a = sRawL3[src], b = sRawL3[src + 1], c = sRawL3[src + 2];
+        sFilter[i] = (a + 4.0 * vec4(a.y, b.x, a.w, b.z) + 6.0 * b + 4.0 * vec4(b.y, c.x, b.w, c.z) + c) * 0.0625;
+    }
+    barrier();
+    for (int i = tid; i < L3_BLOCKS * L3_BLOCKS; i += NT) {
+        vec4 a = sFilter[i], b = sFilter[i + L3_BLOCKS], c = sFilter[i + 2 * L3_BLOCKS];
+        sRawL3[i] = (a + 4.0 * vec4(a.zw, b.xy) + 6.0 * b + 4.0 * vec4(b.zw, c.xy) + c) * 0.0625;
+    }
+    barrier();
+
+    const ivec2 gq = g0 + tid2;
+    if (gq.x < gSize.x && gq.y < gSize.y) {
+        // RAW dimensions are even, so an in-bounds guide position owns all four output pixels.
+        ivec2 q = 2 * gq;
+        vec4 v = sRawL3[tid2.y * L3_BLOCKS + tid2.x];
+        imageStore(l3Out, q, vec4(v.x));
+        imageStore(l3Out, q + ivec2(1, 0), vec4(v.y));
+        imageStore(l3Out, q + ivec2(0, 1), vec4(v.z));
+        imageStore(l3Out, q + 1, vec4(v.w));
+    }
+    // Vertical Gaussian: two adjacent columns share a block. Accumulate all nine taps in order.
+    for (int i = tid; i < PG * L3_BLOCKS; i += NT) {
+        vec2 acc = vec2(0.0);
+        for (int k = 0; k < 9; ++k) {
+            vec4 block = sRawL3[i + (k / 2) * L3_BLOCKS];
+            acc += RX_K2[k] * ((k % 2 == 0) ? block.xy : block.zw);
+        }
+        sFilter[i].xy = acc;
+    }
+    barrier();
+    if (gq.x < p.l2w && gq.y < p.l2h) {
+        int start = tid2.y * L3_BLOCKS + tid2.x;
+        float acc = 0.0;
+        for (int k = 0; k < 9; ++k) acc += RX_K2[k] * sFilter[start + k / 2][k % 2];
+        imageStore(l2Out, gq, vec4(acc));
+    }
+    if (gq.x < gSize.x && gq.y < gSize.y) {
+        vec3 s = vec3(0.0), ss = vec3(0.0);
+        for (int dy = 0; dy < 3; ++dy)
+            for (int dx = 0; dx < 3; ++dx) {
+                vec3 v = sGuide[(tid2.y + dy) * G_T + tid2.x + dx].xyz;
+                s += v;
+                ss += v * v;
+            }
+        vec3 m = s / 9.0;
+        imageStore(meanOut, gq, vec4(m, 0.0));
+        imageStore(varOut, gq, vec4(ss / 9.0 - m * m, 0.0));
+        if (p.isBase != 0) {
+            // tensor sums over z = q - 1 + {0, 1}^2 (zero outside the valid gradient range)
+            vec3 t[4];
+            for (int k = 0; k < 4; ++k) {
+                ivec2 z = gq - 1 + ivec2(k & 1, k >> 1);    // z = (x - 1, y - 1), (x, y - 1), (x - 1, y), (x, y)
+                vec3 e = vec3(0.0);
+                if (z.x >= 0 && z.y >= 0 && z.x < gSize.x - 1 && z.y < gSize.y - 1) {
+                    ivec2 l = z - (g0 - 1);                  // index into the 18 x 18 grey tile
+                    float A = sGuide[l.y * G_T + l.x].w, B = sGuide[l.y * G_T + l.x + 1].w;
+                    float C = sGuide[(l.y + 1) * G_T + l.x].w, D = sGuide[(l.y + 1) * G_T + l.x + 1].w;
+                    float gx = 0.25 * (-A + B - C + D), gy = 0.25 * (-A - B + C + D);
+                    e = vec3(gx * gx, gx * gy, gy * gy);
+                }
+                t[k] = e;
+            }
+            imageStore(tensorOut, gq, vec4(t[0] + t[1] + t[2] + t[3], 0.0));
+        }
+    }
+}

@@ -1,0 +1,559 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "../../shader_common/shaders/adaptive_tone.glsl"
+#include "../../shader_common/shaders/grade.glsl"
+// Compile-time workgroup variants used by validation: 8x8, 16x8, 8x16, 16x16.
+#ifndef LOCAL_X
+#define LOCAL_X 8
+#endif
+#ifndef LOCAL_Y
+#define LOCAL_Y 16
+#endif
+layout(local_size_x = LOCAL_X, local_size_y = LOCAL_Y, local_size_z = 1) in;
+
+#ifndef RAWR_TONEMAP_RAW_INPUT
+#define RAWR_TONEMAP_RAW_INPUT 0
+#endif
+#ifndef RAWR_TONEMAP_VIDEO_MONITOR
+#define RAWR_TONEMAP_VIDEO_MONITOR 0
+#endif
+#if RAWR_TONEMAP_RAW_INPUT
+#define VIDEO_RAW_IMAGE_BINDING 0
+#define VIDEO_RAW_BUFFER_BINDING 5
+#define VIDEO_LSC_BINDING 6
+#include "video_raw_core.glsl"
+layout(binding = 7, rgba8) uniform writeonly image2D monitorImage;
+#else
+layout(binding = 0, rgba16f) uniform readonly image2D inputImage;
+#if RAWR_TONEMAP_VIDEO_MONITOR
+layout(binding = 7, rgba8) uniform writeonly image2D monitorImage;
+// highlightCompression > 0 applies the Inpaint Opposed SDR tone tap
+// (coloropp_tone.comp) to the input here instead of in its own pass.
+layout(push_constant) uniform VideoMonitorParams {
+    uint monitorEnabled;
+    float highlightCompression;
+    float highlightExposureGain;
+} videoMonitor;
+
+float highlightFactor(float level) {
+    if (videoMonitor.highlightCompression <= 0.0 || level <= 0.0) return 1.0;
+    float shoulder = 0.1 / 65536.0;
+    float scaled = max(level - shoulder, 0.0) * videoMonitor.highlightCompression / (1.0 - shoulder);
+    return scaled > 1e-7 ? log(1.0 + scaled) / scaled : 1.0;
+}
+// The separate tap stored its result as RGBA16F; round the same way
+// (nearest, ties to even) in integer math.
+float roundHalf(float f) {
+    uint x = floatBitsToUint(f), sign = x & 0x80000000u, a = x & 0x7fffffffu;
+    if (a >= 0x7f800000u) return f;
+    if (a >= 0x477ff000u) return uintBitsToFloat(sign | 0x7f800000u);
+    if (a < 0x38800000u) {
+        float q = roundEven(uintBitsToFloat(a) * 16777216.0) / 16777216.0;
+        return uintBitsToFloat(sign | floatBitsToUint(q));
+    }
+    a += 0x0fffu + ((a >> 13) & 1u);
+    return uintBitsToFloat(sign | (a & ~0x1fffu));
+}
+vec3 applyHighlightTone(vec3 value) {
+    if (videoMonitor.highlightCompression <= 0.0) return value;
+    vec3 exposed = value * videoMonitor.highlightExposureGain;
+    float scale = (highlightFactor(exposed.r) + highlightFactor(exposed.g) + highlightFactor(exposed.b)) / 3.0;
+    vec3 toned = value * scale;
+    return vec3(roundHalf(toned.r), roundHalf(toned.g), roundHalf(toned.b));
+}
+#endif
+#endif
+#ifndef RAWR_TONEMAP_OUTPUT_RGBA16F
+#define RAWR_TONEMAP_OUTPUT_RGBA16F 0
+#endif
+#ifndef RAWR_TONEMAP_OUTPUT_RGB10A2
+#define RAWR_TONEMAP_OUTPUT_RGB10A2 0
+#endif
+#ifndef RAWR_TONEMAP_OUTPUT_RGBA32F
+#define RAWR_TONEMAP_OUTPUT_RGBA32F 0
+#endif
+#if RAWR_TONEMAP_OUTPUT_RGBA32F
+layout(binding = 1, rgba32f) uniform writeonly image2D outputImage;
+#elif RAWR_TONEMAP_OUTPUT_RGBA16F
+layout(binding = 1, rgba16f) uniform writeonly image2D outputImage;
+#elif RAWR_TONEMAP_OUTPUT_RGB10A2
+// 10-bit recording into a packed A2B10G10R10 encoder Surface.
+layout(binding = 1, rgb10_a2) uniform writeonly image2D outputImage;
+#else
+layout(binding = 1, rgba8) uniform writeonly image2D outputImage;
+#endif
+
+// exposureSaturation.x/.w, renderConfig.x and reserved0.yzw, reserved1-2 are unused; the
+// layout is kept to match TonemapEngine's GpuParameters.
+layout(std140, binding = 2) uniform TonemapGpuParams {
+    mat4 cameraToWorking;         // upper-left mat3; mat4 avoids mat3 packing ambiguity
+    vec4 gradePivot;              // grade-space 18% gray: NTRL (DI), user LUT, direct; w: user LUT black code
+    vec4 exposureSaturation;      // unused, exposureEV, saturation, unused
+    vec4 colorControls;           // vibrance, strength, shadow guard start/end (linear luma)
+    vec4 renderConfig;            // unused, aePostGainEV, ShadowsUI, MidtonesUI
+    vec4 toneControls;            // ContrastUI, HighlightsUI, BlacksUI, WhitesUI
+    vec4 gradeLuma;               // user LUT input gamut luma weights
+    vec4 reserved0;               // x: HDR+ Bracketed highlight shoulder (the output scale in EV; 0 = off)
+    vec4 reserved1;
+    vec4 reserved2;
+    uvec4 extent;                // output width/height, input width/height
+    uvec4 lutControl;            // enabled,stageCount,inputGamut,inputTransfer
+    uvec4 lutOutput;             // outputGamut,outputTransfer,placement,afterAction(0=direct,1=convert sRGB)
+    vec4 lutBlend;               // intensity,combineUserGamut,combineNeutralGamut,unused
+    uvec4 lutStageIndexSize[8];  // texelOffset,size,unused,unused
+    vec4 lutDomainMin[8];
+    vec4 lutDomainMax[8];
+    mat4 neutralGamut;
+    mat4 userInputGamut;
+    mat4 userOutputGamut;
+    uvec4 directRender; // transform, output gamut, output transfer, reserved
+    vec4 adaptiveTone; // lift EV, key EV, protected highlight EV
+    mat4 agxAp1ToBase;       // AgX (directRender.x == 4) only, see agx.glsl
+    mat4 agxBaseToRendering;
+    mat4 agxRenderingToSrgb;
+    vec4 agxLog;             // black EV, range EV, gamma, preserve hue
+    vec4 agxLine;            // slope, intercept, target black, target white
+    vec4 agxToe;             // power, transition x, transition y, scale
+    vec4 agxShoulder;        // power, transition x, transition y, scale
+    vec4 agxFallback;        // toe coefficient, toe power, shoulder coefficient, shoulder power
+    vec4 agxLook;            // lift, slope, power, saturation
+    vec4 agxLookLuma;
+    uvec4 agxFlags;          // convex toe, concave shoulder, look tuned, restore hue
+}
+P;
+
+#include "agx.glsl"
+
+// RAWR NTRL production technical LUT. Baked 65^3 transform with contract:
+// DaVinci Wide Gamut / DaVinci Intermediate -> encoded sRGB.
+// R is the fastest LUT axis.
+#ifndef RAWR_TONEMAP_NEUTRAL_TEXTURE
+#define RAWR_TONEMAP_NEUTRAL_TEXTURE 0
+#endif
+#if RAWR_TONEMAP_NEUTRAL_TEXTURE
+layout(binding = 3) uniform sampler3D neutralLutTexture;
+#else
+layout(std430, binding = 3) readonly buffer RawrNeutralTechnicalLut { vec4 texel[]; }
+RN;
+#endif
+
+// Optional user LUT chain. The engine always binds a valid SSBO; when LUTs are
+// disabled lutControl.x is zero and this buffer contains one harmless texel.
+#ifndef RAWR_TONEMAP_USER_TEXTURE
+#define RAWR_TONEMAP_USER_TEXTURE 0
+#endif
+#if RAWR_TONEMAP_USER_TEXTURE
+layout(binding = 4) uniform sampler3D userLutTextures[8];
+#else
+layout(std430, binding = 4) readonly buffer UserLutBuffer { vec4 texel[]; }
+UL;
+#endif
+
+#include "color/cst.glsl"
+#include "lut/lut3d.glsl"
+
+// Benchmark switch retains the original CST with the same parameter ABI.
+#ifndef RAWR_TONEMAP_COMBINED_CST
+#define RAWR_TONEMAP_COMBINED_CST 1
+#endif
+// LUT configuration is immutable for the lifetime of the engine. Specialize
+// its safety fallbacks at creation so they add no per-pixel branch overhead.
+layout(constant_id = 0) const bool COMBINE_USER_GAMUT = true;
+layout(constant_id = 1) const bool COMBINE_NEUTRAL_GAMUT = true;
+vec3 rawrTonemapCst(vec3 rgb, uint srcGamut, uint srcTf, uint dstGamut, uint dstTf, mat4 gamut) {
+#if RAWR_TONEMAP_COMBINED_CST
+    if (srcGamut == dstGamut && srcTf == dstTf) return rgb;
+    vec3 lin = rawrDecodeTransfer(rgb, srcTf);
+    if (srcGamut != dstGamut) lin = mat3(gamut) * lin;
+    return rawrEncodeTransfer(lin, dstTf);
+#else
+    return rawrCst(rgb, srcGamut, srcTf, dstGamut, dstTf);
+#endif
+}
+
+vec3 rawrUserCst(vec3 rgb, uint srcGamut, uint srcTf, uint dstGamut, uint dstTf, mat4 gamut) {
+    if (!COMBINE_USER_GAMUT) return rawrCst(rgb, srcGamut, srcTf, dstGamut, dstTf);
+    return rawrTonemapCst(rgb, srcGamut, srcTf, dstGamut, dstTf, gamut);
+}
+
+const vec3 AP1_LUMA = vec3(0.2722287168, 0.6740817658, 0.0536895174);
+const vec3 SRGB_LUMA = vec3(0.2126, 0.7152, 0.0722);
+const float EPSILON = 0.00000095367431640625;  // 2^-20
+
+const int RAWR_NEUTRAL_LUT_SIZE = 65;
+
+uint rawrNeutralIndex(ivec3 p) { return uint(p.x + RAWR_NEUTRAL_LUT_SIZE * (p.y + RAWR_NEUTRAL_LUT_SIZE * p.z)); }
+
+vec3 rawrNeutralFetch(ivec3 p) {
+#if RAWR_TONEMAP_NEUTRAL_TEXTURE
+    return texelFetch(neutralLutTexture, p, 0).rgb;
+#else
+    return RN.texel[rawrNeutralIndex(p)].rgb;
+#endif
+}
+
+// Tetrahedral interpolation over the baked 65^3 technical LUT.
+vec3 sampleRawrNeutralTechnical(vec3 q) {
+    vec3 z = clamp(q, 0.0, 1.0) * float(RAWR_NEUTRAL_LUT_SIZE - 1);
+    ivec3 i0 = ivec3(floor(z));
+    ivec3 i1 = min(i0 + ivec3(1), ivec3(RAWR_NEUTRAL_LUT_SIZE - 1));
+    vec3 f = z - vec3(i0);
+
+    vec3 c000 = rawrNeutralFetch(i0);
+    vec3 outc;
+    if (f.r >= f.g) {
+        if (f.g >= f.b) {
+            vec3 c100 = rawrNeutralFetch(ivec3(i1.x, i0.y, i0.z));
+            vec3 c110 = rawrNeutralFetch(ivec3(i1.x, i1.y, i0.z));
+            vec3 c111 = rawrNeutralFetch(i1);
+            outc = c000 + f.r * (c100 - c000) + f.g * (c110 - c100) + f.b * (c111 - c110);
+        } else if (f.r >= f.b) {
+            vec3 c100 = rawrNeutralFetch(ivec3(i1.x, i0.y, i0.z));
+            vec3 c101 = rawrNeutralFetch(ivec3(i1.x, i0.y, i1.z));
+            vec3 c111 = rawrNeutralFetch(i1);
+            outc = c000 + f.r * (c100 - c000) + f.b * (c101 - c100) + f.g * (c111 - c101);
+        } else {
+            vec3 c001 = rawrNeutralFetch(ivec3(i0.x, i0.y, i1.z));
+            vec3 c101 = rawrNeutralFetch(ivec3(i1.x, i0.y, i1.z));
+            vec3 c111 = rawrNeutralFetch(i1);
+            outc = c000 + f.b * (c001 - c000) + f.r * (c101 - c001) + f.g * (c111 - c101);
+        }
+    } else {
+        if (f.b >= f.g) {
+            vec3 c001 = rawrNeutralFetch(ivec3(i0.x, i0.y, i1.z));
+            vec3 c011 = rawrNeutralFetch(ivec3(i0.x, i1.y, i1.z));
+            vec3 c111 = rawrNeutralFetch(i1);
+            outc = c000 + f.b * (c001 - c000) + f.g * (c011 - c001) + f.r * (c111 - c011);
+        } else if (f.b >= f.r) {
+            vec3 c010 = rawrNeutralFetch(ivec3(i0.x, i1.y, i0.z));
+            vec3 c011 = rawrNeutralFetch(ivec3(i0.x, i1.y, i1.z));
+            vec3 c111 = rawrNeutralFetch(i1);
+            outc = c000 + f.g * (c010 - c000) + f.b * (c011 - c010) + f.r * (c111 - c011);
+        } else {
+            vec3 c010 = rawrNeutralFetch(ivec3(i0.x, i1.y, i0.z));
+            vec3 c110 = rawrNeutralFetch(ivec3(i1.x, i1.y, i0.z));
+            vec3 c111 = rawrNeutralFetch(i1);
+            outc = c000 + f.g * (c010 - c000) + f.r * (c110 - c010) + f.b * (c111 - c110);
+        }
+    }
+    return outc;
+}
+
+// ---- Grade: tone and color controls before the render ------------------------
+// Contrast, Midtones, Shadows, Highlights, Saturation and Vibrance run in the
+// render's input encoding: DaVinci Intermediate before RAWR NTRL, the declared
+// LUT input before an imported LUT chain, and the sRGB/Rec.709 encoding before
+// the direct clamp. Operators live in grade.glsl (shared with the gain map's
+// HDR tap). Black codes: 0.093 in LogC3, 0.125 in V-Log, 0 in DI/sRGB.
+// Tone moves luma and shifts all three channels equally (a gain in linear for
+// log encodings); chroma around luma carries Saturation/Vibrance. Nothing is
+// clamped here so headroom above display white reaches the render.
+
+const vec3 DWG_LUMA = vec3(0.27396, 0.87375, -0.14773);
+
+bool gradeActive() {
+    return P.toneControls.x != 0.0 || P.toneControls.y != 0.0 || any(notEqual(P.renderConfig.zw, vec2(0.0))) ||
+           P.exposureSaturation.z != 0.0 || P.colorControls.x != 0.0;
+}
+
+// sceneLinear (AP1) feeds only Vibrance's protections, which are thresholds in
+// light, not slider feel, so they act the same in every grade space. They are
+// judged in linear sRGB, as the gain-map tap does.
+// Tone is applied as a linear-light gain (decoded new luma over old), as the
+// gain-map tap does, so it moves brightness without changing saturation; a
+// shift of the encoded channels would desaturate lifts and oversaturate cuts.
+vec3 applyGrade(vec3 e, vec3 lumaWeights, float pivot, float black, uint tf, uint set, vec3 sceneLinear) {
+    if (!gradeActive()) return e;
+    vec4 tone = clamp(vec4(P.toneControls.x, P.toneControls.y, P.renderConfig.z, P.renderConfig.w), -100.0, 100.0) * 0.01;
+    float y0 = dot(lumaWeights, e);
+    float y = rawrGradeToneLuma(y0, pivot, black, tone, set, tf);
+    float lin0 = rawrTfDecode1(y0, tf);
+    if (y != y0 && lin0 > 1e-6) {
+        e = rawrEncodeTransfer(rawrDecodeTransfer(e, tf) * (max(rawrTfDecode1(y, tf), 0.0) / lin0), tf);
+        y0 = dot(lumaWeights, e);
+    }
+    float chromaGain = rawrGradeChromaGain(rawrToSrgbLinear(sceneLinear, RAWR_GAMUT_ACESCG_AP1), dot(AP1_LUMA, sceneLinear),
+                                           clamp(P.exposureSaturation.z, -100.0, 100.0) * 0.01,
+                                           clamp(P.colorControls.x, -100.0, 100.0) * 0.01, P.colorControls.y,
+                                           P.colorControls.zw);
+    return vec3(y0) + (e - vec3(y0)) * chromaGain;
+}
+
+// ---- Display trims: Whites and Blacks after the render ---------------------------
+// These operators were fitted in encoded sRGB luminance. Each is a monotonic
+// blend between identity and its fitted endpoint, applied in a fixed order.
+
+float logistic(float x) { return 1.0 / (1.0 + exp(-clamp(x, -30.0, 30.0))); }
+
+float endpointWarp(float y, float A, float lp, float hp, float signv) {
+    float d = A * pow(clamp(y, 0.0, 1.0), lp) * pow(clamp(1.0 - y, 0.0, 1.0), hp);
+    return clamp(y + signv * d, 0.0, 1.0);
+}
+
+float blacksEndpoint(float y, bool positive) {
+    if (!positive) return endpointWarp(y, .649198, .429756, 1.855968, -1.0);
+    // The fitted y^.51 lift has an infinite slope at black, amplifying
+    // sub-code sensor noise. y/(y+e) fades the lift out below ~1/4 code
+    // (e = .001) and is ~1 from a few codes up, so the fit is kept there.
+    float yc = clamp(y, 0.0, 1.0);
+    return endpointWarp(yc, .317947 * yc / (yc + .001), .510913, 1.601792, 1.0);
+}
+
+float whitesMinusEndpoint(float y) {
+    // Iter24 endpoint-tail hardening. The original fitted exponent hp=.05 has
+    // an infinite derivative at y=1. A 0.003 smooth tail keeps the Lightroom
+    // fit essentially unchanged while making the endpoint derivative finite.
+    const float A = .153831, lp = 2.140354, hp = .05, e = .003;
+    float tail = (pow(1.0 - y + e, hp) - pow(e, hp)) / (pow(1.0 + e, hp) - pow(e, hp));
+    return clamp(y - A * pow(clamp(y, 0.0, 1.0), lp) * max(tail, 0.0), 0.0, 1.0);
+}
+
+float whitesPlusEndpoint(float y) {
+    const float A = 0.903362534, c = 0.162490279, w = 0.0622728693, lp = 0.05, hp = 1.01504295;
+    const float B = 0.379452079, lp2 = 1.65877883, hp2 = 0.778510882;
+    const float gc = 0.015, gw = 0.0310461128, gp = 1.76950216;
+    float d = A * logistic((y - c) / w) * pow(y, lp) * pow(1.0 - y, hp) + B * pow(y, lp2) * pow(1.0 - y, hp2);
+    float gate = pow(logistic((y - gc) / gw), gp);
+    return clamp(y + gate * d, 0.0, 1.0);
+}
+
+vec3 reconstructOpponent(float y, vec2 uv) {
+    float b = y - SRGB_LUMA.r * uv.x - (SRGB_LUMA.r + SRGB_LUMA.g) * uv.y;
+    float g = b + uv.y;
+    float r = g + uv.x;
+    return vec3(r, g, b);
+}
+
+// One control stage: monotonic blend between identity and its endpoint.
+float toneStage(float y, float weight, float endpoint) { return mix(y, endpoint, weight); }
+
+bool displayTrimsActive() { return P.toneControls.z != 0.0 || P.toneControls.w != 0.0; }
+
+vec3 applyDisplayTrims(vec3 encodedRgb) {
+    float B = clamp(P.toneControls.z, -100.0, 100.0);
+    float W = clamp(P.toneControls.w, -100.0, 100.0);
+    if (B == 0.0 && W == 0.0) return encodedRgb;
+
+    // A user LUT used directly may leave [0,1]; the fitted endpoints raise
+    // (1 - y) to fractional powers and would turn that into NaN.
+    encodedRgb = clamp(encodedRgb, 0.0, 1.0);
+    float y = dot(SRGB_LUMA, encodedRgb);
+    float yd = y;
+    float whitesIn = yd;
+    if (W > 0.0) yd = toneStage(yd, W * 0.01, whitesPlusEndpoint(yd));
+    else if (W < 0.0) yd = toneStage(yd, -W * 0.01, whitesMinusEndpoint(yd));
+    float whitesOut = yd;
+    if (B != 0.0) yd = toneStage(yd, abs(B) * 0.01, blacksEndpoint(yd, B > 0.0));
+    yd = clamp(yd, 0.0, 1.0);
+    if (y <= EPSILON) return vec3(yd);
+
+    // Both trims scale opponent chroma with luminance (an exposure-like
+    // change). Whites+ additionally applies its fitted W20b chroma magnitude,
+    // expressed relative to that luminance scaling so it is continuous at 0.
+    vec2 uv = vec2(encodedRgb.r - encodedRgb.g, encodedRgb.g - encodedRgb.b) * (yd / y);
+    if (W > 0.0 && whitesIn > EPSILON) {
+        // W20b: direction-aware chroma-magnitude prediction. W10/W20 was fitted
+        // in encoded Rec.709, so this intentionally lives after sRGB OETF.
+        float t = W * .01;
+        float yw = whitesIn;
+        vec2 uvw = vec2(encodedRgb.r - encodedRgb.g, encodedRgb.g - encodedRgb.b) * (yw / y);
+        float lift = whitesOut - yw;
+        float u = uvw.x, v = uvw.y;
+        float ch = sqrt(u * u + v * v);
+        float nx = u / max(ch, 1e-6), ny = v / max(ch, 1e-6);
+        // Unrolled W20b predictor: avoids local arrays/dynamic indexing on mobile GPUs.
+        float logk = .631159 + 8.065217 * yw - 9.626372 * yw * yw - 2.554686 * ch + 5.688680 * ch * ch + .042475 * lift +
+                     4.735573 * lift * lift + 1.191902 * yw * ch - 18.487833 * yw * lift - 2.635646 * ch * lift +
+                     .192790 * nx - .243675 * ny - .154911 * nx * ch + 3.653646 * ny * ch + .886294 * nx * lift +
+                     .119229 * ny * lift - 2.196561 * nx * yw + .366458 * ny * yw;
+        float gate = logistic((lift - .025) / .035);
+        float k = exp(clamp(t * 1.011604 * gate * logk, -1.0, 1.85));
+        uv *= k * yw / max(whitesOut, EPSILON);
+    }
+    // Fit chroma into [0,1] by scaling it, not by clipping channels: a
+    // per-channel clip lowers luma near white, so a brighter input could come
+    // out darker. Opponent offsets carry no luma, so yd is kept exactly.
+    vec3 offset = reconstructOpponent(0.0, uv);
+    float fit = 1.0;
+    for (int c = 0; c < 3; ++c) {
+        if (offset[c] > EPSILON) fit = min(fit, (1.0 - yd) / offset[c]);
+        else if (offset[c] < -EPSILON) fit = min(fit, yd / -offset[c]);
+    }
+    return clamp(vec3(yd) + max(fit, 0.0) * offset, 0.0, 1.0);
+}
+// -----------------------------------------------------------------------------
+
+float outputDither(uvec2 p) {
+    // Static neutral low-discrepancy interleaved-gradient dither.
+    // Local thresholds are evenly distributed to suppress coherent contour stripes
+    // without exceeding +/-0.5 code or introducing temporal/chromatic noise.
+    vec2 fp = vec2(p);
+    float u = fract(52.9829189 * fract(0.06711056 * fp.x + 0.00583715 * fp.y));
+    return (u - 0.5) * (1.0 / 255.0);
+}
+
+vec3 srgbEOTF(vec3 x) {
+    x = clamp(x, 0.0, 1.0);
+    vec3 lo = x / 12.92;
+    vec3 hi = pow((x + 0.055) / 1.055, vec3(2.4));
+    return mix(hi, lo, lessThanEqual(x, vec3(0.04045)));
+}
+
+vec3 srgbOETF(vec3 x) {
+    x = clamp(x, 0.0, 1.0);
+    vec3 lo = 12.92 * x;
+    vec3 hi = 1.055 * pow(x, vec3(1.0 / 2.4)) - 0.055;
+    return mix(hi, lo, lessThanEqual(x, vec3(0.0031308)));
+}
+
+void main() {
+#if RAWR_TONEMAP_RAW_INPUT
+    // Cooperative RAW preload must precede the bounds return: every lane in
+    // a partial edge workgroup participates in the same shared-memory barrier.
+    videoLoadTile();
+#endif
+    uvec2 up = gl_GlobalInvocationID.xy;
+    if (up.x >= P.extent.x || up.y >= P.extent.y) return;
+    ivec2 p = ivec2(up);
+
+    // Center crop in the already Bayer-aware reduced linear image. The
+    // ordinary preview has equal extents and keeps its exact old sampling.
+    ivec2 source = p + ivec2((P.extent.zw - P.extent.xy) / 2u);
+#if RAWR_TONEMAP_RAW_INPUT
+    vec3 camera = videoCameraAt(source);
+#else
+    vec3 camera = imageLoad(inputImage, source).rgb;
+#if RAWR_TONEMAP_VIDEO_MONITOR
+    if (P.directRender.x == 0u || P.directRender.x == 4u) camera = applyHighlightTone(camera);
+#endif
+#endif
+    vec3 work = mat3(P.cameraToWorking) * camera;
+
+    // HDR+ Bracketed highlight layer. The merged output was scaled down by H = reserved0.x EV to hold the range the under
+    // frames add above the reference's clip point, which therefore sits at 2^-H in `work`. The tone curve below is steep up to
+    // about 1.25 EV above that point (30-35 output levels per EV) and then reaches display white, so the layer's top 1.5 EV
+    // would collapse into the last few levels: the glass of a light fixture, with its texture, comes out white. Luminance above
+    // the clip point is compressed so the whole layer range ends about 1.15 EV above it, with a CONSTANT reduced slope (a tanh
+    // flattens the top and leaves a +-0.2 EV texture under one output level): e' = s e + (1 - s) e / sqrt(1 + (e / c)^2), c = 0.5,
+    // slope 1 at the clip point so nothing below it changes, s set so that e = H lands on 1.15. All channels by the same factor,
+    // so hue is kept. SDR render only: the gain map's HDR tap does not go through this, so the compressed range comes back as
+    // highlight headroom there. Not on the scene-referred LOG path.
+    if (P.directRender.x != 3u && P.reserved0.x > 0.0) {
+        float lumaAp1 = dot(vec3(0.2722287168, 0.6740817658, 0.0536895174), work);
+        float eAbove = log2(max(lumaAp1, 1.0e-6)) + P.reserved0.x;  // EV above the reference's clip point
+        if (eAbove > 0.0) {
+            const float kC = 0.5, kTop = 1.15;
+            float H = P.reserved0.x;
+            float gH = H * inversesqrt(1.0 + (H / kC) * (H / kC));
+            float sSlope = clamp((kTop - gH) / max(H - gH, 1.0e-4), 0.0, 1.0);  // 1 = no compression (a small layer)
+            float ePrime = sSlope * eAbove + (1.0 - sSlope) * eAbove * inversesqrt(1.0 + (eAbove / kC) * (eAbove / kC));
+            work *= exp2(ePrime - eAbove);
+        }
+    }
+
+    if (P.directRender.x != 3u && P.adaptiveTone.x > 0.0) {
+        float baselineY = dot(vec3(0.2722287168, 0.6740817658, 0.0536895174), work) * exp2(P.renderConfig.y);
+        work *= rawrAdaptiveToneGain(baselineY, P.adaptiveTone.xyz);
+    }
+    vec3 encoded;
+    if (P.directRender.x == 3u) {
+        // LOG is scene-referred: only the capture AE gain applies. No render
+        // exposure, creative controls, SDR shoulder or LUT may alter this curve.
+        encoded = rawrCst(work * exp2(P.renderConfig.y), RAWR_GAMUT_ACESCG_AP1,
+                          RAWR_TF_LINEAR, P.directRender.y, P.directRender.z);
+    } else if (P.directRender.x == 4u) {
+        // AgX carries its own curve and look: neither the grade nor the display
+        // trims run.
+        vec3 srgbLinear = clamp(agxRender(work * exp2(P.renderConfig.y + P.exposureSaturation.y)), 0.0, 1.0);
+        encoded = P.directRender.z == RAWR_TF_REC709 ? rawrEncodeTransfer(srgbLinear, RAWR_TF_REC709)
+                                                     : srgbOETF(srgbLinear);
+    } else if (P.directRender.x != 0u) {
+        // Direct sRGB/Rec.709: grade in the output encoding before the clamp, so
+        // Highlights can still pull values above display white into range.
+        bool rec709 = P.directRender.x == 2u;
+        uint tf = rec709 ? RAWR_TF_REC709 : RAWR_TF_SRGB;
+        vec3 linear = work * exp2(P.renderConfig.y + P.exposureSaturation.y);
+        vec3 srgbLinear = rawrToSrgbLinear(linear, RAWR_GAMUT_ACESCG_AP1);
+        encoded = clamp(applyGrade(rawrEncodeTransfer(srgbLinear, tf), SRGB_LUMA, P.gradePivot.z, 0.0, tf, RAWR_GRADE_SET_DIRECT, linear), 0.0, 1.0);
+        if (displayTrimsActive()) {
+            // The trims were fitted on encoded sRGB.
+            vec3 srgb = rec709 ? srgbOETF(rawrDecodeTransfer(encoded, RAWR_TF_REC709)) : encoded;
+            srgb = applyDisplayTrims(srgb);
+            encoded = rec709 ? rawrEncodeTransfer(srgbEOTF(srgb), RAWR_TF_REC709) : srgb;
+        }
+    } else {
+        // RAWR NTRL technical render. cameraToWorking produces scene-linear AP1.
+        // Exposure and AE post gain stay scene-linear, then the existing CST converts
+        // AP1 linear -> DaVinci Wide Gamut / DaVinci Intermediate exactly once.
+        // The baked LUT outputs encoded sRGB, so there is intentionally no sRGB OETF
+        // after the LUT. CineEI shift in the LUT is 0.00; no legacy +1.375 EV offset.
+        vec3 color = work;
+        float renderExposureEV = P.renderConfig.y + P.exposureSaturation.y;
+        vec3 renderedLinear = color * exp2(renderExposureEV);
+        // A render-transform user LUT replaces RAWR NTRL outright (NTRL is not
+        // computed): it starts from scene-linear AP1 in its declared input
+        // space, and only the boundary CSTs use the declared spaces; there is
+        // never an implicit CST between LUT stages. A post-render LUT starts
+        // from Rawr's encoded sRGB result (below).
+        if (P.lutControl.x != 0u && P.lutControl.y > 0u && P.lutBlend.x > 0.0 && P.lutOutput.z == 0u) {
+            uint lutTf = P.lutControl.w;
+            bool logInput = lutTf == RAWR_TF_DAVINCI_INTERMEDIATE || lutTf == RAWR_TF_LOGC3 || lutTf == RAWR_TF_SLOG3 ||
+                            lutTf == RAWR_TF_VLOG || lutTf == RAWR_TF_FLOG2C;
+            vec3 lutIn;
+            if (!logInput && gradeActive()) {
+                // Linear and display-referred (look LUT) inputs have no headroom
+                // to grade on: grade in DaVinci Intermediate in the LUT input
+                // gamut (pivot/black sent for DI), then encode the LUT input, so
+                // Highlights can pull scene headroom under the LUT's edge.
+                vec3 di = rawrUserCst(renderedLinear, RAWR_GAMUT_ACESCG_AP1, RAWR_TF_LINEAR, P.lutControl.z,
+                                      RAWR_TF_DAVINCI_INTERMEDIATE, P.userInputGamut);
+                di = applyGrade(di, P.gradeLuma.xyz, P.gradePivot.y, P.gradePivot.w, RAWR_TF_DAVINCI_INTERMEDIATE, RAWR_GRADE_SET_LUT, renderedLinear);
+                lutIn = rawrEncodeTransfer(rawrDecodeTransfer(di, RAWR_TF_DAVINCI_INTERMEDIATE), lutTf);
+            } else {
+                lutIn = rawrUserCst(renderedLinear, RAWR_GAMUT_ACESCG_AP1, RAWR_TF_LINEAR, P.lutControl.z, lutTf, P.userInputGamut);
+                lutIn = applyGrade(lutIn, P.gradeLuma.xyz, P.gradePivot.y, P.gradePivot.w, lutTf, RAWR_GRADE_SET_LUT, renderedLinear);
+            }
+            vec3 lutOut = rawrEvaluateUserLutChain(lutIn);
+            encoded = P.lutOutput.w == 0u
+                          ? lutOut
+                          : rawrUserCst(lutOut, P.lutOutput.x, P.lutOutput.y, RAWR_GAMUT_SRGB_REC709, RAWR_TF_SRGB, P.userOutputGamut);
+        } else {
+            vec3 rawrNeutralInput = !COMBINE_NEUTRAL_GAMUT
+                ? rawrCst(renderedLinear, RAWR_GAMUT_ACESCG_AP1, RAWR_TF_LINEAR, RAWR_GAMUT_DWG, RAWR_TF_DAVINCI_INTERMEDIATE)
+                : rawrTonemapCst(renderedLinear, RAWR_GAMUT_ACESCG_AP1, RAWR_TF_LINEAR, RAWR_GAMUT_DWG, RAWR_TF_DAVINCI_INTERMEDIATE, P.neutralGamut);
+            encoded = sampleRawrNeutralTechnical(applyGrade(rawrNeutralInput, DWG_LUMA, P.gradePivot.x, 0.0, RAWR_TF_DAVINCI_INTERMEDIATE, RAWR_GRADE_SET_NTRL, renderedLinear));
+        }
+
+        // The NTRL LUT and "use directly" user LUTs can overshoot [0,1] slightly;
+        // any active control clamps, while neutral stays an exact bypass.
+        if (gradeActive() || displayTrimsActive()) encoded = clamp(encoded, 0.0, 1.0);
+        encoded = applyDisplayTrims(encoded);
+
+        if (P.lutControl.x != 0u && P.lutControl.y > 0u && P.lutBlend.x > 0.0 && P.lutOutput.z == 1u) {
+            vec3 beforeLut = encoded;
+            vec3 lutIn = rawrUserCst(beforeLut, RAWR_GAMUT_SRGB_REC709, RAWR_TF_SRGB, P.lutControl.z, P.lutControl.w, P.userInputGamut);
+            vec3 lutOut = rawrEvaluateUserLutChain(lutIn);
+            vec3 lutSrgb = P.lutOutput.w == 0u
+                               ? lutOut
+                               : rawrUserCst(lutOut, P.lutOutput.x, P.lutOutput.y, RAWR_GAMUT_SRGB_REC709, RAWR_TF_SRGB, P.userOutputGamut);
+            encoded = mix(beforeLut, lutSrgb, clamp(P.lutBlend.x, 0.0, 1.0));
+        }
+    }
+
+    // The high-precision recording variant leaves quantization and dither to
+    // the final GPU RGB-to-10-bit-YCbCr stage. Preview retains its 8-bit dither.
+#if RAWR_TONEMAP_OUTPUT_RGB10A2
+    encoded = clamp(encoded + vec3(outputDither(up) * (255.0 / 1023.0)), 0.0, 1.0);
+#elif !RAWR_TONEMAP_OUTPUT_RGBA16F && !RAWR_TONEMAP_OUTPUT_RGBA32F
+    encoded = clamp(encoded + vec3(outputDither(up)), 0.0, 1.0);
+#endif
+    imageStore(outputImage, p, vec4(encoded, 1.0));
+#if RAWR_TONEMAP_RAW_INPUT
+    if (pc.monitorEnabled != 0u)
+        imageStore(monitorImage, p, vec4(clamp(encoded + vec3(outputDither(up)), 0.0, 1.0), 1.0));
+#elif RAWR_TONEMAP_VIDEO_MONITOR
+    // Half-resolution monitor: the screen never needs the full 4K frame.
+    if (videoMonitor.monitorEnabled != 0u && ((up.x | up.y) & 1u) == 0u)
+        imageStore(monitorImage, p >> 1, vec4(clamp(encoded + vec3(outputDither(up)), 0.0, 1.0), 1.0));
+#endif
+}

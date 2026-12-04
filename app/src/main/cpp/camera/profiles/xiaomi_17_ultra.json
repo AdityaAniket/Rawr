@@ -1,0 +1,1094 @@
+{
+  "id": "xiaomi_17_ultra",
+  "schema": 2,
+  "name": "Xiaomi 17 Ultra",
+  "version": 3,
+  "match": {
+    "models": [
+      "25128PNA1G",
+      "25128PNA1C",
+      "2512BPNDAG",
+      "2512BPNDAC",
+      "2512BPNDAI"
+    ],
+    "verifiedModels": [
+      "25128PNA1G"
+    ],
+    "propertyPrefixes": {
+      "ro.product.device": "nezha"
+    }
+  },
+  "lenses": [
+    {
+      "id": "0.6 Normal",
+      "camera": {
+        "id": "3",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 0,
+          "height": 0
+        }
+      },
+      "image": {
+        "levels": {
+          "static": false,
+          "black": [
+            1024,
+            1024,
+            1024,
+            1024
+          ],
+          "white": 16383
+        },
+        "cropEdgesHighFps": {
+          "bottom": 512
+        }
+      }
+    },
+    {
+      "id": "0.6x 50MP",
+      "camera": {
+        "id": "3",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 4096,
+          "height": 3072
+        },
+        "photo": {
+          "format": "RAW16",
+          "width": 8192,
+          "height": 6144,
+          "useCase": 524547,
+          "buffers": {
+            "usage": "0x100003"
+          },
+          "mergeFrameLimit": 30
+        }
+      },
+      "vendorKeys": [
+        {
+          "tag": "org.codeaurora.qcamera3.sensor_meta_data.current_mode",
+          "type": "int32",
+          "scope": "still",
+          "values": [
+            0
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "xiaomi.remosaic.enabled",
+          "type": "byte",
+          "scope": "still",
+          "values": [
+            1
+          ],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "levels": {
+          "static": false,
+          "black": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "white": 0
+        }
+      },
+      "session": {
+        "workarounds": [
+          "ignoreLostCompanion"
+        ]
+      }
+    },
+    {
+      "id": "0.6x DSG",
+      "camera": {
+        "id": "3",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 0,
+          "height": 0
+        }
+      },
+      "vendorKeys": [
+        {
+          "tag": "org.codeaurora.qcamera3.sensor_meta_data.current_mode",
+          "type": "int32",
+          "scope": "request",
+          "values": [
+            3
+          ],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "levels": {
+          "static": false,
+          "black": [
+            1024,
+            1024,
+            1024,
+            1024
+          ],
+          "white": 16383
+        },
+        "exposure": {
+          "extended": false,
+          "isoMax": 500,
+          "shutterMaxNs": 0
+        }
+      }
+    },
+    {
+      "id": "1x Normal",
+      "camera": {
+        "id": "2",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 0,
+          "height": 0
+        }
+      },
+      "vendorKeys": [
+        {
+          "tag": "org.codeaurora.qcamera3.sensor_meta_data.current_mode",
+          "type": "int32",
+          "scope": "request",
+          "values": [
+            2
+          ],
+          "enabled": false
+        }
+      ],
+      "image": {
+        "levels": {
+          "static": false,
+          "black": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "white": 0
+        },
+        "cropEdgesHighFps": {
+          "bottom": 512
+        }
+      }
+    },
+    {
+      "id": "1x DCG",
+      "camera": {
+        "id": "2",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 0,
+          "height": 0
+        }
+      },
+      "vendorKeys": [
+        {
+          "tag": "org.codeaurora.qcamera3.sensor_meta_data.current_mode",
+          "type": "int32",
+          "scope": "request",
+          "values": [
+            4
+          ],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "levels": {
+          "static": true,
+          "black": [
+            1024,
+            1024,
+            1024,
+            1024
+          ],
+          "white": 16383
+        },
+        "exposure": {
+          "extended": false,
+          "isoMax": 797,
+          "shutterMaxNs": 0
+        }
+      }
+    },
+    {
+      "id": "1x 50MP",
+      "camera": {
+        "id": "2",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 4096,
+          "height": 3072
+        },
+        "photo": {
+          "format": "RAW16",
+          "width": 8192,
+          "height": 6144,
+          "useCase": 524547,
+          "buffers": {
+            "usage": "0x100003"
+          },
+          "mergeFrameLimit": 30
+        }
+      },
+      "vendorKeys": [
+        {
+          "tag": "org.codeaurora.qcamera3.sensor_meta_data.current_mode",
+          "type": "int32",
+          "scope": "still",
+          "values": [
+            0
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "xiaomi.remosaic.enabled",
+          "type": "byte",
+          "scope": "still",
+          "values": [
+            1
+          ],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "levels": {
+          "static": false,
+          "black": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "white": 0
+        }
+      },
+      "session": {
+        "workarounds": [
+          "ignoreLostCompanion"
+        ]
+      }
+    },
+    {
+      "id": "1x 50>25",
+      "camera": {
+        "id": "2",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 4096,
+          "height": 3072
+        },
+        "photo": {
+          "format": "RAW16",
+          "width": 8192,
+          "height": 6144,
+          "useCase": 524547,
+          "buffers": {
+            "usage": "0x100003"
+          },
+          "mergeFrameLimit": 30
+        }
+      },
+      "vendorKeys": [
+        {
+          "tag": "org.codeaurora.qcamera3.sensor_meta_data.current_mode",
+          "type": "int32",
+          "scope": "still",
+          "values": [
+            0
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "xiaomi.remosaic.enabled",
+          "type": "byte",
+          "scope": "still",
+          "values": [
+            1
+          ],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "levels": {
+          "static": false,
+          "black": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "white": 0
+        },
+        "sensorLayout": {
+          "block": 1,
+          "photoOutput": "half"
+        }
+      },
+      "session": {
+        "workarounds": [
+          "ignoreLostCompanion"
+        ]
+      }
+    },
+    {
+      "id": "1x ISZ",
+      "camera": {
+        "id": "2",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 4096,
+          "height": 3072
+        }
+      },
+      "vendorKeys": [
+        {
+          "tag": "org.codeaurora.qcamera3.sensor_meta_data.current_mode",
+          "type": "int32",
+          "scope": "request",
+          "values": [
+            2
+          ],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "levels": {
+          "static": false,
+          "black": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "white": 0
+        },
+        "sensorLayout": {
+          "block": 2,
+          "liveRemosaic": "standard",
+          "photoRemosaic": "detail"
+        }
+      }
+    },
+    {
+      "id": "1x LOFIC",
+      "camera": {
+        "id": "2",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 4096,
+          "height": 3072
+        },
+        "companion": {
+          "mode": "fixed",
+          "width": 1440,
+          "height": 1080,
+          "format": "private",
+          "targeted": true,
+          "detach": false,
+          "buffers": {
+            "usage": "0x100"
+          }
+        },
+        "auxJpeg": {
+          "width": 4096,
+          "height": 3072
+        }
+      },
+      "session": {
+        "opMode": 61456,
+        "frameRate": 30,
+        "layout": "lofic"
+      },
+      "vendorKeys": [
+        {
+          "tag": "xiaomi.app.module",
+          "type": "int32",
+          "scope": "sessionAndRequest",
+          "values": [
+            180
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "com.xiaomi.sessionparams.enableLofic",
+          "type": "int32",
+          "scope": "sessionAndRequest",
+          "values": [
+            1
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "com.xiaomi.camera.eiParams.loficEnable",
+          "type": "byte",
+          "scope": "request",
+          "values": [
+            1
+          ],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "levels": {
+          "static": true,
+          "black": [
+            1024,
+            1024,
+            1024,
+            1024
+          ],
+          "white": 16383
+        },
+        "exposure": {
+          "extended": false,
+          "isoMax": 797,
+          "shutterMaxNs": 0
+        }
+      }
+    },
+    {
+      "id": "Tele Normal",
+      "camera": {
+        "id": "4",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 0,
+          "height": 0
+        }
+      },
+      "vendorKeys": [
+        {
+          "tag": "xiaomi.zoomRatio.debug.zoomRatioDebugEnable",
+          "type": "int32",
+          "scope": "request",
+          "values": [
+            1
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "xiaomi.zoomRatio.debug.setZoomRatioCode",
+          "type": "float",
+          "scope": "request",
+          "values": [
+            4.3
+          ],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "levels": {
+          "static": false,
+          "black": [
+            1024,
+            1024,
+            1024,
+            1024
+          ],
+          "white": 16383
+        },
+        "cropEdgesHighFps": {
+          "bottom": 512
+        }
+      }
+    },
+    {
+      "id": "Tele DCG",
+      "camera": {
+        "id": "4",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 0,
+          "height": 0
+        }
+      },
+      "vendorKeys": [
+        {
+          "tag": "org.codeaurora.qcamera3.sensor_meta_data.current_mode",
+          "type": "int32",
+          "scope": "request",
+          "values": [
+            6
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "xiaomi.zoomRatio.debug.zoomRatioDebugEnable",
+          "type": "int32",
+          "scope": "request",
+          "values": [
+            1
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "xiaomi.zoomRatio.debug.setZoomRatioCode",
+          "type": "float",
+          "scope": "request",
+          "values": [
+            4.3
+          ],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "levels": {
+          "static": true,
+          "black": [
+            1024,
+            1024,
+            1024,
+            1024
+          ],
+          "white": 16383
+        },
+        "exposure": {
+          "extended": false,
+          "isoMax": 320,
+          "shutterMaxNs": 0
+        }
+      }
+    },
+    {
+      "id": "Tele 50MP",
+      "camera": {
+        "id": "4",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 4080,
+          "height": 3072
+        },
+        "photo": {
+          "format": "RAW16",
+          "width": 8160,
+          "height": 6144,
+          "useCase": 524547,
+          "buffers": {
+            "usage": "0x100003"
+          },
+          "mergeFrameLimit": 30
+        }
+      },
+      "vendorKeys": [
+        {
+          "tag": "org.codeaurora.qcamera3.sensor_meta_data.current_mode",
+          "type": "int32",
+          "scope": "still",
+          "values": [
+            1
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "xiaomi.zoomRatio.debug.zoomRatioDebugEnable",
+          "type": "int32",
+          "scope": "request",
+          "values": [
+            1
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "xiaomi.zoomRatio.debug.setZoomRatioCode",
+          "type": "float",
+          "scope": "request",
+          "values": [
+            4.3
+          ],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "levels": {
+          "static": false,
+          "black": [
+            64,
+            64,
+            64,
+            64
+          ],
+          "white": 1023
+        }
+      },
+      "session": {
+        "workarounds": [
+          "ignoreLostCompanion"
+        ]
+      }
+    },
+    {
+      "id": "Tele 200>50",
+      "camera": {
+        "id": "4",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW10",
+          "width": 4080,
+          "height": 3072
+        },
+        "photo": {
+          "format": "RAW10",
+          "width": 16320,
+          "height": 12288,
+          "useCase": 524547,
+          "buffers": {
+            "usage": "0x1100003"
+          },
+          "mergeFrameLimit": 6,
+          "includePreview": false
+        },
+        "companion": {
+          "mode": "fixed",
+          "width": 1440,
+          "height": 1080,
+          "format": "private",
+          "targeted": true,
+          "detach": false,
+          "buffers": {
+            "usage": "0x100"
+          }
+        }
+      },
+      "session": {
+        "opMode": 36868,
+        "frameRate": 30,
+        "workarounds": [
+          "ignoreLostCompanion"
+        ]
+      },
+      "vendorKeys": [
+        {
+          "tag": "xiaomi.remosaic.enabled",
+          "type": "byte",
+          "scope": "request",
+          "values": [
+            0
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "xiaomi.remosaic.enabled",
+          "type": "byte",
+          "scope": "still",
+          "values": [
+            1
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "xiaomi.zoomRatio.debug.zoomRatioDebugEnable",
+          "type": "int32",
+          "scope": "request",
+          "values": [
+            1
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "xiaomi.zoomRatio.debug.setZoomRatioCode",
+          "type": "float",
+          "scope": "request",
+          "values": [
+            4.3
+          ],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "levels": {
+          "static": true,
+          "black": [
+            64,
+            64,
+            64,
+            64
+          ],
+          "white": 1023
+        },
+        "sensorLayout": {
+          "photoBlock": 4,
+          "photoRemosaic": "standard",
+          "photoOutput": "reduced",
+          "photoPhaseFit": false
+        }
+      }
+    },
+    {
+      "id": "Tele 200>25",
+      "camera": {
+        "id": "4",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW10",
+          "width": 4080,
+          "height": 3072
+        },
+        "photo": {
+          "format": "RAW10",
+          "width": 16320,
+          "height": 12288,
+          "useCase": 524547,
+          "buffers": {
+            "usage": "0x1100003"
+          },
+          "mergeFrameLimit": 6,
+          "includePreview": false
+        },
+        "companion": {
+          "mode": "fixed",
+          "width": 1440,
+          "height": 1080,
+          "format": "private",
+          "targeted": true,
+          "detach": false,
+          "buffers": {
+            "usage": "0x100"
+          }
+        }
+      },
+      "session": {
+        "opMode": 36868,
+        "frameRate": 30,
+        "workarounds": [
+          "ignoreLostCompanion"
+        ]
+      },
+      "vendorKeys": [
+        {
+          "tag": "xiaomi.remosaic.enabled",
+          "type": "byte",
+          "scope": "request",
+          "values": [
+            0
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "xiaomi.remosaic.enabled",
+          "type": "byte",
+          "scope": "still",
+          "values": [
+            1
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "xiaomi.zoomRatio.debug.zoomRatioDebugEnable",
+          "type": "int32",
+          "scope": "request",
+          "values": [
+            1
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "xiaomi.zoomRatio.debug.setZoomRatioCode",
+          "type": "float",
+          "scope": "request",
+          "values": [
+            4.3
+          ],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "levels": {
+          "static": true,
+          "black": [
+            64,
+            64,
+            64,
+            64
+          ],
+          "white": 1023
+        },
+        "sensorLayout": {
+          "photoBlock": 4,
+          "photoRemosaic": "standard",
+          "photoOutput": "reduced25",
+          "photoPhaseFit": false
+        }
+      }
+    },
+    {
+      "id": "Tele 200 SF",
+      "camera": {
+        "id": "4",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW10",
+          "width": 4080,
+          "height": 3072
+        },
+        "photo": {
+          "format": "RAW10",
+          "width": 16320,
+          "height": 12288,
+          "useCase": 524547,
+          "buffers": {
+            "usage": "0x100003"
+          },
+          "mergeFrameLimit": 1,
+          "includePreview": false
+        },
+        "companion": {
+          "mode": "fixed",
+          "width": 1440,
+          "height": 1080,
+          "format": "private",
+          "targeted": true,
+          "detach": false,
+          "buffers": {
+            "usage": "0x100"
+          }
+        }
+      },
+      "session": {
+        "opMode": 36868,
+        "frameRate": 30,
+        "workarounds": [
+          "ignoreLostCompanion"
+        ]
+      },
+      "vendorKeys": [
+        {
+          "tag": "xiaomi.remosaic.enabled",
+          "type": "byte",
+          "scope": "request",
+          "values": [
+            0
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "xiaomi.remosaic.enabled",
+          "type": "byte",
+          "scope": "still",
+          "values": [
+            1
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "xiaomi.zoomRatio.debug.zoomRatioDebugEnable",
+          "type": "int32",
+          "scope": "request",
+          "values": [
+            1
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "xiaomi.zoomRatio.debug.setZoomRatioCode",
+          "type": "float",
+          "scope": "request",
+          "values": [
+            4.3
+          ],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "levels": {
+          "static": true,
+          "black": [
+            64,
+            64,
+            64,
+            64
+          ],
+          "white": 1023
+        },
+        "sensorLayout": {
+          "photoBlock": 4,
+          "photoRemosaic": "standard",
+          "photoOutput": "full",
+          "photoPhaseFit": false
+        }
+      }
+    },
+    {
+      "id": "Tele ISZ",
+      "camera": {
+        "id": "4",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 0,
+          "height": 0
+        }
+      },
+      "vendorKeys": [
+        {
+          "tag": "org.codeaurora.qcamera3.sensor_meta_data.current_mode",
+          "type": "int32",
+          "scope": "request",
+          "values": [
+            9
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "xiaomi.zoomRatio.debug.zoomRatioDebugEnable",
+          "type": "int32",
+          "scope": "request",
+          "values": [
+            1
+          ],
+          "enabled": true
+        },
+        {
+          "tag": "xiaomi.zoomRatio.debug.setZoomRatioCode",
+          "type": "float",
+          "scope": "request",
+          "values": [
+            4.3
+          ],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "levels": {
+          "static": false,
+          "black": [
+            64,
+            64,
+            64,
+            64
+          ],
+          "white": 1023
+        },
+        "sensorLayout": {
+          "block": 2,
+          "liveRemosaic": "standard",
+          "photoRemosaic": "detail"
+        }
+      }
+    },
+    {
+      "id": "Front Normal",
+      "camera": {
+        "id": "1",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW10",
+          "width": 0,
+          "height": 0
+        }
+      },
+      "image": {
+        "levels": {
+          "static": false,
+          "black": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "white": 0
+        },
+        "mirror": "vertical",
+        "cropEdgesHighFps": {
+          "bottom": 768
+        }
+      }
+    },
+    {
+      "id": "Front DAG",
+      "camera": {
+        "id": "1",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 4096,
+          "height": 2304
+        }
+      },
+      "vendorKeys": [
+        {
+          "tag": "org.codeaurora.qcamera3.sensor_meta_data.current_mode",
+          "type": "int32",
+          "scope": "request",
+          "values": [
+            3
+          ],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "levels": {
+          "static": true,
+          "black": [
+            1024,
+            1024,
+            1024,
+            1024
+          ],
+          "white": 16383
+        },
+        "mirror": "vertical",
+        "exposure": {
+          "extended": false,
+          "isoMax": 797,
+          "shutterMaxNs": 0
+        }
+      }
+    }
+  ]
+}

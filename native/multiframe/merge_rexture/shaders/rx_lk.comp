@@ -1,0 +1,144 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// Rexture alignment: inverse-compositional Lucas-Kanade refinement of every tile's flow, 3 iterations with the
+// reference gradient (zero padded) and the fixed Hessian of the tile (rx_ref_tiles). Per tile mode: 2 = full 2-D update,
+// 1 = update along the tile's principal gradient direction only (aperture), 0 = none. `which` selects the tiles handled:
+// 2 = mode 2 only, 1 = mode 1 only, 3 = both. The alternate level is sampled bilinearly with a zero ring around the image.
+// In place on the flow image. Starts from lk_refine.comp.
+
+#ifdef RX_LK_FINE
+layout(local_size_x = 16, local_size_y = 4) in;
+#else
+layout(local_size_x = 16, local_size_y = 16) in;
+#endif
+layout(set = 0, binding = 0, r32f) readonly uniform image2D refI;
+layout(set = 0, binding = 1, r32f) readonly uniform image2D movI;
+layout(set = 0, binding = 2, rg32f) uniform image2D flowI;
+layout(set = 0, binding = 3, rgba32f) readonly uniform image2D tilesI;
+layout(push_constant) uniform P {
+    int ts, which, iterations;
+    float clipRadius, eps;
+    float stepGain;   // update scale: the central-difference gradient is twice the slope, so the plain update moves half way
+                      // (1 = the reference's half step; the production recorder passes 2, a full Gauss-Newton step)
+} p;
+
+shared vec2 red[256];
+shared vec2 redZ[64];
+shared vec2 redQ[8];
+shared vec2 sF;
+
+float mz(ivec2 Q) {
+    ivec2 sz = imageSize(movI);
+    ivec2 qp = clamp(Q + 1, ivec2(0), sz + 1);
+    if (qp.x < 1 || qp.y < 1 || qp.x > sz.x || qp.y > sz.y) return 0.0;
+    return imageLoad(movI, qp - 1).x;
+}
+float refAt(ivec2 q, ivec2 size) {
+    return (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) ? 0.0 : imageLoad(refI, q).x;
+}
+
+#ifdef RX_LK_FINE
+vec3 referenceSample(ivec2 q, ivec2 size) {
+    float gx = refAt(q + ivec2(1, 0), size) - refAt(q - ivec2(1, 0), size);
+    float gy = refAt(q + ivec2(0, 1), size) - refAt(q - ivec2(0, 1), size);
+    return vec3(gx, gy, imageLoad(refI, q).x);
+}
+
+vec2 contribution(ivec2 B, vec2 fr, vec3 ref) {
+    float a = mz(B), b = mz(B + ivec2(1, 0)), c = mz(B + ivec2(0, 1)), d = mz(B + ivec2(1, 1));
+    float x0 = a + (b - a) * fr.x, x1 = c + (d - c) * fr.x;
+    float dt = x0 + (x1 - x0) * fr.y - ref.z;
+    return ref.xy * dt;
+}
+#endif
+
+void main() {
+    const ivec2 t = ivec2(gl_WorkGroupID.xy);
+    const ivec2 l = ivec2(gl_LocalInvocationID.xy);
+    const int tid = l.y * 16 + l.x;
+    vec4 tile = imageLoad(tilesI, t);
+    int mode = int(tile.w);
+    bool handled = (p.which == 3) ? (mode == 1 || mode == 2) : (mode == p.which);
+    if (!handled) return;                                   // uniform per workgroup
+    const ivec2 size = imageSize(refI);
+#ifdef RX_LK_FINE
+    // One lane handles four pixels in the same column of a 16x16 tile.
+    const ivec2 q = t * 16 + l;
+    vec3 ref0 = referenceSample(q, size);
+    vec3 ref4 = referenceSample(q + ivec2(0, 4), size);
+    vec3 ref8 = referenceSample(q + ivec2(0, 8), size);
+    vec3 ref12 = referenceSample(q + ivec2(0, 12), size);
+#else
+    const bool inTile = l.x < p.ts && l.y < p.ts;
+    const ivec2 q = t * p.ts + l;
+    float gx = 0.0, gy = 0.0, refv = 0.0;
+    if (inTile) {
+        gx = refAt(q + ivec2(1, 0), size) - refAt(q - ivec2(1, 0), size);
+        gy = refAt(q + ivec2(0, 1), size) - refAt(q - ivec2(0, 1), size);
+        refv = imageLoad(refI, q).x;
+    }
+#endif
+    const float A00 = tile.x, A01 = tile.y, A11 = tile.z;
+    // mode 2: inverse Hessian; mode 1: principal axis
+    float det = A00 * A11 - A01 * A01;
+    bool ok = abs(det) >= p.eps;
+    float sid = ok ? 1.0 / det : 0.0;
+    float tr = A00 + A11, disc = sqrt(max((A00 - A11) * (A00 - A11) + 4.0 * A01 * A01, 0.0));
+    float l1 = 0.5 * (tr + disc);
+    float vx = abs(A01) > 1e-30 ? A01 : (A00 >= A11 ? 1.0 : 0.0);
+    float vy = abs(A01) > 1e-30 ? l1 - A00 : (A00 >= A11 ? 0.0 : 1.0);
+    float nrm = max(length(vec2(vx, vy)), 1e-30);
+    vec2 e1 = vec2(vx, vy) / nrm;
+    if (tid == 0) sF = imageLoad(flowI, t).xy;
+    barrier();
+    for (int it = 0; it < p.iterations; ++it) {
+        vec2 f = sF;
+        vec2 ip = floor(f), fr = f - ip;
+#ifdef RX_LK_FINE
+        ivec2 B = q + ivec2(ip);
+        red[tid] = contribution(B, fr, ref0);
+        red[tid + 64] = contribution(B + ivec2(0, 4), fr, ref4);
+        red[tid + 128] = contribution(B + ivec2(0, 8), fr, ref8);
+        red[tid + 192] = contribution(B + ivec2(0, 12), fr, ref12);
+#else
+        float dt = 0.0;
+        if (inTile) {
+            ivec2 B = q + ivec2(ip);
+            float a = mz(B), b1 = mz(B + ivec2(1, 0)), c = mz(B + ivec2(0, 1)), d = mz(B + ivec2(1, 1));
+            float x0 = a + (b1 - a) * fr.x, x1 = c + (d - c) * fr.x;
+            dt = x0 + (x1 - x0) * fr.y - refv;
+        }
+        red[tid] = vec2(gx * dt, gy * dt);
+#endif
+        // Store each product before summing to preserve its rounding across GPU compilers.
+        barrier();
+        // The 8-step tree sum red[t] += red[t + s] (s = 128 .. 1) regrouped into fewer barriers: every thread forms the same
+        // sub-sums in registers with the same pairing, so the total is bit-identical to the step-by-step tree.
+        if (tid < 64) redZ[tid] = (red[tid] + red[tid + 128]) + (red[tid + 64] + red[tid + 192]);
+        barrier();
+        if (tid < 8) {
+            const vec2 a = (redZ[tid] + redZ[tid + 32]) + (redZ[tid + 16] + redZ[tid + 48]);
+            const vec2 b = (redZ[tid + 8] + redZ[tid + 40]) + (redZ[tid + 24] + redZ[tid + 56]);
+            redQ[tid] = a + b;
+        }
+        barrier();
+        if (tid == 0) {
+            const vec2 total = ((redQ[0] + redQ[4]) + (redQ[2] + redQ[6])) + ((redQ[1] + redQ[5]) + (redQ[3] + redQ[7]));
+            float B0 = -total.x, B1 = -total.y;
+            vec2 delta;
+            bool upd;
+            if (mode == 1) {
+                float proj = (e1.x * B0 + e1.y * B1) / max(l1, 1e-30);
+                delta = e1 * proj;
+                upd = l1 > 0.0;
+            } else {
+                delta = vec2(sid * (A11 * B0 - A01 * B1), sid * (-A01 * B0 + A00 * B1));
+                upd = ok;
+            }
+            delta = clamp(delta * p.stepGain, vec2(-p.clipRadius), vec2(p.clipRadius));
+            if (upd) sF = f + delta;
+        }
+        barrier();
+    }
+    if (tid == 0) imageStore(flowI, t, vec4(sF, 0.0, 0.0));
+}

@@ -1,0 +1,130 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <!-- Renderer DNG library: scan, thumbnail and convert DNGs in the gallery. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.raw" android:required="true" />
+    <uses-feature android:name="android.hardware.vulkan.level" android:version="1" android:required="true" />
+    <!-- FilePicker: list GET_CONTENT handlers for the fallback picker list (photo picker excluded). -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.GET_CONTENT" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <!-- Rawr 17U fork: Anton Tretiakov's LOFIC RAW app (Settings > Photo > Capture > LOFIC RAW app). -->
+        <package android:name="app.loficraw" />
+    </queries>
+
+    <application
+        android:fullBackupContent="@xml/capture_backup_rules"
+        android:dataExtractionRules="@xml/capture_data_extraction_rules"
+        android:theme="@style/Theme.CaptureBaseline"
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round">
+        <activity
+            android:name=".renderer.RendererActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:taskAffinity="${applicationId}.renderer"
+            android:label="@string/renderer_launcher_label">
+            <!-- Rawr 17U fork: the build's own name (e.g. "Rawr 17U Benchmark Renderer") in the share / open-with
+                 list, so several installed Rawr builds can be told apart. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/x-adobe-dng" />
+                <data android:mimeType="image/dng" />
+                <data android:mimeType="image/x-dng" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.EDIT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" android:mimeType="image/x-adobe-dng" />
+                <data android:scheme="content" android:mimeType="image/dng" />
+                <data android:scheme="content" android:mimeType="image/x-dng" />
+                <data android:scheme="file" android:mimeType="image/x-adobe-dng" />
+                <data android:scheme="file" android:mimeType="image/dng" />
+                <data android:scheme="file" android:mimeType="image/x-dng" />
+            </intent-filter>
+        </activity>
+        <!-- The Renderer's own icon in the app drawer. Off by default; the Renderer's menu turns it
+             on (RendererLauncherIcon). Its own task affinity keeps it apart from the camera's task. -->
+        <activity-alias
+            android:name=".renderer.RendererLauncher"
+            android:targetActivity=".renderer.RendererActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:label="@string/renderer_launcher_label">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <service android:name=".renderer.library.DngConvertService" android:exported="false" android:foregroundServiceType="dataSync|mediaProcessing" />
+        <!-- Rawr 17U fork: RAW video to CinemaDNG. -->
+        <service android:name=".video.RawVideoConvertService" android:exported="false" android:foregroundServiceType="dataSync|mediaProcessing" />
+        <service android:name=".renderer.RendererService" android:exported="false" android:foregroundServiceType="dataSync|mediaProcessing" />
+        <service
+            android:name=".storage.StillProcessingService"
+            android:exported="false"
+            android:foregroundServiceType="camera|dataSync|mediaProcessing" />
+        <service
+            android:name=".storage.ZslBundleExportService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <activity android:name=".settings.SettingsActivity" android:exported="false" android:label="@string/settings_title" />
+        <!-- Rawr 17U fork: LOFIC camera of the Xiaomi 17 Ultra main camera (Anton Tretiakov's X17U LOFIC RAW). -->
+        <activity
+            android:name=".lofic.LoficActivity"
+            android:exported="false"
+            android:label="Rawr LOFIC"
+            android:screenOrientation="portrait"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            tools:ignore="LockedOrientationActivity,DiscouragedApi" />
+        <activity
+            android:name=".MainActivity"
+            android:screenOrientation="portrait"
+            android:exported="true"
+            tools:ignore="LockedOrientationActivity,DiscouragedApi">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity>
+        <!-- Rawr 17U fork: the Photography Kit grip. Attaching it offers Rawr in the system's "open with" dialog; with
+             "always" the USB permission is kept, so Rawr reads the grip without asking each time. -->
+        <activity
+            android:name=".GripAttachActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/grip_usb_filter" />
+        </activity>
+    </application>
+</manifest>

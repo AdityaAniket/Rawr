@@ -1,0 +1,75 @@
+{
+  "id": "vivo_x300_pro",
+  "schema": 2,
+  "name": "vivo X300 Pro",
+  "version": 1,
+  "match": {
+    "models": ["V2514", "V2502A", "V2502DA"],
+    "verifiedModels": ["V2514"]
+  },
+  "lenses": [
+    {
+      "id": "UW",
+      "camera": {
+        "id": "4",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 4080,
+          "height": 3060
+        }
+      },
+      "image": {
+        "levels": {
+          "static": false,
+          "black": [0, 0, 0, 0],
+          "white": 0
+        }
+      }
+    },
+    {
+      "id": "1x",
+      "camera": {
+        "id": "2",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 4096,
+          "height": 3072
+        }
+      },
+      "image": {
+        "levels": {
+          "static": false,
+          "black": [0, 0, 0, 0],
+          "white": 0
+        }
+      }
+    },
+    {
+      "id": "3.5x",
+      "camera": {
+        "id": "3",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 4080,
+          "height": 3072
+        }
+      },
+      "image": {
+        "levels": {
+          "static": false,
+          "black": [0, 0, 0, 0],
+          "white": 0
+        }
+      }
+    }
+  ]
+}

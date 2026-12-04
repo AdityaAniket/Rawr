@@ -1,0 +1,1188 @@
+#include "capture/ReducedRaw.h"
+#include "capture/single/StillCfaRemosaic.h"
+#include "capture/ReducedRawMetadata.h"
+#include "diagnostics/timing/GpuTimingTracker.h"
+// Composition root: construction, core lifecycle, metadata ingress, shutdown.
+#include <sys/system_properties.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <limits>
+#include <future>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+#include <thread>
+#include <utility>
+
+#include "camera/NativeCameraController.h"
+#include "capture/persistence/AcquiredRawJournal.h"
+#include "color/ColorCalibration.h"
+#include "color/WhiteBalance.h"
+#include "diagnostics/logging/NativeLog.h"
+#include "diagnostics/logging/RuntimeTraceRecorder.h"
+#include "diagnostics/timing/CaptureStageTimer.h"
+#include "geometry/CfaPattern.h"
+#include "geometry/LensDistortion.h"
+#include "capture/FullSizeFallbacks.h"
+#include "capture/BurstLimits.h"
+#include "capture/multiframe/FullSizeBaseFrame.h"
+#include "imaging/BinnedCorner.h"
+#include "imaging/CfaRemosaic.h"
+#include "imaging/CfaRemosaicFast.h"
+#include "imaging/FrameLimits.h"
+#include "imaging/Raw16CpuSnapshot.h"
+#include "imaging/RawFrameLease.h"
+#include "metadata/MetadataDiagnostics.h"
+#include "session/SessionEngine.h"
+#include "video/VideoResamplePolicy.h"
+#include "video/ContextKeptArea.h"
+#include "video_pipeline/VideoCrop.h"
+#include "vulkan/VulkanDispatch.h"
+
+namespace rawrcam::session {
+namespace {
+// `adb shell setprop debug.rawr.still_gpu_direct 0` keeps reduced RAW10 bursts on the CPU decode, to compare.
+bool stillGpuDirectEnabled() {
+    char value[PROP_VALUE_MAX]{};
+    __system_property_get("debug.rawr.still_gpu_direct", value);
+    return std::strcmp(value, "0") != 0;
+}
+int64_t steadyMillis() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+std::string jsonEscape(const std::string& value) {
+    std::string out;
+    for (char ch : value) {
+        if (ch == '"' || ch == '\\') out.push_back('\\');
+        if (static_cast<unsigned char>(ch) >= 0x20) out.push_back(ch);
+    }
+    return out;
+}
+}  // namespace
+
+SessionEngine::SessionEngine(std::string filesDir) : filesDir_(std::move(filesDir)) {
+    diagnosticSink_ = std::make_unique<rawrcam::diagnostics::DiagnosticSink>(filesDir_);
+    rawrcam::diagnostics::RuntimeTraceRecorder::instance().configureOutputPath(filesDir_ +
+                                                                               "/rawrcam_internal_runtime_trace.txt");
+    diagnosticSink_->initialize();
+    frameAuditWriter_ =
+        std::make_unique<rawrcam::diagnostics::FrameAuditWriter>(filesDir_ + "/rawrcam_frame_audit.jsonl");
+    realtime_.coordinator().setTonemapParams(look_.toneParams());
+    realtime_.coordinator().setColorMode(colorMode_);
+    realtime_.coordinator().setVideoOutput(&videoSession_);
+    rawrcam::camera::PreviewCallbacks callbacks{};
+    callbacks.configurePreview = [this](uint64_t generation, const rawrcam::metadata::CameraContextMetadata& metadata,
+                                        const rawrcam::camera::CameraControlCapabilities& capabilities) {
+        LOGI("CONFIGURE_PREVIEW_ENTER generation=%llu", static_cast<unsigned long long>(generation));
+        std::lock_guard<std::mutex> lock(mu_);
+        LOGI("CONFIGURE_PREVIEW_LOCKED generation=%llu", static_cast<unsigned long long>(generation));
+        if (generation < cameraSetupGeneration_) return false;
+        cameraSetupGeneration_ = generation;
+        const bool configured = realtime_.configureCamera(generation, metadata);
+        lastCameraContext_ = std::make_shared<const rawrcam::metadata::CameraContextMetadata>(metadata);
+        // Recordings frame inside the image area: padded raw edges stay out.
+        videoSession_.setKeptArea(videoKeptAreaLocked(metadata));
+        // An Open Gate aspect crop follows the new lens's image area.
+        if (configured && videoCropBaseWidth_ == 0 && videoAspectNum_ != 0) applyVideoCropLocked();
+        profileReaderUsage_ = metadata.rawReaderUsage;
+        profileMaxImages_ = metadata.rawBufferCount;
+        profileReaderProbe_ = metadata.rawBufferTestFirst;
+        profileReaderDemote_ = metadata.rawBufferFallBack;
+        // The RAW size may have changed (or become known): rebuild the prewarm.
+        if (configured) {
+            cameraCapabilities_ = capabilities;
+            appendDiagnostic(rawrcam::metadata::describe(metadata));
+            if (frameAuditWriter_) frameAuditWriter_->recordCameraContext(metadata);
+            markVideoPrewarmDirty();
+        }
+        return configured;
+    };
+    callbacks.createRawWindow = [this](uint64_t generation, uint32_t width, uint32_t height,
+                                       rawrcam::geometry::RawPixelFormat format) {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (generation != cameraSetupGeneration_) return static_cast<ANativeWindow*>(nullptr);
+        auto* window = createRawInputWindow(generation, width, height, format);
+        if (window) {
+            cameraReaderGeneration_ = generation;
+            constexpr uint64_t kGpuUsage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
+                                           AHARDWAREBUFFER_USAGE_GPU_DATA_BUFFER |
+                                           AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
+            rawReaderUsage_.readerCreated(
+                generation,
+                imaging::RawReaderUsageLadder::watchedUsage(profileReaderUsage_.has_value() && !profileReaderDemote_,
+                                                            rawFrameIngress_.requestedUsage() & kGpuUsage),
+                steadyMillis());
+        }
+        return window;
+    };
+    callbacks.destroyRawWindow = [this](uint64_t generation) {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (generation != cameraReaderGeneration_) return;
+        rawReaderUsage_.readerDestroyed(generation);
+        destroyRawInput();
+        cameraReaderGeneration_ = 0;
+    };
+    callbacks.createCaptureWindow = [this](uint64_t generation, uint32_t width, uint32_t height,
+                                           rawrcam::geometry::RawPixelFormat format) {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (generation != cameraSetupGeneration_) return static_cast<ANativeWindow*>(nullptr);
+        try {
+            // vivo full-size outputs configure only with no usage or GPU_DATA_BUFFER;
+            // a lens profile can name another (Xiaomi: CPU read).
+            const uint64_t usage = lastCameraContext_ && lastCameraContext_->photoBufferUsage
+                                       ? *lastCameraContext_->photoBufferUsage
+                                       : uint64_t(AHARDWAREBUFFER_USAGE_GPU_DATA_BUFFER);
+            const uint32_t count = lastCameraContext_ ? lastCameraContext_->photoBufferCount : 0;
+            auto* window = captureFrameIngress_.create(generation, width, height, format, usage, count);
+            captureReaderGeneration_ = generation;
+            fullSizeFrames_.store(0, std::memory_order_relaxed);
+            fullSizeArrivalNs_.store(0, std::memory_order_relaxed);
+            fullSizeSensorNs_.store(0, std::memory_order_relaxed);
+            // Full size is 2x (50 MP) or 4x (200 MP) the binned pixel array; the buffer may be wider
+            // (8192 vs 8160 on vivo).
+            if (lastCameraContext_) {
+                auto context = std::make_shared<rawrcam::metadata::CameraContextMetadata>(*lastCameraContext_);
+                // The photo output may have a different CFA from the binned viewfinder.
+                context->binnedFallbackContext = lastCameraContext_;
+                context->cfaBlock = context->photoCfaBlock;
+                auto& g = context->geometry;
+                const uint32_t scale = g.pixelArrayWidth ? std::max(1u, width / g.pixelArrayWidth) : 1u;
+                g.rawBufferWidth = std::min(width, scale * g.pixelArrayWidth);
+                g.rawBufferHeight = std::min(height, scale * g.pixelArrayHeight);
+                capture_.single().configureRawSnapshot(g.rawBufferWidth, g.rawBufferHeight, generation);
+                // Reduced output is decided here, once: the merge service is sized for the geometry
+                // below. A lens the reducer cannot take (levels, size, device limits) keeps full size.
+                if (capture::reducedRawRequested(*context)) {
+                    std::string reason;
+                    if (const char* r = capture::reducedRawUnsupportedReason(*context, g.rawBufferWidth, g.rawBufferHeight))
+                        reason = r;
+                    else
+                        reason = capture::ReducedRaw::deviceUnsupportedReason(vulkanContext_, g.rawBufferWidth,
+                                                                              g.rawBufferHeight);
+                    if (!reason.empty()) {
+                        appendDiagnostic("REDUCED_RAW_FALLBACK full_size reason=" + reason);
+                        context->photoReduced = false;
+                        context->photoReduced25 = false;
+                        context->photoHalf = false;
+                        context->photoPhaseFit = false;
+                    } else if (context->photoPhaseFit && context->baselineWhiteLevel > 0.0f &&
+                               !capture::reducedRawFitFits(context->baselineWhiteLevel)) {
+                        appendDiagnostic("REDUCED_RAW_FIT_OFF reason=white_level");
+                        context->photoPhaseFit = false;
+                    }
+                }
+                const auto merged = capture::reducedRawRequested(*context)
+                                        ? capture::reducedRawSize(*context, g.rawBufferWidth, g.rawBufferHeight)
+                                        : capture::ReducedRawSize{g.rawBufferWidth, g.rawBufferHeight};
+                capture_.multiframe().configureFullSize(merged.width, merged.height, context->rawPreviewCfa);
+                appendDiagnostic("FULL_SIZE_STILL_CONFIG raw=" + std::to_string(g.rawBufferWidth) + "x" +
+                                 std::to_string(g.rawBufferHeight) + " buffer=" + std::to_string(width) + "x" +
+                                 std::to_string(height));
+                std::lock_guard<std::mutex> stillLock(fullSize_.mutex);
+                fullSize_.generation = generation;
+                fullSize_.failed = false;
+                fullSize_.failures.clear();
+                fullSize_.context = std::move(context);
+            }
+            return window;
+        } catch (const std::exception& e) {
+            appendDiagnostic(std::string("FULL_SIZE_READER_FAILED error=") + e.what());
+            return static_cast<ANativeWindow*>(nullptr);
+        }
+    };
+    callbacks.destroyCaptureWindow = [this](uint64_t generation) {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (generation != captureReaderGeneration_) return;
+        {
+            std::lock_guard<std::mutex> stillLock(fullSize_.mutex);
+            fullSize_.frames.clear();
+            fullSize_.context.reset();
+            fullSize_.requestIds.clear();
+            fullSize_.claimedTimestamps.clear();
+            fullSize_.burstTags.clear();
+            fullSize_.burstResults.clear();
+            fullSize_.results.clear();
+            fullSize_.generation = 0;
+            fullSize_.failed = true;
+        }
+        fullSize_.arrived.notify_all();
+        captureFrameIngress_.destroy();
+        captureReaderGeneration_ = 0;
+    };
+    callbacks.captureFailed = [this](uint64_t generation, int64_t frameNumber) {
+        std::lock_guard<std::mutex> lock(mu_);
+        rawReaderUsage_.captureFailed(generation, frameNumber);
+    };
+    callbacks.acquisitionFailed = [this](uint64_t generation, uint64_t tag) {
+        // Camera callbacks never acquire the session lock or run teardown.
+        if (!tag) failedCameraGeneration_.store(generation);
+        {
+            std::lock_guard<std::mutex> lock(fullSize_.mutex);
+            if (generation != fullSize_.generation) return;
+            if (tag)
+                fullSize_.failures.insert(tag);
+            else {
+                fullSize_.failed = true;
+                failedCameraGeneration_.store(generation);
+            }
+        }
+        fullSize_.arrived.notify_all();
+    };
+    callbacks.submitMetadata = [this](const rawrcam::metadata::FrameMetadataSnapshot& metadata) {
+        return submitMetadata(metadata);
+    };
+    callbacks.diagnostic = [this](const std::string& line) { recordDiagnosticLine(line); };
+    auto controller = std::make_unique<rawrcam::camera::NativeCameraController>(std::move(callbacks));
+    controller->setSensitivityCalibrationStore(filesDir_ + "/rawrcam_iso_calibration.txt");
+    controller->setStartLadderStore(filesDir_ + "/rawrcam_start_ladder.txt");
+    cameraControls_.attach(std::move(controller));
+    look_.start();
+    videoSession_.startPrewarm();
+    ingressQueue_.start();
+}
+
+SessionEngine::~SessionEngine() { shutdown(); }
+
+bool SessionEngine::setSurface(JNIEnv* env, jobject surfaceObj, int displayRotationDegrees) {
+    if (surfaceObj) ingressQueue_.setLowPowerIdle(false);
+    // Retire before detaching presentation, unless a still owns the session.
+    // Activation callbacks acquire mu_, so reconcile outside that lock.
+    if (!surfaceObj) cameraControls_.setSurfaceReady(false);
+    bool ready = false;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (!surfaceObj) {
+            videoSession_.stop();
+            videoSession_.releaseProcessing();
+            swapchainRenderer_.setVideoFrameSources({});
+            // Backgrounding may end the process without a device teardown.
+            rawrcam::vulkan::dispatch::savePipelineCache(vulkanContext_.device());
+        }
+        ready = setPresentationSurface(env, surfaceObj, displayRotationDegrees);
+    }
+    if (surfaceObj) cameraControls_.setSurfaceReady(ready);
+    return ready;
+}
+
+bool SessionEngine::setVideoSurface(JNIEnv* env, jobject surfaceObj, uint32_t width, uint32_t height,
+                                    uint32_t bitDepth) {
+    // Reuse a prewarm that is still building instead of building a second copy.
+    if (surfaceObj) waitForVideoPrewarmIdle();
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto restoreFilm = [this] { look_.suppressForVideo(false); };
+    try {
+        if (!surfaceObj) {
+            videoSession_.stop();
+            swapchainRenderer_.setVideoFrameSources({});
+            restoreFilm();
+            // Re-check the cached processing against the current settings.
+            markVideoPrewarmDirty();
+            return true;
+        }
+        if (!vulkanContext_.device()) return false;
+        look_.suppressForVideo(true);
+        realtime_.coordinator().resetVideoCounters();
+        videoIngressDrops_.store(0, std::memory_order_relaxed);
+        realtime_.timing().resetVideoTiming();
+        const auto renderLut = look_.videoRenderLut();
+        if (!videoSession_.start(env, surfaceObj, width, height, realtime_.rawWidth(), realtime_.rawHeight(), bitDepth,
+                                 renderLut ? &*renderLut : nullptr)) {
+            restoreFilm();
+            return false;
+        }
+        std::array<VkImageView, rawrcam::imaging::kRealtimeFramesInFlight> monitorViews{};
+        for (uint32_t i = 0; i < monitorViews.size(); ++i) monitorViews[i] = videoSession_.monitorView(i);
+        swapchainRenderer_.setVideoFrameSources(monitorViews);
+        return true;
+    } catch (const std::exception& error) {
+        videoSession_.stop();
+        swapchainRenderer_.setVideoFrameSources({});
+        restoreFilm();
+        LOGE("VIDEO_SURFACE_FAIL %s", error.what());
+        appendDiagnostic(std::string("VIDEO_SURFACE_FAIL ") + error.what());
+        return false;
+    }
+}
+
+void SessionEngine::setVideoPreviewCropOut(uint32_t width, uint32_t height, uint32_t aspectNum, uint32_t aspectDen,
+                                           bool halve) {
+    std::lock_guard<std::mutex> lock(mu_);
+    videoCropHalve_ = halve;
+    videoCropBaseWidth_ = width;
+    videoCropBaseHeight_ = height;
+    videoAspectNum_ = aspectNum;
+    videoAspectDen_ = aspectDen;
+    applyVideoCropLocked();
+}
+
+rawrcam::video::VideoKeptArea SessionEngine::videoKeptAreaLocked(
+    const rawrcam::metadata::CameraContextMetadata& m) const {
+    // Above 30 fps the sensor mode can pad more edges (image.cropEdgesHighFps); one rule, video/ContextKeptArea.h.
+    return rawrcam::video::contextKeptArea(realtime_.rawWidth(), realtime_.rawHeight(), m, videoHighFps_);
+}
+
+void SessionEngine::setVideoHighFps(bool high) {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (videoHighFps_ == high) return;
+    videoHighFps_ = high;
+    realtime_.coordinator().setVideoHighFps(high);
+    if (!lastCameraContext_) return;
+    const auto kept = videoKeptAreaLocked(*lastCameraContext_);
+    LOGI("VIDEO_KEPT_AREA highFps=%d kept=%u,%u %ux%u", high ? 1 : 0, kept.x, kept.y, kept.width, kept.height);
+    videoSession_.setKeptArea(kept);
+    applyVideoCropLocked();
+}
+
+void SessionEngine::setVideoRawFrame(bool raw) {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (videoRawFrame_ == raw) return;
+    videoRawFrame_ = raw;
+    LOGI("VIDEO_RAW_FRAME %d", raw ? 1 : 0);
+    applyVideoCropLocked();
+}
+
+void SessionEngine::videoFrameLocked(uint32_t& width, uint32_t& height) const {
+    // Rawr 17U fork: the RAW codec records Open Gate whatever the resolution and aspect chosen (above 30 fps the
+    // same centred crop to the 30 fps aspect, Kotlin's RawVideoArea): the viewfinder shows that area.
+    if (videoRawFrame_) width = height = 0;
+    if (width == 0 || height == 0) {
+        // Open Gate: the image area, padded raw edges left out (as VideoSession resolves it).
+        const uint32_t rawW = realtime_.rawWidth(), rawH = realtime_.rawHeight();
+        const auto kept = lastCameraContext_ ? videoKeptAreaLocked(*lastCameraContext_) : rawrcam::video::VideoKeptArea{};
+        width = (kept.valid() ? kept.width : rawW) & ~1u;
+        height = (kept.valid() ? kept.height : rawH) & ~1u;
+        if (videoHighFps_ && (videoRawFrame_ || videoAspectNum_ == 0 || videoAspectDen_ == 0) && lastCameraContext_) {
+            // Above 30 fps keep the 30 fps Open Gate aspect (centred crop), as
+            // Kotlin's VideoResolutionMode.openGateSize does for the recording.
+            const auto& m = *lastCameraContext_;
+            const auto normal = rawrcam::video::videoKeptArea(rawW, rawH, m.cropLeft, m.cropTop, m.cropRight,
+                                                              m.cropBottom);
+            const uint32_t nw = normal.valid() ? normal.width : rawW, nh = normal.valid() ? normal.height : rawH;
+            rawrcam::video::videoAspectFit(width, height, nw, nh);
+        }
+    }
+    if (videoRawFrame_) return;
+    rawrcam::video::videoAspectFit(width, height, videoAspectNum_, videoAspectDen_);
+    // Same as Kotlin's VideoCropRequest.resolve: halved, each side a multiple of 16.
+    if (videoCropHalve_) {
+        width = (width / 2u) & ~15u;
+        height = (height / 2u) & ~15u;
+    }
+}
+
+void SessionEngine::applyVideoCropLocked() {
+    uint32_t width = videoCropBaseWidth_, height = videoCropBaseHeight_;
+    const bool aspect = videoAspectNum_ != 0 && videoAspectDen_ != 0;
+    if (!videoRawFrame_ && ((width != 0 && height != 0) || aspect)) {
+        videoFrameLocked(width, height);
+    } else {
+        // Open Gate: crop the viewfinder to the image area when padded edges
+        // are dropped (60 fps modes pad the bottom rows); full frame otherwise.
+        videoFrameLocked(width, height);
+        const uint32_t rawW = realtime_.rawWidth() & ~1u, rawH = realtime_.rawHeight() & ~1u;
+        if (width >= rawW && height >= rawH) width = height = 0;
+    }
+    videoCropOutWidth_ = width;
+    videoCropOutHeight_ = height;
+    realtime_.coordinator().setVideoPreviewCropOut(width, height);
+    swapchainRenderer_.resetLogging();
+}
+
+rawrcam::geometry::SourceCropRect SessionEngine::previewVideoCropRectLocked() const {
+    rawrcam::geometry::SourceCropRect crop{};
+    if (videoCropOutWidth_ == 0 || videoCropOutHeight_ == 0 || !realtime_.configured()) {
+        return crop;
+    }
+    const uint32_t rawW = realtime_.rawWidth();
+    const uint32_t rawH = realtime_.rawHeight();
+    const uint32_t previewW = realtime_.previewWidth();
+    const uint32_t previewH = realtime_.previewHeight();
+    if (rawW < 2 || rawH < 2 || previewW == 0 || previewH == 0) return crop;
+    const auto kept = lastCameraContext_ ? videoKeptAreaLocked(*lastCameraContext_) : rawrcam::video::VideoKeptArea{};
+    const auto full = rawrcam::video::videoSourceRect(rawW, rawH, videoCropOutWidth_, videoCropOutHeight_, kept,
+                                                      rawrcam::video::videoResampleEnabled());
+    if (full.width == 0) return crop;
+    auto scaled = rawrcam::video::scaleVideoSourceRect(full, rawW, rawH, previewW, previewH);
+    if (scaled.width == 0) return crop;
+    // The window the preview presents: mirrored with the lens, as RawDevelopRecorder passes it.
+    const uint32_t mirror = lastCameraContext_ ? lastCameraContext_->profileMirror : 0u;
+    scaled = rawrcam::video::mirrorVideoSourceRect(scaled, previewW, previewH,
+                                                   (mirror & rawrcam::geometry::kLensMirrorHorizontal) != 0u,
+                                                   (mirror & rawrcam::geometry::kLensMirrorVertical) != 0u);
+    crop = {scaled.x, scaled.y, scaled.width, scaled.height, true};
+    return crop;
+}
+
+std::string SessionEngine::videoStats() {
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto timing = realtime_.timing().snapshot();
+    const auto& processing = videoSession_.activeProcessingConfig();
+    const auto& reasons = realtime_.coordinator().videoDropReasons();
+    const auto yuv = videoSession_.encoderYuvStats();
+    const uint64_t ingressDrops = videoIngressDrops_.load(std::memory_order_relaxed);
+    // Every camera frame that never reached the encoder, whatever the stage.
+    const uint64_t dropped = ingressDrops + reasons.noSlot + reasons.encoderBusy + reasons.presentFail +
+                             reasons.pairer + reasons.stale + reasons.submitFail + reasons.geometry;
+    return std::string("{\"submitted\":") + std::to_string(realtime_.coordinator().videoSubmitted()) +
+           ",\"dropped\":" + std::to_string(dropped) +
+           ",\"ptsSource\":\"" + (videoSession_.stampsPresentTime() ? "sensor" : "queue") + "\"" +
+           ",\"previewDropped\":" + std::to_string(timing.dropped) +
+           ",\"previewSkippedDuringVideo\":" + std::to_string(realtime_.coordinator().previewSkippedDuringVideo()) +
+           ",\"gpuMs\":" + std::to_string(timing.avgTotalGpuMs) +
+           ",\"videoProcessMs\":" + std::to_string(timing.avgVideoProcessMs) +
+           ",\"videoDemosaicMs\":" + std::to_string(timing.avgVideoDemosaicMs) +
+           ",\"videoPostMs\":" + std::to_string(timing.avgVideoPostMs) +
+           ",\"videoRenderMs\":" + std::to_string(timing.avgVideoRenderMs) +
+           ",\"rawMs\":" + std::to_string(timing.avgRawMs) + ",\"tonemapMs\":" + std::to_string(timing.avgTonemapMs) +
+           ",\"highlightMethod\":" + std::to_string(processing.highlightMethod) +
+           ",\"fccSteps\":" + std::to_string(processing.fccSteps) +
+           ",\"defringeStrength\":" + std::to_string(processing.defringeStrength) +
+           ",\"waveletDenoiseStrength\":" + std::to_string(processing.waveletDenoiseStrength) +
+           ",\"processingRestartRequired\":" + (videoSession_.processingRestartRequired() ? "true" : "false") +
+           ",\"encoderSurfaceFormat\":\"" + videoSession_.outputFormatName() + "\"" +
+           ",\"rawStage\":\"" + videoSession_.rawStageMethod() + "\"" + ",\"encoderSurfaceOffered\":\"" +
+           videoSession_.offeredFormats() + "\"" +
+           ",\"encoderImages\":" + std::to_string(videoSession_.encoderImageCount()) +
+           ",\"encoderNoReady\":" + std::to_string(yuv.noReady) +
+           ",\"encoderNoImage\":" + std::to_string(yuv.noImage) +
+           ",\"encoderNoBuffer\":" + std::to_string(yuv.noBuffer) +
+           ",\"encoderAcquires\":" + std::to_string(yuv.acquires) +
+           ",\"encoderDequeues\":" + std::to_string(yuv.dequeues) +
+           ",\"encoderQueued\":" + std::to_string(yuv.queued) +
+           ",\"encoderDequeueMs\":" + std::to_string(yuv.dequeueMs) +
+           ",\"encoderDequeueMaxMs\":" + std::to_string(yuv.dequeueMaxMs) +
+           ",\"encoderFenceMs\":" + std::to_string(yuv.fenceMs) +
+           ",\"encoderFenceMaxMs\":" + std::to_string(yuv.fenceMaxMs) +
+           ",\"dropReasons\":{\"ingress\":" + std::to_string(ingressDrops) +
+           ",\"noSlot\":" + std::to_string(reasons.noSlot) + ",\"encoderBusy\":" + std::to_string(reasons.encoderBusy) +
+           ",\"presentFail\":" + std::to_string(reasons.presentFail) + ",\"pairer\":" + std::to_string(reasons.pairer) +
+           ",\"stale\":" + std::to_string(reasons.stale) + ",\"submitFail\":" + std::to_string(reasons.submitFail) +
+           ",\"geometry\":" + std::to_string(reasons.geometry) + "}" +
+           ",\"stageMs\":" + videoSession_.stageTimingJson() + ",\"startMs\":" + videoSession_.startTimingJson() +
+           ",\"prewarm\":\"" + jsonEscape(videoSession_.prewarmStatus()) + "\"" + ",\"submitFailure\":\"" +
+           jsonEscape(realtime_.coordinator().lastVideoSubmitFailure()) + "\"" +
+           ",\"active\":" + (videoSession_.ready() ? "true" : "false") + "}";
+}
+
+void SessionEngine::setVideoImageSettings(const rawrcam::video::VideoProcessingConfig& config) {
+    std::lock_guard<std::mutex> lock(mu_);
+    videoSession_.setProcessingConfig(config);
+    // The same user settings select and tune preview highlight rendering, so
+    // the viewfinder shows the method stills and video will use.
+    realtime_.coordinator().setHighlightMethod(config.highlightMethod, config.highlightThreshold,
+                                               config.highlightCompression);
+}
+
+void SessionEngine::setScopeDeviceRotationDegrees(int rotation) {
+    std::lock_guard<std::mutex> lock(mu_);
+    realtime_.setScopeDeviceRotationDegrees(rotation);
+}
+
+bool SessionEngine::submitMetadata(const metadata::FrameMetadataSnapshot& metadata) {
+    cameraControls_.noteFrameResult();
+    if (metadata.optimizedStillRequestId && metadata.cameraContext) {
+        std::lock_guard<std::mutex> lock(fullSize_.mutex);
+        const auto tag = *metadata.optimizedStillRequestId;
+        if (fullSize_.context && metadata.cameraContext->cameraContextGeneration == fullSize_.generation &&
+            (fullSize_.requestIds.count(tag) || fullSize_.burstTags.count(tag))) {
+            fullSize_.results.insert_or_assign(metadata.timestampNs, metadata);
+            return true;
+        }
+    }
+    return ingressQueue_.enqueue(metadata);
+}
+void SessionEngine::enqueueRawFrame(imaging::AcquiredRawFrame frame) { ingressQueue_.enqueue(std::move(frame)); }
+void SessionEngine::stopIngress() { ingressQueue_.stop(); }
+void SessionEngine::tickRawReaderUsage() {
+    const auto failed = failedCameraGeneration_.exchange(0);
+    if (failed) {
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            if (failed != cameraReaderGeneration_) return;
+            capture_.single().failAcquisition(0, "camera_device_failed");
+        }
+        cameraControls_.requestSessionRestart();
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (!rawReaderUsage_.advance(steadyMillis())) return;
+        std::ostringstream out;
+        out << "RAW_READER_USAGE_DEMOTED to=cpu_read_only noRawFrameWithinMs="
+            << imaging::RawReaderUsageLadder::kFirstFrameDeadlineMs << " requestedUsage=0x" << std::hex
+            << rawFrameIngress_.requestedUsage();
+        const std::string line = out.str();
+        LOGE("%s", line.c_str());
+        appendDiagnostic(line);
+    }
+    // Outside mu_: the restart reconfigures through callbacks that take it.
+    cameraControls_.requestSessionRestart();
+}
+void SessionEngine::consumeIngress(imaging::FrameIngressQueue::Event event, imaging::FrameIngressQueue::Drops drops) {
+    const bool raw = std::holds_alternative<imaging::RawFrameLease>(event.payload);
+    if (!std::holds_alternative<std::monostate>(event.payload)) {
+        const auto delay =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - event.enqueuedAt)
+                .count();
+        if (delay > 50 && (++ingressSlowReports_ % 120u) == 1u)
+            LOGI("INGRESS_QUEUE_SLOW delayMs=%lld kind=%s", static_cast<long long>(delay), raw ? "raw" : "metadata");
+    }
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (raw && lastCameraContext_ &&
+            (lastCameraContext_->cfaBlock > 1u || lastCameraContext_->photoCfaBlock > 1u)) {
+            try { vulkanContext_.prepareRemosaic(); }
+            catch (const std::exception& e) { LOGE("REMOSAIC_PREWARM_START_FAILED %s", e.what()); }
+        }
+        if (raw) rawReaderUsage_.rawArrived(std::get<imaging::RawFrameLease>(event.payload).get().generation);
+        drainFullSizeStills();
+        if (drops.images) realtime_.timing().recordDropped(drops.images);
+        if (drops.images && videoSession_.ready() && realtime_.coordinator().videoSubmitted() > 0)
+            videoIngressDrops_.fetch_add(drops.images, std::memory_order_relaxed);
+        if (drops.images || drops.metadata)
+            LOGI("INGRESS_QUEUE_PRESSURE rawDropped=%llu metadataDropped=%llu",
+                 static_cast<unsigned long long>(drops.images), static_cast<unsigned long long>(drops.metadata));
+        // Paused presentation still receives metadata. Retire completed image
+        // leases on those events rather than depending on an idle ingress poll.
+        realtime_.coordinator().releaseCompletedSlots(false);
+        if (raw)
+            realtime_.coordinator().onRawFrame(std::move(std::get<imaging::RawFrameLease>(event.payload)));
+        else if (const auto* metadata = std::get_if<metadata::FrameMetadataSnapshot>(&event.payload))
+            (void)realtime_.coordinator().submitMetadata(*metadata);
+        else {
+            capture_.single().advance();
+        }
+    }
+    // Outside mu_: the controller takes its own lock and must never nest under it. A session has
+    // started when an image and its metadata paired, not when a buffer merely arrived.
+    if (const uint64_t paired = realtime_.coordinator().takePairedGeneration()) cameraControls_.framePaired(paired);
+}
+
+void SessionEngine::shutdown() {
+    videoSession_.stopPrewarm();
+    look_.stop();
+    cameraControls_.shutdown();
+    stopIngress();
+    std::lock_guard<std::mutex> lock(mu_);
+    videoSession_.stop();
+    videoSession_.releaseProcessing();
+    {
+        capture_.single().shutdown();
+        if (vulkanContext_.device()) vulkanContext_.waitIdle();
+        captureFrameIngress_.destroy();
+        captureReaderGeneration_ = 0;
+        destroyRawInputInternal();
+        realtime_.shutdown();
+        swapchainRenderer_.destroySwapchain();
+        presentationSurface_.reset();
+        vulkanContext_.shutdown();
+    }
+}
+
+void SessionEngine::requestVideoPrewarm(uint32_t width, uint32_t height, uint32_t bitDepth) {
+    {
+        // The recording will use the aspect-cropped frame: prewarm exactly that.
+        std::lock_guard<std::mutex> lock(mu_);
+        // Kotlin sends the base size; the crop request (set just before) knows the turned aspect and
+        // halving, which VideoSession applies when the prewarm runs (after any lens change).
+        const bool aspect = videoAspectNum_ != 0 && videoAspectDen_ != 0;
+        videoSession_.setAspect(aspect ? videoAspectNum_ : 0u, aspect ? videoAspectDen_ : 0u,
+                                aspect && videoCropHalve_);
+        if (aspect) {
+            width = videoCropBaseWidth_;
+            height = videoCropBaseHeight_;
+        }
+    }
+    videoSession_.requestVideoPrewarm(width, height, bitDepth);
+}
+void SessionEngine::releaseVideoProcessing() { videoSession_.releaseVideoProcessing(); }
+void SessionEngine::markVideoPrewarmDirty() { videoSession_.markVideoPrewarmDirty(); }
+void SessionEngine::waitForVideoPrewarmIdle() { videoSession_.waitForVideoPrewarmIdle(); }
+}  // namespace rawrcam::session
+
+namespace rawrcam::session {
+void SessionEngine::onFullSizeFrame(imaging::AcquiredRawFrame frame) {
+#ifndef NDEBUG
+    const int64_t arrivalNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    const auto previousArrival = fullSizeArrivalNs_.exchange(arrivalNs, std::memory_order_relaxed);
+    const auto previousSensor = fullSizeSensorNs_.exchange(frame.timestampNs, std::memory_order_relaxed);
+    CAPTURE_DEBUG_LOG("FULLRES_ARRIVAL generation=%llu sensorTimestampNs=%llu monoMs=%.3f arrivalDeltaMs=%.3f sensorDeltaMs=%.3f",
+         static_cast<unsigned long long>(frame.generation), static_cast<unsigned long long>(frame.timestampNs),
+         double(arrivalNs) / 1e6, previousArrival ? double(arrivalNs - previousArrival) / 1e6 : -1.0,
+         previousSensor && frame.timestampNs >= previousSensor ? double(frame.timestampNs - previousSensor) / 1e6 : -1.0);
+#endif
+    imaging::RawFrameLease lease(frame);
+    const auto n = fullSizeFrames_.fetch_add(1, std::memory_order_relaxed) + 1;
+    appendDiagnostic("FULL_SIZE_FRAME n=" + std::to_string(n) + " timestampNs=" + std::to_string(frame.timestampNs) +
+                     " generation=" + std::to_string(frame.generation));
+    {
+        std::lock_guard<std::mutex> lock(fullSize_.mutex);
+        if (frame.generation != fullSize_.generation || fullSize_.failed) return;
+        fullSize_.frames.push_back(std::move(lease));
+        // The reader holds few images: never keep more than it can lend.
+        while (fullSize_.frames.size() > imaging::kRawReaderMaxImages) fullSize_.frames.pop_front();
+    }
+    fullSize_.arrived.notify_all();
+}
+void SessionEngine::drainFullSizeStills() {
+    std::lock_guard<std::mutex> lock(fullSize_.mutex);
+    if (!fullSize_.context) return;
+    if (fullSize_.failed) {
+        capture_.single().failAcquisition(0, "camera_device_failed");
+        fullSize_.requestIds.clear();
+        fullSize_.frames.clear();
+        fullSize_.results.clear();
+        return;
+    }
+    for (const auto tag : fullSize_.failures) {
+        if (fullSize_.requestIds.erase(tag)) capture_.single().failAcquisition(tag, "camera_capture_failed");
+    }
+    for (auto it = fullSize_.results.begin(); it != fullSize_.results.end();) {
+        auto full = it->second;
+        const auto tag = full.optimizedStillRequestId.value_or(0);
+        if (fullSize_.failures.count(tag)) {
+            it = fullSize_.results.erase(it);
+            continue;
+        }
+        full.cameraContext = fullSize_.context;
+        const auto color = color::deriveFrameColorTransform(full, color::parsePreviewColorMode(colorMode_));
+        if (fullSize_.burstTags.count(tag)) {
+            fullSize_.burstResults.insert_or_assign(it->first, std::make_pair(std::move(full), color));
+            it = fullSize_.results.erase(it);
+            fullSize_.arrived.notify_all();
+            continue;
+        }
+        if (!fullSize_.requestIds.count(tag)) {
+            it = fullSize_.results.erase(it);
+            continue;
+        }
+        const auto frame = std::find_if(fullSize_.frames.begin(), fullSize_.frames.end(),
+                                        [&](const auto& f) { return f.get().timestampNs == it->first; });
+        if (frame == fullSize_.frames.end()) {
+            ++it;
+            continue;
+        }
+        auto tone = look_.toneParams();
+        const float gain = pipelineCallbacks_.postGainFor(full);
+        applyAutoKey(tone, liftNoiseFor(full, gain * std::exp2(tone.exposureEV), 1u));
+        if (!capture_.single().deferSubmittedFrame(full, color, tone, gain, look_.requestedFilmEnabled(),
+                                                   look_.filmLook())) {
+            ++it;  // asynchronous shot preparation may not have finished yet
+            continue;
+        }
+        if (capture_.single().beginDeferredSnapshot(frame->image(), frame->ahb(), it->first, frame->fence())) {
+            (void)frame->takeImage().release();
+            appendDiagnostic("FULL_SIZE_DIRECT_SNAPSHOT tag=" + std::to_string(tag) +
+                             " timestampNs=" + std::to_string(it->first));
+        } else {
+            capture_.single().failAcquisition(tag, "full_size_snapshot_failed");
+        }
+        fullSize_.frames.erase(frame);
+        fullSize_.requestIds.erase(tag);
+        it = fullSize_.results.erase(it);
+    }
+}
+rawrcam::metadata::CameraContextMetadataPtr SessionEngine::claimFullSizeStill(
+    const rawrcam::metadata::FrameMetadataSnapshot& metadata) {
+    std::lock_guard<std::mutex> lock(fullSize_.mutex);
+    if (!fullSize_.context || !metadata.optimizedStillRequestId ||
+        !fullSize_.requestIds.count(*metadata.optimizedStillRequestId))
+        return nullptr;
+    fullSize_.requestIds.erase(*metadata.optimizedStillRequestId);
+    fullSize_.claimedTimestamps.insert(metadata.timestampNs);
+    return fullSize_.context;
+}
+std::pair<bool, bool> SessionEngine::fullSizeCaptureState() {
+    std::lock_guard<std::mutex> lock(fullSize_.mutex);
+    return {fullSize_.context != nullptr, !fullSize_.requestIds.empty() || !fullSize_.burstTags.empty()};
+}
+bool SessionEngine::fullSizeStillPending() {
+    std::lock_guard<std::mutex> lock(fullSize_.mutex);
+    return !fullSize_.requestIds.empty() || !fullSize_.burstTags.empty();
+}
+bool SessionEngine::fullSizeStillsOnly() {
+    std::lock_guard<std::mutex> lock(fullSize_.mutex);
+    return fullSize_.context != nullptr;
+}
+bool SessionEngine::isFullSizeStillCopy(const rawrcam::metadata::FrameMetadataSnapshot& metadata) {
+    std::lock_guard<std::mutex> lock(fullSize_.mutex);
+    return fullSize_.context && metadata.optimizedStillRequestId &&
+           (fullSize_.requestIds.count(*metadata.optimizedStillRequestId) ||
+            fullSize_.burstTags.count(*metadata.optimizedStillRequestId));
+}
+void SessionEngine::observeFullSizeBurstFrame(const rawrcam::metadata::FrameMetadataSnapshot& metadata,
+                                              const rawrcam::color::FrameColorTransform& color) {
+    {
+        std::lock_guard<std::mutex> lock(fullSize_.mutex);
+        if (!fullSize_.context || !metadata.optimizedStillRequestId ||
+            !fullSize_.burstTags.count(*metadata.optimizedStillRequestId))
+            return;
+        auto full = metadata;
+        full.cameraContext = fullSize_.context;
+        fullSize_.burstResults.insert_or_assign(metadata.timestampNs, std::make_pair(std::move(full), color));
+    }
+    fullSize_.arrived.notify_all();
+}
+uint32_t SessionEngine::prepareFullSizeBurst(uint32_t maxFrames) {
+    auto* controller = cameraControls_.controller();
+    if (!controller) return 0u;
+    // Rawr 17U fork: corner-photo lenses take their own burst (session/SessionCornerBurst.cpp).
+    bool keepsCorner = false;
+    {
+        std::lock_guard<std::mutex> lock(fullSize_.mutex);
+        keepsCorner = fullSize_.context && fullSize_.context->photoKeepsCorner;
+    }
+    if (keepsCorner) return prepareCornerBurst(maxFrames);
+    uint32_t count = std::clamp<uint32_t>(maxFrames, 2u, capture::kMaxBurstFrames);
+    rawrcam::metadata::CameraContextMetadataPtr context;
+    uint64_t tag = 0;
+    {
+        std::lock_guard<std::mutex> lock(fullSize_.mutex);
+        context = fullSize_.context;
+        if (!context) return 0u;
+        tag = nextFullSizeBurstTag_++;
+        fullSize_.burstTags.insert(tag);
+    }
+    diagnostics::CaptureStageTimer acquisitionTiming("fullres_acquire", tag);
+    CAPTURE_DEBUG_LOG("FULLRES_BURST_BEGIN tag=%llu generation=%llu frames=%u raw=%ux%u cfaBlock=%u",
+         static_cast<unsigned long long>(tag), static_cast<unsigned long long>(context->cameraContextGeneration),
+         count, context->geometry.rawBufferWidth, context->geometry.rawBufferHeight, context->cfaBlock);
+    const auto forget = [&] {
+        std::lock_guard<std::mutex> lock(fullSize_.mutex);
+        fullSize_.burstTags.erase(tag);
+        for (auto it = fullSize_.burstResults.begin(); it != fullSize_.burstResults.end();)
+            it = it->second.first.optimizedStillRequestId == tag ? fullSize_.burstResults.erase(it) : std::next(it);
+    };
+    struct Cleanup {
+        std::function<void()> release;
+        ~Cleanup() { release(); }
+    } cleanup{[&] {
+        forget();
+        controller->releaseFullSizeFocus();
+    }};
+    const uint32_t width = context->geometry.rawBufferWidth, height = context->geometry.rawBufferHeight;
+    const size_t bytes = size_t(width) * height * sizeof(uint16_t);
+    diagnostics::CaptureStageTimer allocationTiming("fullres_allocate", tag);
+    const bool reduced = capture::reducedRawRequested(*context);
+    const auto output = reduced ? capture::reducedRawSize(*context, width, height) : capture::ReducedRawSize{width, height};
+    const uint32_t outputWidth = output.width, outputHeight = output.height;
+    auto journal = std::make_shared<capture::persistence::AcquiredRawJournal>(
+        filesDir_, size_t(outputWidth) * outputHeight * sizeof(uint16_t), count);
+    // Camera frames the GPU reads in place (zero copy) stay leased until their slot is collected. Declared
+    // before the reducer, whose destructor waits for outstanding GPU work, so they outlive it.
+    std::array<std::optional<imaging::RawFrameLease>, 2> heldLeases;
+    Cleanup releaseHeld{[&] {
+        bool released = false;
+        for (auto& held : heldLeases)
+            if (held) {
+                held.reset();
+                released = true;
+            }
+        if (released) captureFrameIngress_.resumeAfterRelease(context->cameraContextGeneration);
+    }};
+    const bool gpuDirect = reduced && stillGpuDirectEnabled();
+    std::unique_ptr<capture::ReducedRaw> reducer;
+    if (reduced) reducer = std::make_unique<capture::ReducedRaw>(vulkanContext_, *context, width, height);
+    std::vector<uint8_t> reducedPixels;
+    size_t reducedSubmitted = 0, reducedCollected = 0;
+    const auto collectReduced = [&] {
+        const auto slot = reducedCollected % 2;
+        reducer->collect(slot, reducedPixels);
+        if (heldLeases[slot]) {
+            heldLeases[slot].reset();
+            captureFrameIngress_.resumeAfterRelease(context->cameraContextGeneration);
+        }
+        journal->append(reducedPixels);
+        ++reducedCollected;
+    };
+    // Allocated on first use: a reduced burst of RAW10 frames decodes straight into the reducer's upload buffers.
+    // The plain path alternates two buffers: frame N is copied and remosaiced while frame N-1 is still being written
+    // to the journal. The writes are declared after the buffers, so they are waited for before the buffers go.
+    std::array<std::vector<uint8_t>, 2> packedBuffers;
+    // Bayer sharpness of each kept frame (multiframe::bayerSharpness) for the base choice, written by the journal
+    // write that reads the same buffer; NaN when not measured (reduced bursts, frames past the base window). Sized
+    // up front and declared before the writes, which may still fill it until they are waited for.
+    std::vector<float> sharpness(count, std::numeric_limits<float>::quiet_NaN());
+    std::array<std::future<void>, 2> journalWrites;
+    size_t writeSeq = 0;  // journal writes launched; slot = writeSeq & 1
+    // A second buffer costs one more frame of RAM: only frames up to 128 MiB (a 50 MP RAW16 is 100 MB) overlap. A
+    // 200 MP frame is 400 MB and keeps the one-buffer, write-in-place order.
+    const bool overlapWrites = !reduced && bytes <= (size_t(128) << 20);
+    const auto waitWrite = [&](size_t slot) {
+        if (journalWrites[slot].valid()) journalWrites[slot].get();
+    };
+    std::unique_ptr<capture::BlockRemosaicGpu> gpuRemosaic;  // created at the first block-CFA frame
+    std::optional<imaging::QuadGainField> gainField;  // quad per-position response, fitted on the first frame
+    bool gpuRemosaicTried = false;
+    allocationTiming.finish();
+    struct Frame {
+        imaging::RawFrameLease lease{imaging::AcquiredRawFrame{}};
+        rawrcam::metadata::FrameMetadataSnapshot metadata;
+        rawrcam::color::FrameColorTransform color;
+    };
+    std::vector<Frame> frames;
+    uint32_t binnedCorners = 0;
+    const uint32_t requestedCount = count;
+    bool salvaged = false;
+    // Submit all exposures before copying or writing any frame. The camera can
+    // schedule the burst consecutively while we drain its completed buffers.
+    // A sequential lens gets one still now and each next one once the
+    // previous frame is in.
+    const bool sequential = controller->fullSizeBurstSequential();
+    {
+        diagnostics::CaptureStageTimer submitTiming("fullres_submit", tag);
+        if (!controller->captureFullSize(tag, sequential ? 1u : count, true, sequential && count > 1))
+            return UINT32_MAX;  // acquisition failed; never submit a replacement capture
+    }
+    const auto exposure = controller->deferredCaptureExposure();
+    const auto budgetMs = count * (8000 + (exposure ? exposure->exposureTimeNs / 1'000'000 : 0));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budgetMs);
+    const auto remainingMs = [&] {
+        return std::max<int64_t>(0, std::chrono::duration_cast<std::chrono::milliseconds>(
+                                        deadline - std::chrono::steady_clock::now()).count());
+    };
+    for (uint32_t index = 0; index < count; ++index) {
+        diagnostics::CaptureStageTimer frameTiming("fullres_frame", tag, index + 1);
+        diagnostics::CaptureStageTimer waitTiming("fullres_wait_buffer_and_result", tag, index + 1);
+        std::unique_lock<std::mutex> lock(fullSize_.mutex);
+        const auto ready = [&] {
+            uint32_t n = 0;
+            for (const auto& [ts, result] : fullSize_.burstResults) {
+                if (result.first.optimizedStillRequestId != tag) continue;
+                if (std::any_of(fullSize_.frames.begin(), fullSize_.frames.end(),
+                                [&, ts = ts](const auto& f) { return f.get().timestampNs == ts; }))
+                    ++n;
+            }
+            return n;
+        };
+        const bool received = fullSize_.arrived.wait_until(lock, deadline, [&] {
+            return ready() >= 1 || fullSize_.failed || fullSize_.failures.count(tag) || fullSize_.context != context;
+        });
+        // A flushed, failed or timed-out burst keeps every frame the camera already delivered: frames in hand are
+        // still processed, and a burst that ends early with two or more saved frames merges those.
+        const bool contextLost = fullSize_.context != context;
+        const bool failedNow = fullSize_.failed || fullSize_.failures.count(tag) != 0;
+        if (contextLost || !received || (failedNow && (fullSize_.failed || ready() == 0))) {
+            lock.unlock();
+            failedCameraGeneration_.store(context->cameraContextGeneration);
+            if (!contextLost && frames.size() >= 2u) {
+                appendDiagnostic("FULL_SIZE_BURST_SALVAGED tag=" + std::to_string(tag) +
+                                 " requested=" + std::to_string(requestedCount) + " kept=" + std::to_string(frames.size()) +
+                                 " binnedCorners=" + std::to_string(binnedCorners));
+                for (; count > index; --count) journal->dropExpected();
+                salvaged = true;
+                break;
+            }
+            forget();
+            return UINT32_MAX;
+        }
+        for (auto it = fullSize_.burstResults.begin(); it != fullSize_.burstResults.end();) {
+            if (it->second.first.optimizedStillRequestId != tag) {
+                ++it;
+                continue;
+            }
+            const auto frame = std::find_if(fullSize_.frames.begin(), fullSize_.frames.end(),
+                                            [&](const auto& f) { return f.get().timestampNs == it->first; });
+            if (frame != fullSize_.frames.end()) {
+                frames.push_back({std::move(*frame), std::move(it->second.first), it->second.second});
+                fullSize_.frames.erase(frame);
+                fullSize_.burstResults.erase(it);
+                break;
+            }
+            ++it;  // retain metadata whose RAW buffer has not arrived yet
+        }
+        lock.unlock();
+        waitTiming.finish();
+        if (frames.size() + binnedCorners != index + 1) return UINT32_MAX;
+        // The journal buffer this frame uses: its last write (two frames back) must be done.
+        auto& packed = packedBuffers[overlapWrites ? (writeSeq & 1u) : 0u];
+        CAPTURE_DEBUG_LOG("FULLRES_FRAME tag=%llu frame=%u sensorTimestampNs=%llu",
+             static_cast<unsigned long long>(tag), index + 1,
+             static_cast<unsigned long long>(frames.back().metadata.timestampNs));
+        // Next still goes in before this frame is copied: the copy overlaps
+        // the sensor switch. A refused submission ends the burst with the
+        // frames already in.
+        diagnostics::CaptureStageTimer nextSubmitTiming("fullres_next_submit", tag, index + 1);
+        if (sequential && index + 1 < count &&
+            (!controller->waitFullSizeIdle(remainingMs()) || !controller->captureFullSize(tag, 1u, true, index + 2 < count))) {
+            appendDiagnostic("FULL_SIZE_BURST_SEQUENTIAL_STOPPED tag=" + std::to_string(tag) +
+                             " requested=" + std::to_string(count) + " submitted=" + std::to_string(index + 1));
+            for (; count > index + 1; --count) journal->dropExpected();
+        }
+        nextSubmitTiming.finish();
+        auto& lease = frames.back().lease;
+        // Zero copy: a reduced RAW10 frame is imported and reduced in place by the GPU; only the 128 binned-corner
+        // samples are read on the CPU. Any refusal (fence, layout, import) falls back to the CPU decode below.
+        if (gpuDirect && lease.fence() < 0 &&
+            imaging::rawPixelFormatOf(lease.image()) == imaging::RawPixelFormat::Raw10) {
+            diagnostics::CaptureStageTimer directTiming("fullres_gpu_direct", tag, index + 1);
+            const uint32_t slot = reducedSubmitted % 2;
+            const auto sampled = imaging::sampleFullSizeBinnedCorner(
+                lease.image(), lease.ahb(), width, height, context->geometry.pixelArrayWidth,
+                context->geometry.pixelArrayHeight, frames.back().metadata.vendorSeamlessMode);
+            if (sampled && sampled->check.divisor > 1) {
+                appendDiagnostic("FULL_SIZE_BINNED_CORNER tag=" + std::to_string(tag) +
+                                 " timestampNs=" + std::to_string(frames.back().metadata.timestampNs) +
+                                 " burst=1 reason=" + sampled->check.reason + " seamlessMode=" +
+                                 std::to_string(frames.back().metadata.vendorSeamlessMode.value_or(-1)));
+                frames.pop_back();
+                captureFrameIngress_.resumeAfterRelease(context->cameraContextGeneration);
+                journal->dropExpected();
+                ++binnedCorners;
+                continue;
+            }
+            std::string error = sampled ? std::string() : std::string("binned_corner_sample_failed");
+            if (sampled && reducer->submitImported(slot, lease.ahb(), sampled->rowStrideBytes, frames.back().metadata,
+                                                   &error)) {
+                CAPTURE_DEBUG_LOG("FULLRES_GPU_DIRECT tag=%llu frame=%u rowStride=%u slot=%u",
+                     static_cast<unsigned long long>(tag), index + 1, sampled->rowStrideBytes, slot);
+                heldLeases[slot].emplace(std::move(lease));
+                ++reducedSubmitted;
+                capture::applyReducedRawMetadata(frames.back().metadata);
+                if (reducedSubmitted - reducedCollected == 2) collectReduced();
+                continue;
+            }
+            appendDiagnostic("FULLRES_GPU_DIRECT_FALLBACK tag=" + std::to_string(tag) +
+                             " frame=" + std::to_string(index + 1) + " reason=" + error);
+        }
+        diagnostics::CaptureStageTimer copyTiming("fullres_copy_raw_to_u16", tag, index + 1);
+        // RAW10 codes never exceed 1023, so a reduced RAW10 frame needs no copy-and-scan pass: it is decoded
+        // once, into the upload buffer the reduce reads.
+        uint16_t* upload = nullptr;
+        if (reducer && imaging::rawPixelFormatOf(lease.image()) == imaging::RawPixelFormat::Raw10)
+            upload = reducer->uploadBuffer(reducedSubmitted % 2);
+        if (overlapWrites) waitWrite(writeSeq & 1u);
+        if (!upload && packed.size() != bytes) packed.resize(bytes);
+        const auto copy = upload ? imaging::copyCompletedRaw16AhbToMemory(lease.ahb(), width, height, upload, bytes,
+                                                                          lease.fence(), lease.image())
+                                 : imaging::copyCompletedRaw16AhbToPacked(lease.ahb(), width, height, packed,
+                                                                          lease.fence(), lease.image());
+        copyTiming.finish();
+        CAPTURE_DEBUG_LOG("FULLRES_COPY tag=%llu frame=%u lockMs=%.3f decodeMs=%.3f unlockMs=%.3f rowStride=%d success=%d target=%s",
+             static_cast<unsigned long long>(tag), index + 1, copy.lockMs, copy.copyMs, copy.unlockMs,
+             copy.sourceRowStrideBytes, copy.success ? 1 : 0, upload ? "upload" : "packed");
+        diagnostics::CaptureStageTimer releaseTiming("fullres_release_and_resume_reader", tag, index + 1);
+        lease = imaging::RawFrameLease(imaging::AcquiredRawFrame{});
+        // A queued burst may have filled every reader lease while this frame was copied.
+        // Returning a lease does not promise a new image-available notification.
+        // No fullSize_ or session mutex is held while the reader dispatches pending frames.
+        captureFrameIngress_.resumeAfterRelease(context->cameraContextGeneration);
+        releaseTiming.finish();
+        if (!copy.success) throw std::runtime_error("full_size_copy_failed:" + copy.error);
+        // A frame the HAL returned binned (corner of the buffer) would wreck
+        // the merge: leave it out and merge the full-size ones.
+        diagnostics::CaptureStageTimer checkTiming("fullres_validate_buffer", tag, index + 1);
+        if (const auto check = upload ? imaging::fullSizeBinnedCorner(upload, size_t(width) * height, width, height,
+                                                                     context->geometry.pixelArrayWidth,
+                                                                     context->geometry.pixelArrayHeight,
+                                                                     frames.back().metadata.vendorSeamlessMode)
+                                      : imaging::fullSizeBinnedCorner(packed, width, height, context->geometry.pixelArrayWidth,
+                                                             context->geometry.pixelArrayHeight,
+                                                             frames.back().metadata.vendorSeamlessMode);
+            check.divisor > 1) {
+            appendDiagnostic("FULL_SIZE_BINNED_CORNER tag=" + std::to_string(tag) +
+                             " timestampNs=" + std::to_string(frames.back().metadata.timestampNs) +
+                             " burst=1 reason=" + check.reason + " seamlessMode=" +
+                             std::to_string(frames.back().metadata.vendorSeamlessMode.value_or(-1)));
+            frames.pop_back();
+            journal->dropExpected();
+            ++binnedCorners;
+            continue;
+        }
+        checkTiming.finish();
+        if (reducer) {
+            diagnostics::CaptureStageTimer reduceTiming("fullres_reduce_gpu_submit", tag, index + 1);
+            try {
+                if (upload)
+                    reducer->submitUploaded(reducedSubmitted % 2, frames.back().metadata, 1023);
+                else
+                    reducer->submit(reducedSubmitted % 2, packed, frames.back().metadata);
+            } catch (const std::exception& e) {
+                // This frame cannot be reduced; reduced and full-size frames never mix in one merge.
+                // Drop it like a binned-corner frame: fewer than two left falls back to a single still.
+                appendDiagnostic("REDUCED_RAW_FRAME_DROPPED tag=" + std::to_string(tag) +
+                                 " frame=" + std::to_string(index + 1) + " error=" + e.what());
+                frames.pop_back();
+                journal->dropExpected();
+                ++binnedCorners;
+                continue;
+            }
+            ++reducedSubmitted;
+            capture::applyReducedRawMetadata(frames.back().metadata);
+            // Submit N before collecting N-1: CPU upload overlaps the ordered GPU work.
+            if (reducedSubmitted - reducedCollected == 2) collectReduced();
+            continue;
+        }
+        if (context->cfaBlock > 1u) {
+            diagnostics::CaptureStageTimer remosaicTiming("fullres_remosaic", tag, index + 1);
+            // 4x4 blocks (Xiaomi 200 MP): the fast path, as single stills use (~0.7 s instead of ~16 s a frame).
+            if (context->cfaBlock == 4u && packed.size() >= size_t(width) * height * 2u) {
+                const auto threads = std::clamp(std::thread::hardware_concurrency(), 1u, 8u);
+                const auto& b = context->baselineBlackLevelPhysicalRggb;
+                imaging::remosaicBlockCfaFast(reinterpret_cast<uint16_t*>(packed.data()), width, height,
+                                              context->cfaBlock, context->rawPreviewCfa,
+                                              0.25f * (b[0] + b[1] + b[2] + b[3]), context->baselineWhiteLevel,
+                                              threads);
+            } else {
+                // GPU first: the 50 MP Detail pass is ~40 ms there against ~300 ms on eight CPU cores.
+                // A device that cannot hold the buffers (or a lens/quality the shader lacks) uses the CPU.
+                if (!gpuRemosaicTried) {
+                    gpuRemosaicTried = true;
+                    try {
+                        gpuRemosaic = std::make_unique<capture::BlockRemosaicGpu>(vulkanContext_, width, height);
+                    } catch (const std::exception& e) {
+                        appendDiagnostic("FULLRES_REMOSAIC_GPU_UNAVAILABLE tag=" + std::to_string(tag) +
+                                         " error=" + e.what());
+                    }
+                }
+                // Ed's #164: white level and the quad per-position gain field (fitted on the first frame).
+                [[maybe_unused]] const bool onGpu = capture::remosaicBlockCfaBuffer(
+                    packed, width, height, *context, frames.back().metadata.blackLevelPhysicalRggb, gpuRemosaic.get(),
+                    frames.back().metadata.effectiveWhiteLevel, &gainField);
+                CAPTURE_DEBUG_LOG("FULLRES_REMOSAIC tag=%llu frame=%u block=%u quality=%s gpu=%d",
+                                  static_cast<unsigned long long>(tag), index + 1, context->cfaBlock,
+                                  capture::remosaicQualityName(capture::photoRemosaicQuality(*context)), onGpu ? 1 : 0);
+            }
+        }
+        // Only frames that can be the base are scored (FullSizeBaseFrame.h): those within the window of the first.
+        const auto& black = frames.back().metadata.blackLevelPhysicalRggb;
+        const float blackMean = 0.25f * (black[0] + black[1] + black[2] + black[3]);
+        const size_t kept = frames.size() - 1;  // this frame's index among the kept frames (later drops are newer)
+        const bool scored = kept < sharpness.size() &&
+                            static_cast<int64_t>(frames.back().metadata.timestampNs) -
+                                    static_cast<int64_t>(frames.front().metadata.timestampNs) <=
+                                capture::multiframe::kFullSizeBaseWindowNs;
+        const auto score = [&sharpness, &packed, width, height, blackMean, tag, kept] {
+            diagnostics::CaptureStageTimer sharpnessTiming("fullres_sharpness", tag, static_cast<uint32_t>(kept + 1));
+            sharpness[kept] = capture::multiframe::bayerSharpness(reinterpret_cast<const uint16_t*>(packed.data()),
+                                                                  width, height, blackMean);
+        };
+        // The journal takes frames in order: the previous write finishes first, then this one runs beside the next
+        // frame's copy and remosaic. The score reads the same buffer on the same thread, off the burst's path.
+        if (overlapWrites) {
+            waitWrite((writeSeq + 1u) & 1u);
+            journalWrites[writeSeq & 1u] =
+                std::async(std::launch::async, [&journal, &packed, tag, frame = index + 1, scored, score] {
+                    if (scored) score();
+                    diagnostics::CaptureStageTimer journalTiming("fullres_journal_append", tag, frame);
+                    journal->append(packed);
+                });
+            ++writeSeq;
+        } else {
+            if (scored) score();
+            diagnostics::CaptureStageTimer journalTiming("fullres_journal_append", tag, index + 1);
+            journal->append(packed);
+        }
+    }
+    waitWrite(0);
+    waitWrite(1);
+    while (reducedCollected < reducedSubmitted) collectReduced();
+    reducer.reset();
+    gpuRemosaic.reset();
+    std::vector<uint8_t>().swap(reducedPixels);
+    // Completion belongs to the whole burst, never to each individual frame.
+    diagnostics::CaptureStageTimer idleTiming("fullres_wait_sequence_end", tag);
+    if (!controller->waitFullSizeIdle(remainingMs())) {
+        failedCameraGeneration_.store(context->cameraContextGeneration);
+        if (!salvaged) return UINT32_MAX;
+    }
+    idleTiming.finish();
+    forget();
+    appendDiagnostic("FULL_SIZE_BURST_FRAMES tag=" + std::to_string(tag) + " requested=" + std::to_string(requestedCount) +
+                     " received=" + std::to_string(frames.size()) + " binnedCorners=" + std::to_string(binnedCorners));
+    if (frames.size() + binnedCorners != count) return UINT32_MAX;
+    // Fewer than two full-size frames is no merge: the press falls back to a
+    // single still, which also retries the sensor switch.
+    if (frames.size() < 2u) {
+        capture::fullSizeFallbacks().burstsToSingle.fetch_add(1, std::memory_order_relaxed);
+        return 0u;
+    }
+    // Camera buffers are released as they are copied. Reuse one CPU frame buffer
+    // and keep the journal in place for the existing strip merge.
+    for (auto& buffer : packedBuffers) std::vector<uint8_t>().swap(buffer);
+    auto pending = std::make_unique<rawrcam::capture::multiframe::PendingMultiframeCapture>();
+    for (size_t i = 0; i < frames.size(); ++i) {
+        auto& f = frames[i];
+        rawr::raw_gpu_pipeline::BurstFrame frame{};
+        frame.raw.ref = {i + 1, f.metadata.timestampNs, outputWidth, outputHeight};
+        const std::uint32_t cfa = context->rawPreviewCfa;
+        frame.parameters.normalization.blackByPhase =
+            rawrcam::geometry::reorderRggbByCode(f.metadata.blackLevelPhysicalRggb, cfa);
+        frame.parameters.normalization.whiteLevel = f.metadata.effectiveWhiteLevel;
+        frame.parameters.whiteBalance = rawrcam::color::collapseRggbToRgb(f.color.baselineWbRggb);
+        pending->refs.push_back(frame.raw.ref);
+        pending->frames.push_back(frame);
+        pending->metadata.push_back(f.metadata);
+        pending->colors.push_back(f.color);
+    }
+    pending->acquiredJournal = std::move(journal);
+    // The sharpest frame just after the press is the base (FrozenBurst::pressWindowBase): the first frames are the
+    // closest to the moment, but the press can shake them.
+    std::vector<float> scores;
+    std::vector<int64_t> timestamps;
+    for (size_t i = 0; i < frames.size(); ++i) {
+        scores.push_back(i < sharpness.size() ? sharpness[i] : std::numeric_limits<float>::quiet_NaN());
+        timestamps.push_back(static_cast<int64_t>(frames[i].metadata.timestampNs));
+    }
+    pending->referenceIndex = capture::multiframe::pickFullSizeBase(scores, timestamps);
+    pending->pressWindowBase = true;
+    pending->pressWindowScores = scores;
+    {
+        std::string line = "FULL_SIZE_BASE tag=" + std::to_string(tag) + " base=" +
+                           std::to_string(pending->referenceIndex + 1) + " windowMs=" +
+                           std::to_string(capture::multiframe::kFullSizeBaseWindowNs / 1'000'000) + " frames=";
+        for (size_t i = 0; i < frames.size(); ++i) {
+            char item[48];
+            std::snprintf(item, sizeof item, "%s%zu@%lldms:%.4f", i ? "," : "", i + 1,
+                          static_cast<long long>((timestamps[i] - timestamps[0]) / 1'000'000), scores[i]);
+            line += item;
+        }
+        appendDiagnostic(line);
+    }
+    pending->referenceMetadata = pending->metadata[pending->referenceIndex];
+    pending->referenceColor = pending->colors[pending->referenceIndex];
+    const auto prepared = static_cast<uint32_t>(pending->frames.size());
+    std::lock_guard<std::mutex> lock(mu_);
+    bracketSkippedForPending_ = true;  // no binned long frames for a full-size burst
+    return capture_.multiframe().adoptPreparedCapture(std::move(pending)) ? prepared : UINT32_MAX;
+}
+bool SessionEngine::fullSizeStillClaimed(uint64_t timestampNs) {
+    std::lock_guard<std::mutex> lock(fullSize_.mutex);
+    return fullSize_.claimedTimestamps.count(timestampNs) != 0;
+}
+bool SessionEngine::snapshotFullSizeStill(AImage* binned, uint64_t timestampNs) {
+    // Both copies come from one capture: the full-size frame is at most a
+    // moment behind the binned one.
+    constexpr auto kWait = std::chrono::milliseconds(1500);
+    imaging::RawFrameLease full{imaging::AcquiredRawFrame{}};
+    {
+        std::unique_lock<std::mutex> lock(fullSize_.mutex);
+        const auto find = [&] {
+            return std::find_if(fullSize_.frames.begin(), fullSize_.frames.end(),
+                                [&](const auto& f) { return f.get().timestampNs == timestampNs; });
+        };
+        fullSize_.arrived.wait_for(lock, kWait, [&] { return find() != fullSize_.frames.end(); });
+        fullSize_.claimedTimestamps.erase(timestampNs);
+        const auto it = find();
+        if (it == fullSize_.frames.end()) {
+            appendDiagnostic("FULL_SIZE_STILL_MISSING timestampNs=" + std::to_string(timestampNs));
+            return false;
+        }
+        full = std::move(*it);
+        fullSize_.frames.erase(it);
+    }
+    if (!capture_.single().beginDeferredSnapshot(full.image(), full.ahb(), timestampNs, full.fence())) return false;
+    (void)full.takeImage().release();  // the capture worker owns the full-size image now
+    AImage_delete(binned);             // and the caller hands the binned copy over
+    appendDiagnostic("FULL_SIZE_STILL_SNAPSHOT timestampNs=" + std::to_string(timestampNs));
+    return true;
+}
+}  // namespace rawrcam::session

@@ -1,0 +1,114 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_GOOGLE_include_directive : enable
+// Finest-level block matching: nine L1 candidates per 16x16 reference tile.
+// A 32-lane group scores three tiles. The nine lanes for a tile read the same
+// reference pixels and share an 18x18 moving window, padded to whole vec4s.
+#include "rx_common.glsl"
+
+layout(local_size_x = 32) in;
+layout(set = 0, binding = 0, r32f) readonly uniform image2D refI;
+layout(set = 0, binding = 1, r32f) readonly uniform image2D movI;
+layout(set = 0, binding = 2, rg32f) uniform image2D flowI;
+layout(set = 0, binding = 3, rgba32f) readonly uniform image2D tilesI;
+layout(set = 0, binding = 4, r32f) writeonly uniform image2D costI;
+layout(push_constant) uniform P { int ts, radius, metric, exactTies; } p;
+
+const int TS = 16, R = 1, W = TS + 2 * R, N = 2 * R + 1, CAND = N * N, TPW = 3;
+const int MOV_GROUPS_PER_ROW = (W + 3) / 4;
+const int MOV_GROUPS_PER_TILE = W * MOV_GROUPS_PER_ROW;
+
+shared vec4 sMov[TPW * MOV_GROUPS_PER_TILE];
+shared float sCost[TPW * CAND];
+shared ivec2 sTile[TPW];
+shared ivec2 sW0[TPW];
+shared ivec2 sBase[TPW];
+shared bool sValid[TPW];
+
+float sampleMov(ivec2 q, ivec2 n) {
+    if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, n))) return 0.0;
+    return imageLoad(movI, q).x;
+}
+
+vec4 loadRef4(ivec2 q) {
+    return vec4(imageLoad(refI, q).x,
+                imageLoad(refI, q + ivec2(1, 0)).x,
+                imageLoad(refI, q + ivec2(2, 0)).x,
+                imageLoad(refI, q + ivec2(3, 0)).x);
+}
+
+void main() {
+    const int tid = int(gl_LocalInvocationID.x);
+    const ivec2 grid = imageSize(flowI);
+    const int count = grid.x * grid.y;
+    if (tid < TPW) {
+        const int lin = int(gl_WorkGroupID.x) * TPW + tid;
+        bool valid = lin < count;
+        ivec2 t = ivec2(0);
+        if (valid) {
+            t = ivec2(lin % grid.x, lin / grid.x);
+            valid = imageLoad(tilesI, t).w == 2.0;
+        }
+        sValid[tid] = valid;
+        sTile[tid] = t;
+        if (valid) {
+            const vec2 fl = imageLoad(flowI, t).xy;
+            vec2 rounded = roundEven(fl);
+            vec2 away = sign(fl) * floor(abs(fl) + 0.5);
+            rounded = mix(rounded, away, vec2(equal(abs(fl - rounded), vec2(0.5))));
+            const ivec2 base = ivec2(rounded);
+            sBase[tid] = base;
+            sW0[tid] = t * TS + base - R;
+        }
+    }
+    barrier();
+    bool any0 = false;
+    for (int k = 0; k < TPW; ++k) any0 = any0 || sValid[k];
+    if (!any0) return;                                      // uniform per workgroup
+    const ivec2 movSize = imageSize(movI);
+    for (int i = tid; i < TPW * MOV_GROUPS_PER_TILE; i += 32) {
+        const int k = i / MOV_GROUPS_PER_TILE, j = i % MOV_GROUPS_PER_TILE;
+        if (sValid[k]) {
+            const ivec2 q = sW0[k] + ivec2(4 * (j % MOV_GROUPS_PER_ROW), j / MOV_GROUPS_PER_ROW);
+            sMov[i] = vec4(sampleMov(q, movSize),
+                           sampleMov(q + ivec2(1, 0), movSize),
+                           sampleMov(q + ivec2(2, 0), movSize),
+                           sampleMov(q + ivec2(3, 0), movSize));
+        }
+    }
+    barrier();
+    const int k = tid / CAND, c = tid % CAND;
+    if (k < TPW && sValid[k]) {
+        const int sy = c / N, sx = c % N;
+        float acc = 0.0;
+        const ivec2 origin = sTile[k] * TS;
+        for (int py = 0; py < TS; ++py) {
+            const int row = (k * W + sy + py) * MOV_GROUPS_PER_ROW;
+            vec4 left = sMov[row];
+            [[unroll]] for (int g = 0; g < TS / 4; ++g) {
+                const vec4 right = sMov[row + g + 1];
+                const vec4 moving = sx == 0 ? left : (sx == 1 ? vec4(left.yzw, right.x) : vec4(left.zw, right.xy));
+                const vec4 error = abs(loadRef4(origin + ivec2(4 * g, py)) - moving);
+                // Preserve the scalar matcher's row-major FP32 sum and tie ordering.
+                acc += error.x;
+                acc += error.y;
+                acc += error.z;
+                acc += error.w;
+                left = right;
+            }
+        }
+        sCost[k * CAND + c] = acc;
+    }
+    barrier();
+    if (tid < TPW && sValid[tid]) {
+        float best = sCost[tid * CAND];
+        int win = 0;
+        for (int cc = 1; cc < CAND; ++cc)
+            if (sCost[tid * CAND + cc] < best) {
+                best = sCost[tid * CAND + cc];
+                win = cc;
+            }
+        imageStore(flowI, sTile[tid], vec4(vec2(sBase[tid] + ivec2(win % N - R, win / N - R)), 0.0, 0.0));
+        imageStore(costI, sTile[tid], vec4(best));
+    }
+}

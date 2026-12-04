@@ -1,0 +1,104 @@
+{
+  "id": "honor_200_pro",
+  "schema": 2,
+  "name": "HONOR 200 Pro",
+  "version": 1,
+  "match": {
+    "models": [
+      "ELP-AN00",
+      "ELP-NX9",
+      "ELP-N09"
+    ],
+    "propertyPrefixes": {
+      "ro.product.model": "ELP-",
+      "ro.product.vendor.model": "ELP-"
+    }
+  },
+  "description": "HONOR 200 Pro (Snapdragon 8s Gen 3 / Adreno 735): 50 MP OV50H main (1x), 50 MP IMX856 2.5x telephoto, 12 MP ultrawide (0.6x), and 50 MP front camera with dynamic Camera2 RAW levels.",
+  "lenses": [
+    {
+      "id": "F1x",
+      "camera": {
+        "id": "1",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW10",
+          "width": 0,
+          "height": 0
+        }
+      },
+      "image": {
+        "levels": {
+          "static": false,
+          "black": [0, 0, 0, 0],
+          "white": 0
+        }
+      }
+    },
+    {
+      "id": "0.6x",
+      "camera": {
+        "id": "2",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW10",
+          "width": 0,
+          "height": 0
+        }
+      },
+      "image": {
+        "levels": {
+          "static": false,
+          "black": [0, 0, 0, 0],
+          "white": 0
+        }
+      }
+    },
+    {
+      "id": "1x",
+      "camera": {
+        "id": "0",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW10",
+          "width": 0,
+          "height": 0
+        }
+      },
+      "image": {
+        "levels": {
+          "static": false,
+          "black": [0, 0, 0, 0],
+          "white": 0
+        }
+      }
+    },
+    {
+      "id": "2.5x",
+      "camera": {
+        "id": "3",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW10",
+          "width": 0,
+          "height": 0
+        }
+      },
+      "image": {
+        "levels": {
+          "static": false,
+          "black": [0, 0, 0, 0],
+          "white": 0
+        }
+      }
+    }
+  ]
+}
