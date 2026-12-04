@@ -26,7 +26,8 @@ inline const char* demosaicLabel(develop::DemosaicAlgorithm algorithm) {
 }
 
 inline const char* subsamplingLabel(ChromaSubsampling subsampling) {
-    return subsampling == ChromaSubsampling::Yuv444 ? "4:4:4"
+    return subsampling == ChromaSubsampling::Png444 ? "PNG 4:4:4"
+           : subsampling == ChromaSubsampling::Yuv444 ? "4:4:4"
            : subsampling == ChromaSubsampling::Yuv422 ? "4:2:2"
                                                       : "4:2:0";
 }

@@ -104,9 +104,9 @@ internal fun MultiframeSettings(state: SettingsUiState, dispatch: SettingsDispat
                 MultiframeSlider(spec(MultiframeNumericParameter.MaxFrames), tuning, enabled, dispatch)
                 MultiframeFramePresetsRow(tuning.maxFrames, lensFrameLimit, enabled, dispatch)
                 if (tuning.maxFrames > 30) {
-                    val burstSec = tuning.maxFrames / 30f
+                    val burstLabel = String.format(Locale.US, "%.1f", tuning.maxFrames / 30f)
                     Text(
-                        "~\${"%.1f".format(Locale.US, burstSec)} s ZSL burst window at 30 fps — hold steady or use OIS/tripod for best alignment.",
+                        "~$burstLabel s ZSL burst window at 30 fps — hold steady or use OIS/tripod for best alignment.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = SettingsRowHorizontalPadding, vertical = 4.dp)

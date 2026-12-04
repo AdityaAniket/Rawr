@@ -19,6 +19,7 @@ enum class ChromaSubsampling : std::uint8_t {
     Yuv444 = 0,
     Yuv422 = 1,
     Yuv420 = 2,
+    Png444 = 3,
 };
 
 // UltraHDR (JPEG_R) output intent. Disabled by default; the file stays a

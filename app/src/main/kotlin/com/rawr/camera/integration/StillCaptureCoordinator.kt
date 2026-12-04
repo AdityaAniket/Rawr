@@ -228,7 +228,8 @@ class StillCaptureCoordinator(
                 dngEnabled = current.dngEnabled,
                 saveBaseDng = current.saveBaseDng,
                 filmFallback = current.filmSimEnabled,
-                recipe = CaptureRecipe.encode(current, application.filesDir)
+                recipe = CaptureRecipe.encode(current, application.filesDir),
+                pngOutput = current.imageTone.jpegChromaSubsamplingId == "png.444"
             ) ?: run {
                 if (multiframe) preview.cancelPreparedMultiframeCapture()
                 com.rawr.camera.storage.releaseCaptureAssets(application.filesDir, current.selectedUserLutProfileId.orEmpty())

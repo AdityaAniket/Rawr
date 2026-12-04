@@ -195,10 +195,11 @@ void fillJpegContext(JNIEnv* env, rawrcam::capture::JpegCaptureRequest& jpeg, ji
          denoise, lensShadingCorrectionEnabled, highlightReconstructionEnabled, distortionCorrectionEnabled,
          demosaicAlgorithm});
     jpeg.output.rendererDisplayName = jString(env, rendererDisplayName);
-    jpeg.output.subsampling = jpegSubsampling == 0
-                                  ? rawrcam::encoding::jpeg::ChromaSubsampling::Yuv444
+    jpeg.output.subsampling = jpegSubsampling == 3
+                                  ? rawrcam::encoding::jpeg::ChromaSubsampling::Png444
+                                  : (jpegSubsampling == 0 ? rawrcam::encoding::jpeg::ChromaSubsampling::Yuv444
                                   : (jpegSubsampling == 1 ? rawrcam::encoding::jpeg::ChromaSubsampling::Yuv422
-                                                          : rawrcam::encoding::jpeg::ChromaSubsampling::Yuv420);
+                                                          : rawrcam::encoding::jpeg::ChromaSubsampling::Yuv420));
     jpeg.output.ultraHdr.enabled = ultraHdrEnabled == JNI_TRUE;
     jpeg.output.ultraHdr.gainmapQuality = std::clamp(static_cast<int>(ultraHdrGainmapQuality), 1, 100);
 }

@@ -95,7 +95,8 @@ class StillOutputStore(
         dngEnabled: Boolean = true,
         saveBaseDng: Boolean = true,
         filmFallback: Boolean = false,
-        recipe: String = ""
+        recipe: String = "",
+        pngOutput: Boolean = false
     ): PreparedCapture? {
         val base = captureBaseName(wallClockMillis)
         val destination = CaptureSaveLocation.fromId(saveLocationId)
@@ -111,7 +112,7 @@ class StillOutputStore(
                 dng = if ((!multiframe && (dngEnabled || conditional)) || (multiframe && dngEnabled && saveBaseDng))
                     target("$base.dng", "image/x-adobe-dng") else null,
                 mergedDng = if (multiframe && (dngEnabled || conditional)) target("$base$suffix.dng", "image/x-adobe-dng") else null,
-                jpeg = if (jpegEnabled) target("$base$suffix.jpg", "image/jpeg") else null,
+                jpeg = if (jpegEnabled) target("$base$suffix.${if (pngOutput) "png" else "jpg"}", if (pngOutput) "image/png" else "image/jpeg") else null,
                 jobName = "$base.dng", multiframe = multiframe, conditionalDng = conditional,
                 capturedAt = wallClockMillis, recipe = recipe
             )
