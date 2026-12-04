@@ -103,11 +103,43 @@ int tjSubsampling(ChromaSubsampling s) {
         case ChromaSubsampling::Yuv420:
             return TJSAMP_420;
         case ChromaSubsampling::Png444:
+        case ChromaSubsampling::Png444_16:
             return TJSAMP_444;
     }
     return TJSAMP_420;
 }
 
+inline float halfToFloat(std::uint16_t h) noexcept {
+    const std::uint32_t sign = static_cast<std::uint32_t>(h & 0x8000u) << 16;
+    const std::uint32_t exp = (h >> 10) & 0x1Fu;
+    const std::uint32_t mant = h & 0x03FFu;
+    std::uint32_t f = 0;
+    if (exp == 0) {
+        if (mant != 0) {
+            float v = static_cast<float>(mant) * (1.0f / 16777216.0f);
+            return (h & 0x8000u) ? -v : v;
+        }
+        f = sign;
+    } else if (exp == 31u) {
+        f = sign | 0x7F800000u | (mant << 13);
+    } else {
+        f = sign | ((exp + 112u) << 23) | (mant << 13);
+    }
+    float out = 0.0f;
+    std::memcpy(&out, &f, sizeof(out));
+    return out;
+}
+
+inline std::uint16_t halfToUnorm16(std::uint16_t h) noexcept {
+    const float v = halfToFloat(h);
+    if (!(v > 0.0f)) return 0u;
+    if (v >= 1.0f) return 65535u;
+    return static_cast<std::uint16_t>(v * 65535.0f + 0.5f);
+}
+
+inline bool isPngSubsampling(ChromaSubsampling s) noexcept {
+    return s == ChromaSubsampling::Png444 || s == ChromaSubsampling::Png444_16;
+}
 }  // namespace
 
 JpegCaptureWriter::~JpegCaptureWriter() { reset(); }
@@ -218,7 +250,9 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
         return false;
     }
     const std::uint64_t required = static_cast<std::uint64_t>(width) * height * 4u;
-    if (required > std::numeric_limits<std::size_t>::max() || rgbaBytes != static_cast<std::size_t>(required)) {
+    const bool is16Bit = (context.subsampling == ChromaSubsampling::Png444_16 && rgbaBytes == static_cast<std::size_t>(required * 2u));
+    if (required > std::numeric_limits<std::size_t>::max() ||
+        (!is16Bit && rgbaBytes != static_cast<std::size_t>(required))) {
         __android_log_print(ANDROID_LOG_WARN, "RawrCamNative", "JPEG_WRITER_REJECTED requestId=%llu size_mismatch",
                             (unsigned long long)requestId);
         return false;
@@ -238,7 +272,16 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
     if (context.aspectNum && context.aspectDen) {
         const auto crop = aspectCrop(width, height, context.aspectNum, context.aspectDen);
         if (crop.width != width || crop.height != height) {
-            aspectPixels = cropPlanes(pixels, width, height, 1, crop);
+            if (is16Bit) {
+                const std::size_t bpp = 8u;
+                aspectPixels.resize(static_cast<std::size_t>(crop.width) * crop.height * bpp);
+                for (std::uint32_t row = 0; row < crop.height; ++row) {
+                    const unsigned char* srcRow = pixels + (static_cast<std::size_t>(crop.top + row) * width + crop.left) * bpp;
+                    std::memcpy(aspectPixels.data() + static_cast<std::size_t>(row) * crop.width * bpp, srcRow, static_cast<std::size_t>(crop.width) * bpp);
+                }
+            } else {
+                aspectPixels = cropPlanes(pixels, width, height, 1, crop);
+            }
             __android_log_print(ANDROID_LOG_INFO, "RawrCamNative",
                                 "JPEG_ASPECT_CROP requestId=%llu aspect=%u:%u %ux%u -> %ux%u",
                                 (unsigned long long)requestId, context.aspectNum, context.aspectDen, width, height,
@@ -248,7 +291,7 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
             height = crop.height;
         }
     }
-    if (context.digitalZoom > 1.001f) {
+    if (!is16Bit && context.digitalZoom > 1.001f) {
         // Rawr 17U fork: digital zoom - the centre window, scaled back to the size the aspect left (GCam style).
         const auto crop = zoomCrop(width, height, context.digitalZoom);
         const auto window = cropPlanes(pixels, width, height, 1, crop);
@@ -260,7 +303,7 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
                             height);
     }
     try {
-        worker_ = std::thread([this, requestId, pixels, width, height, aspectPixels = std::move(aspectPixels),
+        worker_ = std::thread([this, requestId, pixels, width, height, is16Bit, aspectPixels = std::move(aspectPixels),
                                context = std::move(context)]() mutable {
             // Background priority: file encoding must never preempt camera or
             // preview threads, especially on throttled silicon.
@@ -273,7 +316,7 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
             diagnostics::RuntimeTraceRecorder::instance().record(diagnostics::RuntimeTraceStage::JpegEncodeBegin, 0,
                                                                  requestId);
             const auto t0 = std::chrono::steady_clock::now();
-            if (context.subsampling == ChromaSubsampling::Png444) {
+            if (isPngSubsampling(context.subsampling)) {
                 spng_ctx* pngCtx = spng_ctx_new(SPNG_CTX_ENCODER);
                 void* pngBuf = nullptr;
                 try {
@@ -281,17 +324,35 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
                         done.error = "spng_ctx_new failed";
                     } else {
                         const std::size_t pixelCount = static_cast<std::size_t>(width) * height;
-                        std::vector<unsigned char> rgb(pixelCount * 3u);
-                        for (std::size_t i = 0; i < pixelCount; ++i) {
-                            rgb[i * 3u + 0u] = pixels[i * 4u + 0u];
-                            rgb[i * 3u + 1u] = pixels[i * 4u + 1u];
-                            rgb[i * 3u + 2u] = pixels[i * 4u + 2u];
-                        }
+                        std::vector<unsigned char> rgb;
                         struct spng_ihdr ihdr{};
                         ihdr.width = width;
                         ihdr.height = height;
-                        ihdr.bit_depth = 8;
                         ihdr.color_type = SPNG_COLOR_TYPE_TRUECOLOR;
+                        if (is16Bit) {
+                            ihdr.bit_depth = 16;
+                            rgb.resize(pixelCount * 6u);
+                            const auto* src16 = reinterpret_cast<const std::uint16_t*>(pixels);
+                            for (std::size_t i = 0; i < pixelCount; ++i) {
+                                const std::uint16_t r = halfToUnorm16(src16[i * 4u + 0u]);
+                                const std::uint16_t g = halfToUnorm16(src16[i * 4u + 1u]);
+                                const std::uint16_t b = halfToUnorm16(src16[i * 4u + 2u]);
+                                rgb[i * 6u + 0u] = static_cast<unsigned char>(r >> 8);
+                                rgb[i * 6u + 1u] = static_cast<unsigned char>(r & 0xFFu);
+                                rgb[i * 6u + 2u] = static_cast<unsigned char>(g >> 8);
+                                rgb[i * 6u + 3u] = static_cast<unsigned char>(g & 0xFFu);
+                                rgb[i * 6u + 4u] = static_cast<unsigned char>(b >> 8);
+                                rgb[i * 6u + 5u] = static_cast<unsigned char>(b & 0xFFu);
+                            }
+                        } else {
+                            ihdr.bit_depth = 8;
+                            rgb.resize(pixelCount * 3u);
+                            for (std::size_t i = 0; i < pixelCount; ++i) {
+                                rgb[i * 3u + 0u] = pixels[i * 4u + 0u];
+                                rgb[i * 3u + 1u] = pixels[i * 4u + 1u];
+                                rgb[i * 3u + 2u] = pixels[i * 4u + 2u];
+                            }
+                        }
                         spng_set_option(pngCtx, SPNG_ENCODE_TO_BUFFER, 1);
                         spng_set_option(pngCtx, SPNG_IMG_COMPRESSION_LEVEL, 4);
                         spng_set_ihdr(pngCtx, &ihdr);
@@ -462,7 +523,7 @@ bool JpegCaptureWriter::startUltraHdr(std::uint64_t requestId, const void* rgba8
                                       std::uint32_t width, std::uint32_t height, const void* mapRgba8,
                                       std::size_t mapBytes, std::uint32_t mapWidth, std::uint32_t mapHeight,
                                       JpegCaptureContext context) {
-    if (!context.ultraHdr.enabled || context.subsampling == ChromaSubsampling::Png444) {
+    if (!context.ultraHdr.enabled || isPngSubsampling(context.subsampling)) {
         return start(requestId, rgba8, rgbaBytes, width, height, std::move(context));
     }
     if (requestId == 0 || !rgba8 || width == 0 || height == 0 || !mapRgba8 || mapWidth == 0 || mapHeight == 0 ||

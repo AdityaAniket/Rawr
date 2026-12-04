@@ -128,6 +128,7 @@ class RenderResources final {
         rawrcam::tonemap_integration::ColorRenderProfile profile{};
         std::string lutId;
         float strength = 1.0f;
+        bool png16 = false;
         VkDevice device = VK_NULL_HANDLE;
         bool operator==(const ToneKey& other) const noexcept;
     };

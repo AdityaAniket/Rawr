@@ -39,7 +39,8 @@ object SettingsCatalog {
         transferFunctions = listOf(ChoiceCandidate("transfer.srgb", "sRGB")),
         jpegChromaSubsamplingChoices =
             listOf(
-                ChoiceCandidate("png.444", "PNG 4:4:4 (Lossless)", "Uncompressed chroma, lossless 24-bit RGB PNG"),
+                ChoiceCandidate("png.444_16", "PNG 4:4:4 16-bit (Ultimate)", "48-bit RGB, zero chroma subsampling, lossless PNG"),
+                ChoiceCandidate("png.444", "PNG 4:4:4 8-bit (Lossless)", "24-bit RGB, zero chroma subsampling, lossless PNG"),
                 ChoiceCandidate("jpeg.444", "4:4:4", "Maximum chroma detail / largest files"),
                 ChoiceCandidate("jpeg.422", "4:2:2", "Balanced chroma detail and size"),
                 ChoiceCandidate("jpeg.420", "4:2:0", "Smallest files / broadest compatibility")

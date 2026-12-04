@@ -547,7 +547,8 @@ Java_com_rawr_camera_renderer_RendererNative_render(JNIEnv* e, jobject, jlong id
             c.outputFd = rawrcam::encoding::OutputFd(dup(fd));
             c.quality = int(tone.number("jpegQuality", 98));
             auto subsampling = tone.text("jpegChromaSubsamplingId");
-            c.subsampling = subsampling == "png.444"    ? rawrcam::encoding::jpeg::ChromaSubsampling::Png444
+            c.subsampling = subsampling == "png.444_16" ? rawrcam::encoding::jpeg::ChromaSubsampling::Png444_16
+                            : subsampling == "png.444"  ? rawrcam::encoding::jpeg::ChromaSubsampling::Png444
                             : subsampling == "jpeg.444" ? rawrcam::encoding::jpeg::ChromaSubsampling::Yuv444
                             : subsampling == "jpeg.422" ? rawrcam::encoding::jpeg::ChromaSubsampling::Yuv422
                                                         : rawrcam::encoding::jpeg::ChromaSubsampling::Yuv420;

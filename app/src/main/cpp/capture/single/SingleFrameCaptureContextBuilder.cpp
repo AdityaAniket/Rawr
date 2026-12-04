@@ -88,6 +88,9 @@ develop::rendered::RenderedStillContext makeSingleFrameRenderContext(
     // Film still state, snapshotted with the frame: enabled flag, full
     // look, and the sensor->linear-sRGB matrix the film input needs.
     rendered.filmEnabled = filmEnabled;
+    rendered.png16 = !filmEnabled && !(jpeg && jpeg->output.ultraHdr.enabled) &&
+                     jpeg && jpeg->output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16 &&
+                     jpeg->output.digitalZoom <= 1.001f;
     rendered.filmTiled =
         uint64_t(rendered.width) * rendered.height >= 12000000u && (!filmLook.grainEnabled || filmLook.grainModel != 2);
     rendered.filmLook = filmLook;

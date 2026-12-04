@@ -51,7 +51,8 @@ object SettingsFixtures {
         transferFunctions = listOf(ChoiceCandidate("transfer.srgb", "sRGB")),
         jpegChromaSubsamplingChoices =
             listOf(
-                ChoiceCandidate("png.444", "PNG 4:4:4 (Lossless)"),
+                ChoiceCandidate("png.444_16", "PNG 4:4:4 16-bit (Ultimate)"),
+                ChoiceCandidate("png.444", "PNG 4:4:4 8-bit (Lossless)"),
                 ChoiceCandidate("jpeg.444", "4:4:4"),
                 ChoiceCandidate("jpeg.422", "4:2:2"),
                 ChoiceCandidate("jpeg.420", "4:2:0")

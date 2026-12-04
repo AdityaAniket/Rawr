@@ -541,6 +541,7 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
 
     private fun subsamplingCode(id: String): Int =
         when (id) {
+            "png.444_16" -> 4
             "png.444" -> 3
             "jpeg.444" -> 0
             "jpeg.422" -> 1

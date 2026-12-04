@@ -1192,6 +1192,9 @@ void MfsrCaptureJob::runStages(Published& published) {
                     LOGI("DISTORTION_CORRECTION_APPLY model=rational source=profile merged=%ux%u",
                          renderedContext.width, renderedContext.height);
                 renderedContext.ultraHdrEnabled = mergedJpeg.output.ultraHdr.enabled;
+                renderedContext.png16 = !renderedContext.filmEnabled && !renderedContext.ultraHdrEnabled &&
+                                        mergedJpeg.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16 &&
+                                        mergedJpeg.output.digitalZoom <= 1.001f;
                 const auto& uh = mergedJpeg.output.ultraHdr;
                 renderedContext.gainmapParams = uh.toGainmapParams();
                 const auto& crop = job->referenceMetadata.cameraContext;

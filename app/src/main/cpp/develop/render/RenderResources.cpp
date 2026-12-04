@@ -16,6 +16,7 @@
 #include <film_input.h>
 #include <film_output.h>
 #include <film_output_half.h>
+#include <tonemap_still_rgba16f.h>
 #include <film_printscan.h>
 #include <film_scanner.h>
 #include <gainmap.h>
@@ -69,11 +70,12 @@ void RenderResources::createPixels(const RenderedStillContext& rendered) {
     vkGetPhysicalDeviceMemoryProperties(physicalDevice_, &memoryProperties);
     char cachedProp[PROP_VALUE_MAX] = {};
     const bool preferCached = __system_property_get("debug.rawr.cached_readback", cachedProp) <= 0 || cachedProp[0] != '0';
+    const VkFormat outFmt = rendered.png16 ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
     output_ = rawrcam::vulkan::createOwnedImage(physicalDevice_, device_, rendered.width, rendered.height,
-                                                VK_FORMAT_R8G8B8A8_UNORM,
+                                                outFmt,
                                                 VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                                                     VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-    const uint64_t bytes64 = static_cast<uint64_t>(rendered.width) * rendered.height * 4u;
+    const uint64_t bytes64 = static_cast<uint64_t>(rendered.width) * rendered.height * (rendered.png16 ? 8u : 4u);
     readbackBytes_ = static_cast<VkDeviceSize>(bytes64);
     VkBufferCreateInfo bi{};
     bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -158,8 +160,8 @@ void RenderResources::createPixels(const RenderedStillContext& rendered) {
     }
 }
 bool RenderResources::ToneKey::operator==(const ToneKey& other) const noexcept {
-    return std::tie(profile, lutId, strength, device) ==
-           std::tie(other.profile, other.lutId, other.strength, other.device);
+    return std::tie(profile, lutId, strength, png16, device) ==
+           std::tie(other.profile, other.lutId, other.strength, other.png16, other.device);
 }
 bool RenderResources::PostDemosaicKey::operator==(const PostDemosaicKey& other) const noexcept {
     return std::tie(width, height, fccSteps, normalized, edgeSigma, chromaBound, defringe, defringeEdge, defringeLuma,
@@ -173,7 +175,7 @@ double RenderResources::prepareEngines(const RenderedStillContext& rendered) {
     // rebuild only on key mismatch, build-then-swap so a failed build
     // keeps the previous engine. Without persistence both are null
     // here and always rebuild — identical to the old behavior.
-    const ToneKey toneKey{rendered.colorRenderProfile, rendered.importedLutProfileId, rendered.lutStrength, device_};
+    const ToneKey toneKey{rendered.colorRenderProfile, rendered.importedLutProfileId, rendered.lutStrength, rendered.png16, device_};
     const bool tonemapMatch = tonemap_ && toneKey_ == toneKey;
     if (!tonemapMatch) {
         // The render LUT is only consumed when the engine is built
@@ -187,8 +189,9 @@ double RenderResources::prepareEngines(const RenderedStillContext& rendered) {
         tonemap::TonemapCreateInfo tci{};
         tci.context.physicalDevice = physicalDevice_;
         tci.context.device = device_;
-        tci.shaderSpirv = reinterpret_cast<const uint32_t*>(tonemap_spv);
-        tci.shaderSpirvBytes = tonemap_spv_size;
+        tci.shaderSpirv = reinterpret_cast<const uint32_t*>(rendered.png16 ? tonemap_still_rgba16f_spv : tonemap_spv);
+        tci.shaderSpirvBytes = rendered.png16 ? tonemap_still_rgba16f_spv_size : tonemap_spv_size;
+        tci.outputFormat = rendered.png16 ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
         tci.maxFramesInFlight = 1;
         if (renderLut) renderLut->intensity = rendered.lutStrength;
         tci.lutChain = renderLut ? &*renderLut : nullptr;
