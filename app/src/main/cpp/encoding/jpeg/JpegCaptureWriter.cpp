@@ -276,7 +276,7 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
                 const std::size_t bpp = 8u;
                 aspectPixels.resize(static_cast<std::size_t>(crop.width) * crop.height * bpp);
                 for (std::uint32_t row = 0; row < crop.height; ++row) {
-                    const unsigned char* srcRow = pixels + (static_cast<std::size_t>(crop.top + row) * width + crop.left) * bpp;
+                    const unsigned char* srcRow = pixels + (static_cast<std::size_t>(crop.y + row) * width + crop.x) * bpp;
                     std::memcpy(aspectPixels.data() + static_cast<std::size_t>(row) * crop.width * bpp, srcRow, static_cast<std::size_t>(crop.width) * bpp);
                 }
             } else {
