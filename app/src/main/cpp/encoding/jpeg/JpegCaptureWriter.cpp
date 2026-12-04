@@ -299,7 +299,7 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
                         const auto exif = buildExif(context, width, height);
                         if (exif.size() > 6u) {
                             struct spng_exif spngExif{};
-                            spngExif.data = const_cast<unsigned char*>(exif.data() + 6u);
+                            spngExif.data = reinterpret_cast<char*>(const_cast<unsigned char*>(exif.data() + 6u));
                             spngExif.length = exif.size() - 6u;
                             spng_set_exif(pngCtx, &spngExif);
                         }
