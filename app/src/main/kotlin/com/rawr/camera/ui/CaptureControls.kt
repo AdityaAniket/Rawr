@@ -113,6 +113,13 @@ internal fun CaptureControls(
     // Lens switching and mode switching are disabled while a video recording
     // is active; the native session must not bounce mid-record.
     val recordingLock = isVideo && (videoControls.recording || videoControls.busy)
+    // Rawr 17U fork: the lens changes while recording (the file keeps going; ~0.6 s of still picture at the switch),
+    // in HEVC/APV. Not in RAW video; in Open Gate only to lenses whose RAW fills the frame (checked on the tap).
+    val lensSwitchWhileRecording = isVideo && videoControls.recording && !videoControls.busy &&
+        com.rawr.camera.video.VideoCodecSettings.codec != com.rawr.camera.video.VideoCodecSettings.Codec.Raw
+    val lensLock = recordingLock && !lensSwitchWhileRecording
+    // Rawr 17U fork: the front lens in use as the main camera leaves no front camera for the box (FrontPip).
+    val frontMainLens = state.capabilities.lenses.firstOrNull { it.id == state.selectedLensId }?.isFrontLens() == true
     if (isVideo || state.captureLayout == CaptureControlLayout.Compact) {
         // Shared bottom cluster: identical heights and element positions in
         // both modes. The center swaps photo shutter <-> 70dp record button;
@@ -145,7 +152,7 @@ internal fun CaptureControls(
                     state = state,
                     dispatch = dispatch,
                     onOpenLensSettings = onOpenLensSettings,
-                    enabled = !recordingLock && !tape && !panelOpen,
+                    enabled = !lensLock && !tape && !panelOpen,
                     modifier = Modifier.graphicsLayer { alpha = if (tape || panelOpen) 0f else selectorsAlpha }
                 )
                 if (tape) {
@@ -196,6 +203,8 @@ internal fun CaptureControls(
                     }
                     if (isVideo) LookSheetButton(Modifier.graphicsLayer { alpha = selectorsAlpha })
                     else Spacer(Modifier.size(52.dp))
+                    // Rawr 17U fork: the front camera in the video (Settings > Video > Front camera).
+                    if (isVideo) FrontPipButton(locked = recordingLock, frontMain = frontMainLens, modifier = Modifier.graphicsLayer { alpha = selectorsAlpha })
                 }
                 Spacer(Modifier.weight(1f))
                 ModeSelectorStrip(
@@ -247,6 +256,9 @@ internal fun CaptureControls(
                 Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                     if (!isVideo) {
                         PhotoLookToggles(state, dispatch, onOpenFilmSimSettings, onOpenMultiframeSettings)
+                    } else {
+                        // Rawr 17U fork: the front camera in the video (Settings > Video > Front camera).
+                        FrontPipButton(locked = recordingLock, frontMain = frontMainLens, modifier = Modifier.graphicsLayer { alpha = selectorsAlpha })
                     }
                 }
             }

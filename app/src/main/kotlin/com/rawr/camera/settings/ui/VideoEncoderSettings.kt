@@ -60,6 +60,9 @@ internal fun VideoEncoderSettings(state: SettingsUiState, dispatch: SettingsDisp
                     supportingText = (if (apvSupported) "APV (Advanced Professional Video): 4:2:2 10-bit, every frame " +
                         "a key frame, on this phone's hardware encoder - for grading and editing. Files are large " +
                         "(4K60 about 14 GB a minute) and open in DaVinci Resolve, FFmpeg and Klipp.\n" else "") +
+                        (if (codecs.hasHardwareDolbyVisionEncoder()) "DV (testing): Dolby Vision 8.4 with the HDR HLG " +
+                            "profile - HEVC with an HLG picture plus the phone encoder's Dolby Vision data; players " +
+                            "without Dolby Vision show the HLG. With other profiles DV records HEVC.\n" else "") +
                         "RAW (testing): the sensor's frames as the lens reads them (Open Gate on a 4:3 lens), " +
                         "losslessly compressed, with the sound, to one .rraw file in Documents/Rawr RAW - about " +
                         "11 GB a minute at 4096x3072 30 fps. At 60 fps it records 3408x2560 (the 4:3 Open Gate area of the " +
@@ -150,6 +153,7 @@ internal fun VideoEncoderSettings(state: SettingsUiState, dispatch: SettingsDisp
             }
         }
         RecordingDndGroup()
+        FrontCameraGroup()
         ShutterReadoutGroup()
         StabilisationGroup()
         SettingsGroup(
@@ -236,6 +240,28 @@ private fun ShutterReadoutGroup() {
                 "speed (1/48 at 24 fps). The choices are the same.",
             testTag = SettingsTestTags.row("VideoEncoder", "shutter_angle")
         ) { com.rawr.camera.settings.model.VideoShutterDisplaySettings.update(it) }
+    }
+}
+
+/** Rawr 17U fork: the FRONT button beside the record button (FrontPip): the front camera in the video. */
+@Composable
+private fun FrontCameraGroup() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    androidx.compose.runtime.remember { com.rawr.camera.video.FrontPip.load(context) }
+    SettingsGroup(
+        title = "Front camera",
+        description = "The front camera recorded inside the video at the same time, as the stock camera's dual video: " +
+            "PIP, a box in the top right corner, or DUAL, half the picture. HEVC and APV, not RAW video. The scopes " +
+            "are hidden while it is on."
+    ) {
+        SettingsSwitchRow(
+            title = "FRONT button",
+            checked = com.rawr.camera.video.FrontPip.buttonEnabled,
+            supportingText = "Shows a FRONT button beside the record button: a tap changes OFF, PIP and DUAL.",
+            testTag = SettingsTestTags.row("VideoEncoder", "front_camera_button")
+        ) {
+            com.rawr.camera.video.FrontPip.setButtonEnabled(context, it)
+        }
     }
 }
 

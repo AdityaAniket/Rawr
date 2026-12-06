@@ -331,7 +331,8 @@ bool FrameSubmitCoordinator::submitMatchedFrame(rawrcam::imaging::MatchedFrame& 
                           submitAhb(timestampNs, image, meta.snapshot.blackLevelPhysicalRggb,
                                     meta.snapshot.effectiveWhiteLevel, meta.colorState.baselineWbRggb,
                                     meta.colorState.cameraToLinearSrgbRowMajor, meta.snapshot, meta.colorState);
-    if (capturePort_.isStillCaptureRequested()) {
+    if (capturePort_.isStillCaptureRequested() &&
+        !metadata::isMultiframeBracketRequest(meta.snapshot.optimizedStillRequestId.value_or(0))) {
         const bool claimed =
             capturePort_.deferSubmittedFrame(meta.snapshot, meta.colorState, tonemapParams_,
                                              lifecyclePort_.postGainFor(meta.snapshot), filmSimEnabled_, filmLook_);
@@ -370,7 +371,11 @@ std::optional<FrameSubmitCoordinator::AcquiredSubmit> FrameSubmitCoordinator::ac
     const bool preRoll = videoOutput_ && videoOutput_->ready() && videoOutput_->stampsPresentTime() &&
                          encoderTimestampNs(metadata, params.timestampNs) < videoOutput_->startedAtNs();
     if (videoOutput_ && videoOutput_->ready() && config_.diagnosticMode == 0u && !preRoll) {
-        if (videoOutput_->extent().width <= config_.rawWidth && videoOutput_->extent().height <= config_.rawHeight) {
+        const auto videoExtent = videoOutput_->extent();
+        // Rawr 17U fork: a lens switched in while recording may be a little short of the frame (resampled up).
+        if ((videoExtent.width <= config_.rawWidth && videoExtent.height <= config_.rawHeight) ||
+            rawrcam::video::videoRawUnderfits(config_.rawWidth, config_.rawHeight, videoExtent.width,
+                                              videoExtent.height)) {
             uint32_t index = 0;
             if (videoOutput_->acquire(slotIndex, &index, metadata.frameOrdinal, params.timestampNs))
                 videoIndex = index;
@@ -888,6 +893,8 @@ void FrameSubmitCoordinator::submitSplitVideoAndMonitor(const SubmitParams& para
         vkCheck(vkBeginCommandBuffer(slot->command, &begin), "video monitor begin command");
         videoOutput_->beginMonitorTiming(slot->command, slotIndex);
         const auto extent = videoOutput_->monitorExtent();
+        // Rawr 17U fork: the recording's frames stand as its first lens did, also after a lens switch.
+        const int monitorOrientation = videoOutput_->monitorOrientation(config_.sensorOrientationDegrees);
         // Scopes while recording: each slot recomputes at most every 300 ms (~10
         // scope updates/s over the rotating slots); other frames reuse the slot's
         // last scope image. Saves ~2 ms GPU per shown frame at 342 MHz.
@@ -898,10 +905,10 @@ void FrameSubmitCoordinator::submitSplitVideoAndMonitor(const SubmitParams& para
         if (scopeCompute) scopeLast = scopeNow;
         resources_.recorder()->recordVideoScopes(slot->command, slotIndex, videoOutput_->monitorView(slotIndex),
                                                  videoOutput_->monitorImage(slotIndex), extent.width, extent.height,
-                                                 config_.sensorOrientationDegrees, scopeDeviceRotationDegrees_,
+                                                 monitorOrientation, scopeDeviceRotationDegrees_,
                                                  scopeCompute);
         swapchainRenderer_.record(slot->command, slotIndex, *acquired.swapIndex, extent.width, extent.height,
-                                  config_.sensorOrientationDegrees, displayRotationDegrees_, 0u, false, 0u, true);
+                                  monitorOrientation, displayRotationDegrees_, 0u, false, 0u, true);
         resources_.recorder()->restoreVideoScopes(slot->command, slotIndex);
         videoOutput_->endMonitorTiming(slot->command, slotIndex);
         vkCheck(vkEndCommandBuffer(slot->command), "video monitor end command");

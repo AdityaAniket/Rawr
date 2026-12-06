@@ -199,7 +199,9 @@ DngSource::DngSource(const std::string& path, const CfaOverride& cfaOverride)
         // normalized: variance = S x + O, x = (value - black) / (white - black)): as per-site
         // pairs in the domain the samples are read in (0..65535 for float), variance =
         // s v + o with v the read value, black included.
-        if ((floatSamples_ || loficMerge_) && noiseProfileCount == 0 &&
+        // The multi-lens camera's DNGs (DngCreator, 10-bit integers) carry the same standard profile:
+        // without it their profiled denoise was forced off. Any DNG with a standard profile is read.
+        if (noiseProfileCount == 0 &&
             (p.raw.noise_profile_count == 6 || p.raw.noise_profile_count == 2)) {
             const double floatWhite =
                 p.raw.white_level_present && p.raw.white_level[0] > 0 ? double(p.raw.white_level[0]) : 1.0;
@@ -637,11 +639,40 @@ std::vector<float> DngSource::normalized(uint32_t x, uint32_t y, uint32_t w, uin
     auto pixels = read(x, y, w, h);
 #endif
     std::vector<float> result(size_t(w) * h);
-    for (uint32_t yy = 0; yy < h; ++yy)
-        for (uint32_t xx = 0; xx < w; ++xx) {
-            const size_t i = size_t(yy) * w + xx;
-            result[i] = normalizedSample(pixels.empty() ? 0 : pixels[i], x + xx, y + yy, shading);
+    auto rows = [&](uint32_t from, uint32_t to) {
+        for (uint32_t yy = from; yy < to; ++yy)
+            for (uint32_t xx = 0; xx < w; ++xx) {
+                const size_t i = size_t(yy) * w + xx;
+                result[i] = normalizedSample(pixels.empty() ? 0 : pixels[i], x + xx, y + yy, shading);
+            }
+    };
+    // Rawr 17U fork: each sample interpolates every GainMap (DngCreator DNGs carry four, the multi-lens camera's):
+    // a 12 MP frame took seconds on one core. Rows are independent, so large requests share them among cores
+    // (the binned cache already calls this from several threads at once).
+    const unsigned workers = std::clamp(std::thread::hardware_concurrency(), 1u, 8u);
+    if (workers < 2 || h < 2u * workers || size_t(w) * h < (size_t(1) << 20)) {
+        rows(0, h);
+        return result;
+    }
+    std::vector<std::exception_ptr> errors(workers);
+    {
+        std::vector<std::thread> threads;
+        rawrcam::support::JoinGuard joinAll(threads);
+        const uint32_t band = (h + workers - 1) / workers;
+        for (unsigned t = 0; t < workers; ++t) {
+            const uint32_t from = std::min(h, t * band), to = std::min(h, from + band);
+            if (from >= to) break;
+            threads.emplace_back([&, t, from, to] {
+                try {
+                    rows(from, to);
+                } catch (...) {
+                    errors[t] = std::current_exception();
+                }
+            });
         }
+    }
+    for (auto& error : errors)
+        if (error) std::rethrow_exception(error);
     return result;
 }
 void DngSource::prepareBinned(const std::string& path, bool shading, const std::function<void()>& check) {

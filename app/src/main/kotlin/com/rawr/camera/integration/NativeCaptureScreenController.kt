@@ -3,6 +3,7 @@ package com.rawr.camera.integration
 import com.rawr.camera.architecture.*
 import com.rawr.camera.model.*
 import com.rawr.camera.model.TonemapControlContract
+import com.rawr.camera.ui.isFrontLens
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -405,10 +406,14 @@ class NativeCaptureScreenController(
     }
 
     private fun selectLens(lensId: String) {
-        if (state.value.capabilities.lenses
-                .none { it.id == lensId }
-        ) {
-            return
+        val target = state.value.capabilities.lenses.firstOrNull { it.id == lensId } ?: return
+        if (videoLocked()) {
+            // Rawr 17U fork, lens switch while recording: not in RAW video, not to a lens whose RAW is smaller than
+            // the recording's frame (Open Gate: the tele's 4080 against 4096), and not to the front camera while it is
+            // already in the picture (PIP/DUAL holds it).
+            if (com.rawr.camera.video.VideoCodecSettings.codec == com.rawr.camera.video.VideoCodecSettings.Codec.Raw) return
+            if (!coordinator.videoLensFits(lensId)) return
+            if (com.rawr.camera.video.FrontPip.enabled && target.isFrontLens()) return
         }
         snapshotPresentation.invalidate()
         // Invalidate pending gestures and acknowledge their clear before the

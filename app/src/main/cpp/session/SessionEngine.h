@@ -52,6 +52,10 @@ class SessionEngine {
     // Camera-domain surface used by the C-API forwards. All locking and
     // cross-domain sequencing stay inside the called methods.
     [[nodiscard]] rawrcam::camera::CameraControlSurface& cameraControls() noexcept { return cameraControls_; }
+    // Rawr 17U fork, lens switch while recording: whether the lens's RAW fills the recording's frame (always when
+    // not recording, or when its size is not known), and the start of a switch (its pause is not counted as drops).
+    bool videoLensFits(const std::string& lensId);
+    void noteLensSwitch(const std::string& lensId);
     // Demotes a RAW reader that never delivered a frame to CPU-only usage and
     // restarts the session. Call on the serial lane before tickSession().
     void tickRawReaderUsage();
@@ -151,7 +155,8 @@ class SessionEngine {
     void setPersistentEngineEnabled(bool enabled);
     // longFrames: HDR+ Bracketed post-shutter frames planned after these
     // maxFrames burst frames; frozen as burst frames when they would be skipped.
-    uint32_t prepareExperimentalMultiframe(uint32_t maxFrames, uint32_t longFrames = 0u);
+    // rextureLongFrame: Rexture's post-shutter long frames (Ed's #180).
+    uint32_t prepareExperimentalMultiframe(uint32_t maxFrames, uint32_t longFrames = 0u, bool rextureLongFrame = false);
     uint64_t startPreparedMultiframeCapture(rawrcam::encoding::dng::DngCaptureContext baseDng,
                                             rawrcam::encoding::dng::DngCaptureContext mergedDng,
                                             rawrcam::capture::JpegCaptureRequest mergedJpeg, bool dumpRzslRequested,
@@ -279,6 +284,15 @@ class SessionEngine {
             consumeIngress(std::move(event), drops);
         }};
     std::atomic<uint64_t> videoIngressDrops_{0};
+    // Rawr 17U fork, lens switch while recording: frames lost while the camera reopens are the switch's pause, not
+    // drops. From the old lens's reader going away until shortly after the new lens is configured they are set
+    // aside (mu_).
+    uint64_t lensSwitchDrops_ = 0;
+    uint32_t lensSwitches_ = 0;
+    std::optional<uint64_t> lensSwitchDropBase_;
+    int64_t lensSwitchUntilMs_ = 0;
+    uint64_t videoDropTotalLocked();
+    void settleLensSwitchDropsLocked();
     uint64_t ingressSlowReports_ = 0;
     std::string filesDir_;
 

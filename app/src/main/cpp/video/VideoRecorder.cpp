@@ -184,6 +184,19 @@ rawr::post::StillDistortionCorrection VideoRecorder::distortionFor(const rawrcam
                         rawHeight, cropX, cropY, cropW, cropH, scale, outputScale);
     return c.correction;
 }
+namespace {
+// Rawr 17U fork: the encoding the frame is written in (tonemap::color gamut/transfer ids), for the front camera box.
+std::array<uint32_t, 2> pipEncoding(const tonemap::TonemapParams& p) {
+    using tonemap::RenderTransform;
+    if (p.renderTransform == RenderTransform::Log)
+        return {uint32_t(p.outputSpace.gamut), uint32_t(p.outputSpace.transfer)};
+    if (p.renderTransform == RenderTransform::Rec709 ||
+        (p.renderTransform == RenderTransform::AgX && p.outputSpace.transfer == tonemap::color::TransferFunction::Rec709))
+        return {uint32_t(tonemap::color::Gamut::SRgbRec709), uint32_t(tonemap::color::TransferFunction::Rec709)};
+    return {uint32_t(tonemap::color::Gamut::SRgbRec709), uint32_t(tonemap::color::TransferFunction::SRgb)};
+}
+}  // namespace
+
 void VideoRecorder::record(VkCommandBuffer command, uint32_t frameSlot, uint32_t imageIndex, uint32_t rawWidth,
                            uint32_t rawHeight, const VideoDemosaic::Frame& rawFrame,
                            const std::array<float, 9>& cameraToAp1, const tonemap::TonemapParams& params,
@@ -193,7 +206,8 @@ void VideoRecorder::record(VkCommandBuffer command, uint32_t frameSlot, uint32_t
                            const rawrcam::geometry::LensDistortionModel* lensDistortion,
                            const color::DcpProfilePtr& dcp, float dcpWeight1, uint32_t lensMirror) {
     if (!resources_.tonemap_ || imageIndex >= output_.images_.size() || frameSlot >= resources_.monitor_.size() ||
-        rawWidth < output_.extent_.width || rawHeight < output_.extent_.height)
+        ((rawWidth < output_.extent_.width || rawHeight < output_.extent_.height) &&
+         !videoRawUnderfits(rawWidth, rawHeight, output_.extent_.width, output_.extent_.height)))
         throw std::runtime_error("video output unavailable or RAW geometry invalid");
     // Rawr 17U fork: a recording built to follow the zoom takes this frame's (before anything reads its geometry).
     resources_.demosaic_->setLiveZoom(rawrcam::camera::currentDigitalZoom());
@@ -266,6 +280,8 @@ void VideoRecorder::record(VkCommandBuffer command, uint32_t frameSlot, uint32_t
     const char* fastReason = nullptr;
     if (!resources_.fast_ || !resources_.fastBake_)
         fastReason = "unavailable";
+    else if (!resources_.demosaic_->fastGeometry())
+        fastReason = "raw_geometry";  // Rawr 17U fork: a lens switched while recording to a RAW without the 1:1 crop
     else if (!output_.yuv() || imageIndex >= VideoOutput::kYuvImages || !output_.yuvFrames_[imageIndex].buffer)
         fastReason = "no_yuv";
     else if (activeConfig.highlightEnabled)
@@ -312,7 +328,10 @@ void VideoRecorder::record(VkCommandBuffer command, uint32_t frameSlot, uint32_t
         resources_.fast_->record(command, frameSlot, developedFrame, *resources_.demosaic_, *resources_.fastBake_,
                                  bakeTone, target, output_.context_.queueFamily(),
                                  monitorEnabled ? resources_.monitor_[frameSlot].view : resources_.dummyMonitor_.view,
-                                 monitorEnabled, stagePool, warp ? &*warp : nullptr);
+                                 monitorEnabled, stagePool, warp ? &*warp : nullptr, [&] {
+                                     const auto pipSpace = pipEncoding(params);
+                                     output_.recordPip(command, imageIndex, pipSpace[0], pipSpace[1]);
+                                 });
         timing.markVideoDemosaicDone(command, frameSlot);
         timing.markVideoPostDone(command, frameSlot);
         resources_.stagePending_[frameSlot] = true;
@@ -403,7 +422,8 @@ void VideoRecorder::record(VkCommandBuffer command, uint32_t frameSlot, uint32_t
     resources_.stagePending_[frameSlot] = true;
     if (output_.yuv()) {
         // YUV encoder input: pack the tonemapped frame into the encoder buffer.
-        output_.recordYuvPack(command, imageIndex);
+        const auto pipSpace = pipEncoding(params);
+        output_.recordYuvPack(command, imageIndex, pipSpace[0], pipSpace[1]);
     } else {
         VkImageMemoryBarrier end{};
         end.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;

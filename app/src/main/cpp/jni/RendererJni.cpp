@@ -25,6 +25,7 @@
 #include "capture/multiframe/mfsr/MfsrCaptureJob.h"
 #include "capture/persistence/CaptureJob.h"
 #include "color/AutoKeyExposure.h"
+#include "color/RawrAutoExposure.h"
 #include "color/ColorMath.h"
 #include "color/FilmExposure.h"
 #include "convert/DngConverter.h"
@@ -189,6 +190,9 @@ rawrcam::renderer::RenderOptions options(JNIEnv* env, jstring recipe, int workin
         !rawr::local_tone::validParams(rawr::local_tone::fusionParams(t.localTone.shadowsEv, t.localTone.highlightsEv, t.localTone.sigma, t.localTone.coarsestMip, t.localTone.boostLocalContrast != 0, t.localTone.shadowDetail)))
         throw std::runtime_error("Invalid local tone recipe");
     o.adaptiveToneMode = json.text("adaptiveToneMode");
+    o.meterSceneKey = json.flag("meterSceneKey", false);
+    o.meterSceneKeyNight = int(json.number("meterSceneKeyNight", 1));
+    o.meterSceneKeyEv = std::clamp(float(json.number("meterSceneKeyEv", 0.0)), -4.0f, 4.0f);
     if (o.adaptiveToneMode == "null") o.adaptiveToneMode.clear();
     // Captures since the mode was recorded say whether the camera metered;
     // older ones metered exactly when they stored a lift.
@@ -390,7 +394,9 @@ Java_com_rawr_camera_renderer_RendererNative_render(JNIEnv* e, jobject, jlong id
         // as on any capture. The import's 2^BaselineExposure stays only when the
         // meter finds no key: as a floor it overexposed longer exposures.
         // A LOFIC merge in 16-bit integers (02/12 on) is metered the same way.
-        if (!s->source.rawr && (s->source.info().sample_format == TINYDNG_SAMPLEFORMAT_IEEEFP || s->source.loficMerge())) {
+        // A multi-lens DNG (meterSceneKey) too: one exposure for the three lenses, each brought to the target here.
+        if (!s->source.rawr && (s->source.info().sample_format == TINYDNG_SAMPLEFORMAT_IEEEFP ||
+                                s->source.loficMerge() || o.meterSceneKey)) {
             if (!s->measuredKey || s->measuredKey->shading != o.shading || s->measuredKey->whiteBalance != s->source.wb)
                 s->measuredKey = Session::MeasuredKey{
                     o.shading, s->source.wb,
@@ -401,24 +407,54 @@ Java_com_rawr_camera_renderer_RendererNative_render(JNIEnv* e, jobject, jlong id
             if (s->measuredKey->key && std::isfinite(s->measuredKey->key->keyEv)) {
                 constexpr float kMaxGain = 64.0f;
                 const float base = std::clamp(float(tone.aePostGain), 1.0e-6f, kMaxGain);
+                // Rawr 17U fork: a multi-lens DNG is brought to the key the camera's own photos get: dim scenes
+                // keep the camera's night look (rawr_ae, from the DNG's exposure), plus the EV it was taken with.
+                float keyOffsetEv = 0.0f;
+                if (o.meterSceneKey) {
+                    const auto time = s->source.exposureTimeNs();
+                    const auto iso = s->source.sensitivity();
+                    if (time && iso && *time > 0 && *iso > 0) {
+                        const float ev100 = rawrcam::color::rawr_ae::sceneEv100(
+                            s->measuredKey->key->keyEv, double(*time), double(*iso),
+                            s->source.aperture().value_or(0.0f), 0.18f);
+                        keyOffsetEv = rawrcam::color::rawr_ae::nightKeyOffsetEv(
+                            ev100, rawrcam::color::rawr_ae::nightLookFromId(o.meterSceneKeyNight));
+                        __android_log_print(ANDROID_LOG_INFO, "RawrRenderer", "MULTI_DNG_KEY ev100=%.2f night=%.2f ev=%.2f",
+                                            double(ev100), double(keyOffsetEv), double(o.meterSceneKeyEv));
+                    }
+                    // The camera's photos of the same dim room came out ~1 EV darker (multi13: EV -1 matched them,
+                    // medians 31-37 against 35; multi14: EV 0 at 54-74 against 29).
+                    constexpr float kMultiBiasEv = -1.0f;
+                    keyOffsetEv += o.meterSceneKeyEv + kMultiBiasEv;
+                }
                 const float keyed = std::exp2(std::log2(rawrcam::color::autoKeyPolicy(
-                                                  rawrcam::color::AutoKeyMode::Natural).targetLuma) -
-                                              s->measuredKey->key->keyEv);
+                                                  rawrcam::color::AutoKeyMode::Natural).targetLuma) +
+                                              keyOffsetEv - s->measuredKey->key->keyEv);
                 // The brightest part (P99.5, the window) may land at most 2 EV over white, the local
                 // tone mapping's highlight protection (2 EV, the editor's limit): a LOFIC DNG at +3 EV
                 // keyed to the room put the window 3.9 EV over white, 12% of the JPEG at 255 though
                 // the DNG held it (d1). The room is left darker and the shadow lift brings it up;
                 // at 1.5 EV the window held (0.3% at 255) but the room came out at median 44 (d2).
-                constexpr float kBrightMaxEv = 2.0f;
+                // A multi-lens DNG has no local tone mapping to hold highlights: its brightest part stays
+                // at most 0.3 EV over white, and nothing goes to the render exposure.
+                const float kBrightMaxEv = o.meterSceneKey ? 0.3f : 2.0f;
                 const float brightCap = std::exp2(kBrightMaxEv - s->measuredKey->key->brightEv);
-                const float wanted = std::max(1.0f, std::min(keyed, brightCap));
-                tone.aePostGain = std::clamp(wanted, 1.0f, kMaxGain);
+                // A multi-lens DNG may also come down (the phone's exposure runs brighter than the camera's photos in
+                // dim rooms, ~1.6 EV): from 1/8 to 8x.
+                // The bright cap only holds the gain back from raising highlights; it never takes the picture under
+                // 1x: a lamp clipped in the RAW (multi13: P99.5 at +4 EV) cannot be recovered by darkening, it left the
+                // room at median 10. The key alone may bring it down.
+                const float wanted = o.meterSceneKey ? (keyed < 1.0f ? keyed : std::min(keyed, std::max(1.0f, brightCap)))
+                                                     : std::max(1.0f, std::min(keyed, brightCap));
+                tone.aePostGain = std::clamp(wanted, o.meterSceneKey ? 0.125f : 1.0f,
+                                             o.meterSceneKey ? 8.0f : kMaxGain);  // multi-lens: 3 EV at most
                 // Past the gain limit the rest goes to the render exposure (after
                 // the shadow lift in tonemap.comp), at most 3 EV; with local tone
                 // mapping on (the import's default) at most 1 EV: its shadow lift
                 // does the rest and its highlight protection (2 EV) keeps the
                 // window in range (r8: 0 EV left the AE shots at median 60/255).
                 const float extraEv = std::clamp(std::log2(wanted / float(tone.aePostGain)), 0.0f,
+                                                 o.meterSceneKey ? 0.0f :
                                                  rawr::local_tone::fusionActive(tone.localTone.shadowsEv) ? 1.0f : 3.0f);
                 tone.exposureEV += extraEv;
                 if (o.context.ultraHdrEnabled)

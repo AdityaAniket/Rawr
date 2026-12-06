@@ -83,6 +83,17 @@ internal fun CaptureViewfinder(
         }
         GridOverlay(state.grid, Modifier.matchParentSize(), clearCenter = quick.levelMeterEnabled)
         FilmCompareOverlay(Modifier.matchParentSize())
+        // Rawr 17U fork: the front camera (picture-in-picture or dual) in video, not in RAW video.
+        if (state.captureMode == CaptureMode.Video &&
+            com.rawr.camera.video.VideoCodecSettings.codec != com.rawr.camera.video.VideoCodecSettings.Codec.Raw) {
+            // Above the picture, under the viewfinder's own overlays; the FRONT button is in the top bar.
+            com.rawr.camera.video.FrontPipOverlay(
+                locked = quick.locked, accent = CaptureColors.Accent,
+                pictureAspect = if (state.videoResolution == com.rawr.camera.video.VideoResolutionMode.OPEN_GATE) 4f / 3f else 16f / 9f,
+                cropAspect = state.videoAspect.let { if (it.num > 0 && it.den > 0) it.num.toFloat() / it.den else 0f },
+                deviceRotation = preview.deviceRotationDegrees,
+                modifier = Modifier.align(Alignment.TopStart).zIndex(1f))
+        }
         if (quick.levelMeterEnabled) LevelMeterOverlay(Modifier.matchParentSize())
 
         var viewfinderSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }

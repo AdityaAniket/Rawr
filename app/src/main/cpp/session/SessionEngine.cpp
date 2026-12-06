@@ -89,6 +89,14 @@ SessionEngine::SessionEngine(std::string filesDir) : filesDir_(std::move(filesDi
         lastCameraContext_ = std::make_shared<const rawrcam::metadata::CameraContextMetadata>(metadata);
         // Recordings frame inside the image area: padded raw edges stay out.
         videoSession_.setKeptArea(videoKeptAreaLocked(metadata));
+        // Rawr 17U fork, lens switch while recording: the recording keeps its encoder and rebuilds its RAW stage
+        // for this lens (and turns a front/back frame to the orientation it began with).
+        videoSession_.setSensorOrientation(metadata.geometry.sensorOrientationDegrees);
+        if (configured && videoSession_.ready()) {
+            (void)videoSession_.switchLens(metadata.geometry.rawBufferWidth, metadata.geometry.rawBufferHeight);
+            // The new lens's first frames follow in ~0.3-0.4 s; until then losses are still the switch's.
+            if (lensSwitchDropBase_) lensSwitchUntilMs_ = steadyMillis() + 800;
+        }
         // An Open Gate aspect crop follows the new lens's image area.
         if (configured && videoCropBaseWidth_ == 0 && videoAspectNum_ != 0) applyVideoCropLocked();
         profileReaderUsage_ = metadata.rawReaderUsage;
@@ -125,6 +133,11 @@ SessionEngine::SessionEngine(std::string filesDir) : filesDir_(std::move(filesDi
     callbacks.destroyRawWindow = [this](uint64_t generation) {
         std::lock_guard<std::mutex> lock(mu_);
         if (generation != cameraReaderGeneration_) return;
+        if (videoSession_.ready() && !lensSwitchDropBase_) {
+            // A camera restart while recording not announced by noteLensSwitch: its pause is set aside too.
+            lensSwitchDropBase_ = videoDropTotalLocked();
+            lensSwitchUntilMs_ = steadyMillis() + 3000;
+        }
         rawReaderUsage_.readerDestroyed(generation);
         destroyRawInput();
         cameraReaderGeneration_ = 0;
@@ -290,6 +303,9 @@ bool SessionEngine::setVideoSurface(JNIEnv* env, jobject surfaceObj, uint32_t wi
         look_.suppressForVideo(true);
         realtime_.coordinator().resetVideoCounters();
         videoIngressDrops_.store(0, std::memory_order_relaxed);
+        lensSwitchDrops_ = 0;
+        lensSwitches_ = 0;
+        lensSwitchDropBase_.reset();
         realtime_.timing().resetVideoTiming();
         const auto renderLut = look_.videoRenderLut();
         if (!videoSession_.start(env, surfaceObj, width, height, realtime_.rawWidth(), realtime_.rawHeight(), bitDepth,
@@ -420,6 +436,43 @@ rawrcam::geometry::SourceCropRect SessionEngine::previewVideoCropRectLocked() co
     return crop;
 }
 
+bool SessionEngine::videoLensFits(const std::string& lensId) {
+    VkExtent2D extent{};
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (!videoSession_.ready()) return true;
+        extent = videoSession_.extent();
+    }
+    // Outside mu_: the controller must never nest under it.
+    const auto size = cameraControls_.lensRawSize(lensId);
+    return !size || (size->first >= extent.width && size->second >= extent.height) ||
+           rawrcam::video::videoRawUnderfits(size->first, size->second, extent.width, extent.height);
+}
+
+void SessionEngine::noteLensSwitch(const std::string& lensId) {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (!videoSession_.ready() || (lastCameraContext_ && lastCameraContext_->lensId == lensId)) return;
+    // From here the old lens's last frames in flight are dropped while its session closes.
+    settleLensSwitchDropsLocked();
+    if (!lensSwitchDropBase_) lensSwitchDropBase_ = videoDropTotalLocked();
+    lensSwitchUntilMs_ = steadyMillis() + 3000;
+    ++lensSwitches_;
+}
+
+uint64_t SessionEngine::videoDropTotalLocked() {
+    const auto& reasons = realtime_.coordinator().videoDropReasons();
+    // Every camera frame that never reached the encoder, whatever the stage.
+    return videoIngressDrops_.load(std::memory_order_relaxed) + reasons.noSlot + reasons.encoderBusy +
+           reasons.presentFail + reasons.pairer + reasons.stale + reasons.submitFail + reasons.geometry;
+}
+
+void SessionEngine::settleLensSwitchDropsLocked() {
+    if (!lensSwitchDropBase_ || steadyMillis() < lensSwitchUntilMs_) return;
+    const uint64_t total = videoDropTotalLocked();
+    if (total > *lensSwitchDropBase_) lensSwitchDrops_ += total - *lensSwitchDropBase_;
+    lensSwitchDropBase_.reset();
+}
+
 std::string SessionEngine::videoStats() {
     std::lock_guard<std::mutex> lock(mu_);
     const auto timing = realtime_.timing().snapshot();
@@ -427,11 +480,15 @@ std::string SessionEngine::videoStats() {
     const auto& reasons = realtime_.coordinator().videoDropReasons();
     const auto yuv = videoSession_.encoderYuvStats();
     const uint64_t ingressDrops = videoIngressDrops_.load(std::memory_order_relaxed);
-    // Every camera frame that never reached the encoder, whatever the stage.
-    const uint64_t dropped = ingressDrops + reasons.noSlot + reasons.encoderBusy + reasons.presentFail +
-                             reasons.pairer + reasons.stale + reasons.submitFail + reasons.geometry;
+    // Rawr 17U fork: frames lost in a lens switch's pause are reported apart (lensSwitchDrops), not as drops.
+    settleLensSwitchDropsLocked();
+    const uint64_t total = videoDropTotalLocked();
+    const uint64_t pending = lensSwitchDropBase_ && total > *lensSwitchDropBase_ ? total - *lensSwitchDropBase_ : 0;
+    const uint64_t dropped = total - std::min(total, lensSwitchDrops_ + pending);
     return std::string("{\"submitted\":") + std::to_string(realtime_.coordinator().videoSubmitted()) +
            ",\"dropped\":" + std::to_string(dropped) +
+           ",\"lensSwitches\":" + std::to_string(lensSwitches_) +
+           ",\"lensSwitchDrops\":" + std::to_string(lensSwitchDrops_ + pending) +
            ",\"ptsSource\":\"" + (videoSession_.stampsPresentTime() ? "sensor" : "queue") + "\"" +
            ",\"previewDropped\":" + std::to_string(timing.dropped) +
            ",\"previewSkippedDuringVideo\":" + std::to_string(realtime_.coordinator().previewSkippedDuringVideo()) +

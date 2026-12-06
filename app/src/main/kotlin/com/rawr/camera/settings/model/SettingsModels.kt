@@ -405,7 +405,16 @@ enum class LutTransfer(val label: String, val nativeId: Int) {
     SLog3("Sony S-Log3", 7),
     VLog("Panasonic V-Log", 8),
     FLog2C("FUJIFILM F-Log2 C", 9),
-    Rec709("BT.709", 10)
+    Rec709("BT.709", 10),
+    // Rawr 17U fork: HDR video only (VideoLogProfile.Hlg); not offered for imported LUTs (lutTransfers).
+    Hlg("HLG", 11),
+    // Rawr 17U fork: HDR10 video only (VideoLogProfile.Pq), like HLG.
+    Pq("PQ", 12);
+
+    companion object {
+        /** The transfers an imported LUT can declare (HLG and PQ are recording profiles only). */
+        val lutTransfers: List<LutTransfer> get() = entries.filter { it != Hlg && it != Pq }
+    }
 }
 
 enum class AfterLutAction(val label: String) {
@@ -865,6 +874,7 @@ data class SettingsValues(
     val multiframeRextureNativeRgb: Boolean = true,
     /** Rexturation (Rexture's detail fit, native rx_fit pass; on by default): merged image, so it is in the DNG and the JPEG. */
     val multiframeRextureDetailRestore: Boolean = true,
+    val multiframeRextureLongFrame: Boolean = false,
     val multiframeTuning: MultiframeTuning = MultiframeTuning(),
     /** Per-lens multiframe tuning keyed by lens id (profile name); lenses without an entry use [multiframeTuning]. */
     val multiframeTuningByLens: Map<String, MultiframeTuning> = emptyMap(),

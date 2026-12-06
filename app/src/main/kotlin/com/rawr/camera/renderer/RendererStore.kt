@@ -36,6 +36,12 @@ internal data class BulkRenderState(
 }
 
 /** Coordinates renderer use cases under one native-operation lane. */
+/** Rawr 17U fork: the multi-lens camera's DNG names (RAWR_<stamp>_MULTI_<lens>.dng). */
+internal val MULTI_NAME = Regex("_MULTI_[0-9]+x")
+/** Its exposure compensation (_EVm15 = -1.5 EV) and manual exposure (_MAN: developed as taken, not metered). */
+private val MULTI_EV = Regex("_EV([mp])([0-9]+)")
+private const val MULTI_MANUAL = "_MAN"
+
 internal class RendererStore private constructor(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lane = Mutex()
@@ -106,7 +112,11 @@ internal class RendererStore private constructor(private val context: Context) {
         if (bulk.value.running || items.isEmpty()) return
         bulkCancelled = false
         mutableBulk.value = BulkRenderState(total = items.size, current = items.first().second)
+        // Rawr 17U fork: the service stays up for the whole batch (RendererService.hold), started now, while the app is
+        // still in front; a later start from the background is refused and that DNG got no JPEG.
+        val held = runCatching { RendererService.hold(context) }.isSuccess
         scope.launch {
+          try {
             for ((uri, name) in items) {
                 if (bulkCancelled) break
                 mutableBulk.update { it.copy(current = name) }
@@ -125,6 +135,9 @@ internal class RendererStore private constructor(private val context: Context) {
                 }
             }
             mutableBulk.update { it.copy(current = null) }
+          } finally {
+            if (held) runCatching { RendererService.release(context) }
+          }
         }
     }
 
@@ -189,7 +202,11 @@ internal class RendererStore private constructor(private val context: Context) {
         val ext = provenance?.optJSONObject("extensions")
         val embedded = ext?.optString("com.rawrcam.processing.recipe.v1")
         val original = job.original.ifBlank { embedded.orEmpty() }
-            .ifBlank { RendererRecipe.encode(RendererRecipe.neutral(library)) }
+            .ifBlank {
+                // Rawr 17U fork: a multi-lens DNG starts from the camera's settings, as its photos do.
+                if (MULTI_NAME.containsMatchIn(job.name)) RendererRecipe.encode(library.copy(captureModeId = "photo"))
+                else RendererRecipe.encode(RendererRecipe.neutral(library))
+            }
         val resolved = ext?.optString("com.rawrcam.processing.resolved.v1")?.takeIf { it.isNotBlank() }?.let(::JSONObject)
         val frame = ext?.optString("com.rawrcam.processing.frame.v1")?.takeIf { it.isNotBlank() }?.let(::JSONObject)
         // Rawr 17U fork: a float DNG from another app (LOFIC) has no capture gain
@@ -198,7 +215,11 @@ internal class RendererStore private constructor(private val context: Context) {
         // 64x gain limit), the renderer meters the gain from the scene key
         // (RendererJni), and local tone mapping holds its range: a global lift
         // alone pushed the window several stops past white.
-        val floatDng = if (!rawr && resolved == null) FloatDngInfo.read(repository.source(job))?.takeIf { it.loficLike } else null
+        // The multi-lens camera's DNGs (DngCreator, one frame per lens) are developed like the main camera's photos:
+        // the user's own settings (not the neutral import recipe), and the gain and the shadow lift metered from
+        // the DNG (LOW ISO auto exposure gives the three lenses one exposure). The LOFIC treatment (3 EV local tone) gave them an HDR look.
+        val multi = !rawr && resolved == null && MULTI_NAME.containsMatchIn(job.name)
+        val floatDng = if (!rawr && resolved == null && !multi) FloatDngInfo.read(repository.source(job))?.takeIf { it.loficLike } else null
         val frozen = JSONObject(original).apply {
             put("aePostGain", resolved?.optDouble("aePostGain", 1.0)
                 ?: floatDng?.baselineExposure?.let { Math.pow(2.0, it.coerceIn(-8.0, 6.0)) } ?: 1.0)
@@ -207,12 +228,32 @@ internal class RendererStore private constructor(private val context: Context) {
                     .put("shadowsEv", FLOAT_DNG_SHADOWS_EV).put("highlightsEv", FLOAT_DNG_HIGHLIGHTS_EV))
             // Its NoiseProfile (LOFIC writes one) drives the profiled denoise: on by default.
             if (floatDng != null) put("denoiseEnabled", true)
+            if (multi) {
+                // Manual exposure stays as taken; auto is brought to the camera's key, with its EV and night look.
+                put("meterSceneKey", !job.name.contains(MULTI_MANUAL))
+                put("meterSceneKeyNight", library.rawrAe.nightLook.nativeId)
+                MULTI_EV.find(job.name)?.let { m ->
+                    put("meterSceneKeyEv", (if (m.groupValues[1] == "m") -1.0 else 1.0) * m.groupValues[2].toInt() / 10.0)
+                }
+                // One frame per lens needs the profiled denoise even when the camera's own is off (its photos are
+                // multiframe): on, at the import's default strength unless the camera's is on.
+                if (!optBoolean("denoiseEnabled", false)) {
+                    val defaults = JSONObject(RendererRecipe.encode(RendererRecipe.neutral(library)))
+                    for (key in listOf("denoiseStrength", "denoiseDetail", "denoiseLuma", "denoiseScales"))
+                        if (defaults.has(key)) put(key, defaults.get(key))
+                    put("denoiseEnabled", true)
+                }
+                if (library.photoToneMapping == com.rawr.camera.settings.model.PhotoToneMapping.Local)
+                    put("localToneShadowsEv", library.localToneShadowsEv.toDouble())
+                else put("adaptiveToneMode", library.autoKeyExposure.name)
+            }
             resolved?.optJSONObject("tonemap")?.optJSONObject("adaptiveTone")?.let { put("adaptiveTone", it) }
             resolved?.optJSONObject("tonemap")?.optJSONObject("localTone")?.let { put("localTone", it) }
             put("timestampNs", frame?.optLong("timestampNs", 1_000_000_000) ?: 1_000_000_000)
             if (frame != null) put("resolvedFrame", frame)
             // The recipe's mode is the capture's; drafts re-encode autoKeyExposure from the editor settings.
-            optString("autoKeyExposure").takeIf { it.isNotBlank() }?.let { put("capturedAutoKeyExposure", it) }
+            // (Not for a multi-lens DNG: the camera did not meter it, the Renderer does.)
+            if (!multi) optString("autoKeyExposure").takeIf { it.isNotBlank() }?.let { put("capturedAutoKeyExposure", it) }
         }.toString().let(assets::resolve)
         RendererRecipe.decode(frozen, library) // Validate before the editor is composed.
         val draft = assets.resolve(RendererRecipe.startingDraft(frozen, library,

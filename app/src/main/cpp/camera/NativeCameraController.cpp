@@ -1,6 +1,7 @@
 #include "camera/NativeCameraController.h"
 #include "camera/JavaCameraDriver.h"
 #include "capture/BurstLimits.h"
+#include "capture/multiframe/MergeExposure.h"
 
 #include <android/log.h>
 #include <camera/NdkCameraMetadataTags.h>
@@ -326,13 +327,33 @@ struct NativeCameraController::Impl final : CameraEventSink {
         startLocked(lock);
     }
 
+    // Rawr 17U fork, lens switch while recording: each lens's RAW size, read once per profile from the camera
+    // characteristics, so the app can tell at once whether a lens fills the recording (rawSizesMutex only).
+    mutable std::mutex rawSizesMutex;
+    std::map<std::string, std::pair<uint32_t, uint32_t>> rawSizes;
+    std::string rawSizesKey;  // guarded by mutex
+    std::optional<std::pair<uint32_t, uint32_t>> lensRawSize(const std::string& id) const {
+        std::lock_guard<std::mutex> guard(rawSizesMutex);
+        const auto it = rawSizes.find(id);
+        if (it == rawSizes.end()) return std::nullopt;
+        return it->second;
+    }
+
     void publishProfileLocked() {
+        const std::string sizesKey = profile.id + "#" + std::to_string(profile.lenses.size());
+        if (sizesKey != rawSizesKey) {
+            std::map<std::string, std::pair<uint32_t, uint32_t>> sizes;
+            for (const auto& lens : profile.lenses)
+                if (const auto size = deviceSession.negotiatedRawSize(lens)) sizes[lens.lensId] = *size;
+            if (!sizes.empty()) rawSizesKey = sizesKey;  // none read (no camera manager yet): try again next time
+            std::lock_guard<std::mutex> guard(rawSizesMutex);
+            rawSizes = std::move(sizes);
+        }
         control.capabilities.cameraProfileId = profile.id;
         control.capabilities.profileLenses.clear();
-        control.capabilities.profileLensGroups.clear();
         for (const auto& lens : profile.lenses) {
-            control.capabilities.profileLenses.emplace_back(lens.lensId, lens.lensId);
-            control.capabilities.profileLensGroups.push_back(lensOpticalGroup(lens));
+            control.capabilities.profileLenses.push_back(
+                {lens.lensId, lens.lensId, lens.cameraId, lens.physicalCameraId, lensOpticalGroup(lens)});
         }
     }
 
@@ -724,6 +745,38 @@ struct NativeCameraController::Impl final : CameraEventSink {
         }
         if (submitted) *submitted = *pair;
         return true;
+    }
+    bool captureRextureLongFrames(uint64_t requestId, const metadata::FrameMetadataSnapshot& base, uint32_t count) {
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto& context = deviceSession.cameraContext();
+        const auto& caps = control.capabilities;
+        if (!requestId || count == 0u || count > capture::multiframe::kMaxRextureLongFrames ||
+            !active || control.videoMode || !deviceSession.session() || !deviceSession.request() ||
+            deviceSession.hasCaptureStream() || !caps.manualExposureSupported || !context || !base.cameraContext ||
+            context->cameraContextGeneration != base.cameraContext->cameraContextGeneration ||
+            base.exposureTimeNs <= 0 || base.sensitivity <= 0)
+            return false;
+        const auto ceiling = std::min(kLongFrameMaxNs, caps.exposureTimeMaxNs);
+        const double target = std::min(double(ceiling), 4.0 * double(base.exposureTimeNs));
+        if (target < double(caps.exposureTimeMinNs) ||
+            target < capture::multiframe::kRextureLongFrameMinRatio * double(base.exposureTimeNs))
+            return false;
+
+        auto requestIso = base.aeMode == ACAMERA_CONTROL_AE_MODE_OFF ? base.requestedSensitivity : std::nullopt;
+        if (!requestIso) {
+            const auto ratio = results.sensitivityReportedPerRequest();
+            if (!ratio && deviceSession.sensorModeOverridden()) return false;
+            const double iso = double(base.sensitivity) / ratio.value_or(1.0);
+            if (!std::isfinite(iso) || iso < 1.0 || iso > double(caps.sensitivityMax) + 0.5) return false;
+            requestIso = static_cast<int32_t>(std::lround(iso));
+        }
+        if (*requestIso < caps.sensitivityMin || *requestIso > caps.sensitivityMax) return false;
+        const int64_t shutter = static_cast<int64_t>(target);
+        const std::vector<CameraRequestPipeline::BracketExposure> exposures(count, {shutter, *requestIso});
+        const bool sent = requests.captureBracket(deviceSession.session(), deviceSession.request(), control, exposures, requestId);
+        diag("CAMERA_REXTURE_LONG_FRAME sent=" + std::to_string(sent ? 1 : 0) + " tag=" + std::to_string(requestId) +
+             " count=" + std::to_string(count) + " exposureNs=" + std::to_string(shutter) + " iso=" + std::to_string(*requestIso));
+        return sent;
     }
     std::optional<double> longFrameRoomEv() const {
         std::lock_guard<std::mutex> lock(mutex);
@@ -2754,6 +2807,9 @@ void NativeCameraController::setAccessRoute(const std::string& route) {
     impl_->accessRoute = route.empty() ? "direct" : route;
 }
 CameraControlState NativeCameraController::controlState() const { return impl_->getControlState(); }
+std::optional<std::pair<uint32_t, uint32_t>> NativeCameraController::lensRawSize(const std::string& lensId) const {
+    return impl_->lensRawSize(lensId);
+}
 std::optional<double> NativeCameraController::longFrameRoomEv() const { return impl_->longFrameRoomEv(); }
 std::optional<NativeCameraController::LongExposure> NativeCameraController::deferredCaptureExposure() const {
     return impl_->deferredCaptureExposure();
@@ -2784,6 +2840,9 @@ bool NativeCameraController::captureLongExposure(uint64_t requestId, LongExposur
 bool NativeCameraController::longFramesWorthwhile() const {
     const auto room = impl_->longFrameRoomEv();
     return !room || *room >= Impl::kMinLongFrameGainEv;
+}
+bool NativeCameraController::captureRextureLongFrames(uint64_t requestId, const metadata::FrameMetadataSnapshot& base, uint32_t count) {
+    return impl_->captureRextureLongFrames(requestId, base, count);
 }
 int NativeCameraController::videoRotationDegrees(int deviceRotationDegrees) const {
     std::lock_guard<std::mutex> lock(impl_->mutex);

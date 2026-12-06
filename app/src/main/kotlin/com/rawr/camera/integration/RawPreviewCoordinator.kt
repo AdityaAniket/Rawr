@@ -289,6 +289,9 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
 
     /** Semantic UI lens ID only; camera-ID/geometry mapping is native-owned. */
     fun selectLens(lensId: String) = postNative { native.selectLens(nativeHandle, lensId) }
+    /** Rawr 17U fork: a lens switch while recording needs a RAW that fills the recording (Open Gate: not the tele). */
+    fun videoLensFits(lensId: String): Boolean =
+        if (synchronized(this) { closed }) true else native.videoLensFits(nativeHandle, lensId)
 
     /**
      * Rawr 17U fork: the main camera's lens (named "1x ..." or "23mm ..."), for a first start with no lens used
@@ -328,8 +331,8 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
 
 
     /** Frames frozen; more than maxFrames when native folded the long frames into the burst. */
-    fun prepareExperimentalMultiframe(maxFrames: Int, longFrames: Int = 0): Int =
-        native.prepareExperimentalMultiframe(nativeHandle, maxFrames.coerceIn(2, 90), longFrames.coerceIn(0, 88))
+    fun prepareExperimentalMultiframe(maxFrames: Int, longFrames: Int = 0, rextureLongFrame: Boolean = false): Int =
+        native.prepareExperimentalMultiframe(nativeHandle, maxFrames.coerceIn(2, 90), longFrames.coerceIn(0, 88), rextureLongFrame)
 
     fun cancelPreparedMultiframeCapture() = native.cancelPreparedMultiframeCapture(nativeHandle)
 
