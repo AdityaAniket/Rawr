@@ -23,7 +23,6 @@ enum class DngCompression : std::uint8_t {
     LosslessJpeg = 0,  // DNG Compression=7, default: ~40-60% smaller files.
     Uncompressed = 1,  // DNG Compression=1, legacy layout.
     Linear16 = 2,      // Processed 16-bit Linear DNG (Photometric=34892 LinearRaw, Compression=7 LJPEG).
-    Linear32f = 3,     // Processed 32-bit IEEE Float Linear DNG (SampleFormat=3, Compression=1).
 };
 
 struct DngCaptureContext {
@@ -76,7 +75,8 @@ struct DngCaptureContext {
     // the legacy byte layout. Wired to the capture settings UI (follow-up);
     // JNI still constructs the default until then.
     DngCompression compression = DngCompression::LosslessJpeg;
-    // Optional processed scene-linear RGBA16F payload for DngCompression::Linear16.
+    // Pre-converted 16-bit RGB payload (direct from GPU readback) or RGBA16F fallback.
+    std::shared_ptr<const std::vector<uint8_t>> linearRgb16;
     std::shared_ptr<const std::vector<uint8_t>> linearRgba16f;
     uint32_t linearWidth = 0;
     uint32_t linearHeight = 0;

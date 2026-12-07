@@ -45,6 +45,7 @@
 #include "develop/render/StillImageRenderer.h"
 #include "diagnostics/logging/RuntimeTraceRecorder.h"
 #include "encoding/dng/DngCaptureWriter.h"
+#include "encoding/dng/DngPixelPayload.h"
 #include "encoding/SoftwareName.h"
 #include "encoding/jpeg/JpegPublicDescription.h"
 #include "encoding/jpeg/JpegCaptureWriter.h"
@@ -136,7 +137,7 @@ void MfsrCaptureJob::runStages(Published& published) {
         }
     } durableGuard{work->awaitDurable};
     auto baseDng = std::move(work->baseDng);
-    if (baseDng.compression == encoding::dng::DngCompression::Linear16 || baseDng.compression == encoding::dng::DngCompression::Linear32f) {
+    if (baseDng.compression == encoding::dng::DngCompression::Linear16) {
         baseDng.compression = encoding::dng::DngCompression::LosslessJpeg;
     }
     auto mergedDng = std::move(work->mergedDng);
@@ -199,7 +200,7 @@ void MfsrCaptureJob::runStages(Published& published) {
     const bool jpegRequested = work->jpegRequested && !stripMode;
     const bool wantLinearMergedDng =
         mergedDng.outputFd.valid() && !stripMode &&
-        (mergedDng.compression == encoding::dng::DngCompression::Linear16 || mergedDng.compression == encoding::dng::DngCompression::Linear32f);
+        mergedDng.compression == encoding::dng::DngCompression::Linear16;
     const bool runDevelopPipeline = jpegRequested || wantLinearMergedDng;
     // A frame split only to fit memory (<= 56 MP) still gets its JPEG: the stitched CFA is on the CPU at full size and
     // develops like a single still once the arena is released. Larger frames (vivo 200 MP) stay DNG-only.
@@ -1137,7 +1138,7 @@ void MfsrCaptureJob::runStages(Published& published) {
                 // texture, so the single-frame profile is never used.
                 renderedContext.denoiseStrength = 0.0f;
                 outputInfo.chromaDenoiseLabel = "off";
-                if (mergedJpeg.develop.multiframeChromaDenoise || wantLinearMergedDng) {
+                if (mergedJpeg.develop.multiframeChromaDenoise) {
                     const auto& n = mergeResult->estimatedNoise;
                     // HDR+ Quality reports the frames' worth of averaging the merged image got: frames gated out of moving
                     // tiles do not lower the noise there. Rexture divides by the burst, but at most by
@@ -1153,22 +1154,12 @@ void MfsrCaptureJob::runStages(Published& published) {
                             : float(std::clamp<std::uint32_t>(mergeResult->frameCount, 1u, kRextureChromaModelFrames));
                     // Rawr 17U fork: the fit is in the reference's units; a scaled output (s) has variance s a y + s^2 b.
                     const float outScale = std::exp2(-mergeResult->outputScaleEv);
-                    float a = .5f * (n.slopeBySite[1] + n.slopeBySite[2]) / frames * outScale;
-                    float b = .5f * (n.offsetBySite[1] + n.offsetBySite[2]) / frames * outScale * outScale;
-                    bool haveNoise = mergeResult->noiseEstimated && std::isfinite(a) && a > 0.0f &&
-                                     std::isfinite(b) && b >= 0.0f;
-                    if (!haveNoise && wantLinearMergedDng) {
-                        float profA = 0.0f, profB = 0.0f;
-                        if (develop::rendered::resolveDenoiseNoise(job->referenceMetadata, profA, profB)) {
-                            a = profA / frames * outScale;
-                            b = profB / frames * outScale * outScale;
-                            haveNoise = std::isfinite(a) && a > 0.0f && std::isfinite(b) && b >= 0.0f;
-                        }
-                    }
-                    if (haveNoise) {
+                    const float a = .5f * (n.slopeBySite[1] + n.slopeBySite[2]) / frames * outScale;
+                    const float b = .5f * (n.offsetBySite[1] + n.offsetBySite[2]) / frames * outScale * outScale;
+                    if (mergeResult->noiseEstimated && std::isfinite(a) && a > 0.0f && std::isfinite(b) && b >= 0.0f) {
                         renderedContext.denoiseStrength = 1.0f;
                         renderedContext.denoiseDetail = 1.0f;
-                        renderedContext.denoiseForceY = wantLinearMergedDng ? 0.20f : 0.0f;
+                        renderedContext.denoiseForceY = 0.0f;
                         // 5 wavelet scales (about 1 to 32 px), not 7: the 64 and 128 px scales cost about half the denoise
                         // (12 MP on the Mac: 142 -> 69 ms) and change nothing visible on 2-4 frame ISO 700-1300 bursts (large
                         // flat areas 2-5 % more colour variation, chart noise within 3 %, colour kept and edges slightly better).
@@ -1277,10 +1268,10 @@ void MfsrCaptureJob::runStages(Published& published) {
                     }
                 }
                 if (wantLinearMergedDng && !mergedStarted && !mergedPublished && mergedFrame) {
-                    if (renderedDone->success && rendered.linearDngPixelData() && rendered.linearDngPixelBytes() > 0) {
-                        const auto* bytes = static_cast<const uint8_t*>(rendered.linearDngPixelData());
-                        mergedDng.linearRgba16f = std::make_shared<std::vector<uint8_t>>(
-                            bytes, bytes + rendered.linearDngPixelBytes());
+                    if (renderedDone->success && rendered.linearDngPixelData() &&
+                        rendered.linearDngPixelBytes() >= size_t(renderedDone->width) * renderedDone->height * 8u) {
+                        mergedDng.linearRgb16 = rawrcam::encoding::dng::convertRgba16fToLinearRgb16(
+                            rendered.linearDngPixelData(), renderedDone->width, renderedDone->height, whiteBalanceRgb);
                         mergedDng.linearWidth = renderedDone->width;
                         mergedDng.linearHeight = renderedDone->height;
                         mergedDng.linearWhiteBalanceRgb = whiteBalanceRgb;

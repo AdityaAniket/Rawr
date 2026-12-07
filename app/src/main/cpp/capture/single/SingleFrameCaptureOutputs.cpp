@@ -69,7 +69,7 @@ bool SingleFrameCaptureOutputs::startLinearDng(std::shared_ptr<const imaging::Ra
                                                std::shared_ptr<const std::vector<uint8_t>> linearRgba16f,
                                                uint32_t width, uint32_t height, std::array<float, 3> wbRgb) {
     if (dng_) {
-        dng_->linearRgba16f = std::move(linearRgba16f);
+        dng_->linearRgb16 = std::move(linearRgba16f);
         dng_->linearWidth = width;
         dng_->linearHeight = height;
         dng_->linearWhiteBalanceRgb = wbRgb;

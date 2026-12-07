@@ -10,6 +10,7 @@
 
 #include "develop/HotPixelConceal.h"
 #include "develop/render/DenoiseProfile.h"
+#include "encoding/dng/DngPixelPayload.h"
 #include "geometry/OrientationTransform.h"
 #include "vulkan/VulkanDispatch.h"
 
@@ -64,20 +65,12 @@ bool SingleFrameCaptureDevelop::start(const std::shared_ptr<const rawrcam::imagi
         // DNG writer is never mutated; without a map the demosaic reads
         // the shared bytes directly (no copy).
         std::shared_ptr<const std::vector<uint8_t>> demosaicRaw(capturedHandle, &captured.raw16);
-        if (!captured.raw16.empty() &&
-            captured.raw16.size() == static_cast<std::size_t>(captured.width) * captured.height * sizeof(uint16_t)) {
+        if (!captured.metadata.hotPixelMap.empty() && !captured.raw16.empty()) {
             auto concealed = std::make_shared<std::vector<uint8_t>>(captured.raw16);
-            std::size_t fixed = 0;
-            if (!captured.metadata.hotPixelMap.empty()) {
-                fixed = develop::concealHotPixelsInPackedRaw16(
-                    *concealed, captured.width, captured.height, captured.metadata.hotPixelMap);
-            }
-            const uint32_t blackApprox = static_cast<uint32_t>(std::max(0.0f, captured.metadata.blackLevelPhysicalRggb[0]));
-            const auto cleaned = develop::cleanupSensorOutliersAndRowBandingInPackedRaw16(
-                *concealed, captured.width, captured.height, blackApprox);
+            const std::size_t fixed = develop::concealHotPixelsInPackedRaw16(
+                *concealed, captured.width, captured.height, captured.metadata.hotPixelMap);
             emit("HOT_PIXEL_CONCEAL requestId=" + std::to_string(captured.requestId) + " fixed=" +
-                 std::to_string(fixed) + " outliers=" + std::to_string(cleaned.hotPixelsFixed) +
-                 " rowsDebanded=" + std::to_string(cleaned.rowsDebanded));
+                 std::to_string(fixed) + " reported=" + std::to_string(captured.metadata.hotPixelMap.size() / 2));
             demosaicRaw = std::move(concealed);
         }
 
@@ -243,9 +236,9 @@ std::optional<SingleFrameDevelopResult> SingleFrameCaptureDevelop::pollCompletio
                                                      renderer_.gainmapHeight()};
     std::shared_ptr<const std::vector<uint8_t>> linearRgba16f;
     if (context_ && context_->linearDngReadback && done->success && renderer_.linearDngPixelData() &&
-        renderer_.linearDngPixelBytes() > 0) {
-        const auto* bytes = static_cast<const uint8_t*>(renderer_.linearDngPixelData());
-        linearRgba16f = std::make_shared<std::vector<uint8_t>>(bytes, bytes + renderer_.linearDngPixelBytes());
+        renderer_.linearDngPixelBytes() >= size_t(done->width) * done->height * 8u) {
+        linearRgba16f = rawrcam::encoding::dng::convertRgba16fToLinearRgb16(
+            renderer_.linearDngPixelData(), done->width, done->height, context_->whiteBalanceRgb);
     }
     return SingleFrameDevelopResult{std::move(*done), context_, pixels, demosaicMs_, demosaicSetupMs_,
                                     std::move(linearRgba16f)};

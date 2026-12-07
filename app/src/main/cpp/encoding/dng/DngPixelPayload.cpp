@@ -1,13 +1,15 @@
 #include "encoding/dng/DngPixelPayload.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 namespace rawrcam::encoding::dng {
 namespace {
-inline float halfToFloat(uint16_t h) noexcept {
+float computeHalfToFloat(uint16_t h) noexcept {
     const uint32_t sign = uint32_t(h & 0x8000u) << 16;
     const uint32_t exp = (h >> 10) & 0x1Fu;
     const uint32_t mant = h & 0x03FFu;
@@ -26,25 +28,87 @@ inline float halfToFloat(uint16_t h) noexcept {
             fBits = sign | (e << 23) | (m << 13);
         }
     } else if (exp == 31u) {
-        fBits = sign | 0x7F800000u | (mant << 13);
+        return 0.0f;  // Clamp Inf/NaN to 0 at LUT build time
     } else {
         fBits = sign | ((exp + (127u - 15u)) << 23) | (mant << 13);
     }
     float out = 0.0f;
     std::memcpy(&out, &fBits, sizeof(out));
-    return out;
+    return (out > 0.0f && std::isfinite(out)) ? out : 0.0f;
+}
+
+const std::array<float, 65536>& halfToFloatLut() noexcept {
+    static const auto* lut = [] {
+        auto* table = new std::array<float, 65536>{};
+        for (uint32_t i = 0; i < 65536u; ++i) {
+            (*table)[i] = computeHalfToFloat(static_cast<uint16_t>(i));
+        }
+        return table;
+    }();
+    return *lut;
 }
 
 inline uint16_t floatToUint16(float v) noexcept {
-    if (!std::isfinite(v) || v <= 0.0f) return 0u;
+    if (v <= 0.0f) return 0u;
     if (v >= 65535.0f) return 65535u;
     return static_cast<uint16_t>(v + 0.5f);
 }
+
+void convertRange(const uint16_t* src, uint16_t* dst, size_t startPixel, size_t endPixel,
+                  const float scale[3], const float* lut) noexcept {
+    for (size_t i = startPixel; i < endPixel; ++i) {
+        const size_t s = i * 4u;
+        const size_t d = i * 3u;
+        dst[d + 0u] = floatToUint16(lut[src[s + 0u]] * scale[0]);
+        dst[d + 1u] = floatToUint16(lut[src[s + 1u]] * scale[1]);
+        dst[d + 2u] = floatToUint16(lut[src[s + 2u]] * scale[2]);
+    }
+}
 }  // namespace
+
+std::shared_ptr<std::vector<uint8_t>> convertRgba16fToLinearRgb16(
+    const void* rgba16f, uint32_t width, uint32_t height,
+    const std::array<float, 3>& whiteBalanceRgb) {
+    if (!rgba16f || width == 0 || height == 0) return nullptr;
+    const size_t pixelCount = size_t(width) * size_t(height);
+    float scale[3]{65535.0f, 65535.0f, 65535.0f};
+    for (int c = 0; c < 3; ++c) {
+        const float wb = whiteBalanceRgb[size_t(c)];
+        if (std::isfinite(wb) && wb > 1.0e-6f) {
+            scale[c] = 65535.0f / wb;
+        }
+    }
+    auto out = std::make_shared<std::vector<uint8_t>>(pixelCount * 6u);
+    const auto* src = static_cast<const uint16_t*>(rgba16f);
+    auto* dst = reinterpret_cast<uint16_t*>(out->data());
+    const float* lut = halfToFloatLut().data();
+
+    const uint32_t hw = std::thread::hardware_concurrency();
+    const uint32_t threads = (pixelCount >= 250000u && hw > 1u) ? std::min<uint32_t>(6u, hw) : 1u;
+    if (threads == 1u) {
+        convertRange(src, dst, 0u, pixelCount, scale, lut);
+        return out;
+    }
+    std::vector<std::thread> workers;
+    workers.reserve(threads - 1u);
+    const size_t chunk = (pixelCount + threads - 1u) / threads;
+    for (uint32_t t = 0; t + 1u < threads; ++t) {
+        const size_t b = size_t(t) * chunk;
+        const size_t e = std::min(pixelCount, b + chunk);
+        workers.emplace_back([src, dst, b, e, scale, lut]() {
+            convertRange(src, dst, b, e, scale, lut);
+        });
+    }
+    const size_t lastB = size_t(threads - 1u) * chunk;
+    if (lastB < pixelCount) {
+        convertRange(src, dst, lastB, pixelCount, scale, lut);
+    }
+    for (auto& w : workers) w.join();
+    return out;
+}
 
 bool bindDngPixelPayload(TinyDngWriteParams& p, const rawrcam::imaging::RawSnapshot& frame,
                          DngCompression compression, std::string* error) {
-    // --- Pixels (tighten stride when padded) ---
     const uint64_t tightRow = uint64_t(frame.width) * 2u;
     if (frame.packedRowStrideBytes == tightRow) {
         p.pixelData = frame.raw16.data();
@@ -67,7 +131,6 @@ bool bindDngPixelPayload(TinyDngWriteParams& p, const rawrcam::imaging::RawSnaps
         return false;
     }
 
-    // --- Image + options ---
     tinydng_write_image& img = p.image;
     img.width = frame.width;
     img.height = frame.height;
@@ -103,91 +166,51 @@ bool bindLinearDngPixelPayload(TinyDngWriteParams& p, const DngCaptureContext& c
                                std::string* error) {
     const uint32_t width = captureContext.linearWidth;
     const uint32_t height = captureContext.linearHeight;
-    if (!captureContext.linearRgba16f || width == 0 || height == 0) {
-        if (error) *error = "missing linear DNG RGBA16F buffer";
+    if (width == 0 || height == 0) {
+        if (error) *error = "invalid linear DNG geometry";
         return false;
     }
     const size_t pixelCount = size_t(width) * size_t(height);
-    if (captureContext.linearRgba16f->size() < pixelCount * 8u) {
-        if (error) *error = "linear DNG RGBA16F buffer smaller than geometry";
+    if (captureContext.linearRgb16 && captureContext.linearRgb16->size() >= pixelCount * 6u) {
+        p.pixelData = captureContext.linearRgb16->data();
+        p.pixelBytes = pixelCount * 6u;
+    } else if (captureContext.linearRgba16f && captureContext.linearRgba16f->size() >= pixelCount * 8u) {
+        auto converted = convertRgba16fToLinearRgb16(
+            captureContext.linearRgba16f->data(), width, height, captureContext.linearWhiteBalanceRgb);
+        p.packedPixels = std::move(*converted);
+        p.pixelData = p.packedPixels.data();
+        p.pixelBytes = p.packedPixels.size();
+    } else {
+        if (error) *error = "missing linear DNG pixel buffer";
         return false;
     }
 
-    const bool isFloat32 = captureContext.compression == DngCompression::Linear32f;
-    const float mul = isFloat32 ? 1.0f : 65535.0f;
-    float scale[3]{mul, mul, mul};
-    for (int c = 0; c < 3; ++c) {
-        const float wb = captureContext.linearWhiteBalanceRgb[size_t(c)];
-        if (std::isfinite(wb) && wb > 1.0e-6f) {
-            scale[c] = mul / wb;
-        }
-    }
-
-    const auto* src = reinterpret_cast<const uint16_t*>(captureContext.linearRgba16f->data());
     tinydng_write_image& img = p.image;
     img.width = width;
     img.height = height;
     img.samples_per_pixel = 3;
+    img.bits_per_sample = 16;
     img.photometric = 34892;  // LinearRaw
+    img.data = p.pixelData;
+    img.data_size = p.pixelBytes;
     img.cfa = &p.cfa;
     img.raw = &p.raw;
     img.exif = &p.exif;
+
     p.options.big_endian = 0;
     p.options.as_dng = 1;
-
-    if (isFloat32) {
-        p.packedPixels.resize(pixelCount * 12u);
-        auto* dst = reinterpret_cast<float*>(p.packedPixels.data());
-        for (size_t i = 0; i < pixelCount; ++i) {
-            const size_t s = i * 4u;
-            const size_t d = i * 3u;
-            for (int c = 0; c < 3; ++c) {
-                const float v = halfToFloat(src[s + size_t(c)]) * scale[c];
-                dst[d + size_t(c)] = (std::isfinite(v) && v > 0.0f) ? v : 0.0f;
-            }
-        }
-        p.pixelData = p.packedPixels.data();
-        p.pixelBytes = p.packedPixels.size();
-        img.bits_per_sample = 32;
-        img.sample_format = TINYDNG_SAMPLEFORMAT_IEEEFP;
-        img.data = p.pixelData;
-        img.data_size = p.pixelBytes;
-        p.options.compression = 1;  // Uncompressed IEEE float
-        p.tiling.tile_width = 0;
-        p.tiling.tile_length = 0;
-        const uint32_t rowBytes = width * 12u;
-        p.tiling.rows_per_strip = std::max<uint32_t>(1u, 65536u / rowBytes);
-        if (p.tiling.rows_per_strip > height) p.tiling.rows_per_strip = height;
-    } else {
-        p.packedPixels.resize(pixelCount * 6u);
-        auto* dst = reinterpret_cast<uint16_t*>(p.packedPixels.data());
-        for (size_t i = 0; i < pixelCount; ++i) {
-            const size_t s = i * 4u;
-            const size_t d = i * 3u;
-            dst[d + 0u] = floatToUint16(halfToFloat(src[s + 0u]) * scale[0]);
-            dst[d + 1u] = floatToUint16(halfToFloat(src[s + 1u]) * scale[1]);
-            dst[d + 2u] = floatToUint16(halfToFloat(src[s + 2u]) * scale[2]);
-        }
-        p.pixelData = p.packedPixels.data();
-        p.pixelBytes = p.packedPixels.size();
-        img.bits_per_sample = 16;
-        img.sample_format = TINYDNG_SAMPLEFORMAT_UINT;
-        img.data = p.pixelData;
-        img.data_size = p.pixelBytes;
-        p.options.compression = 7;  // Lossless JPEG (supports spp=3)
-        p.options.ljpeg_predictor = 1;
-        p.tiling.tile_width = kLjpegTileSize;
-        p.tiling.tile_length = kLjpegTileSize;
-        p.tiling.rows_per_strip = 0;
-    }
+    p.options.compression = 7;  // Lossless JPEG (supports spp=3)
+    p.options.ljpeg_predictor = 1;
+    p.tiling.tile_width = kLjpegTileSize;
+    p.tiling.tile_length = kLjpegTileSize;
+    p.tiling.rows_per_strip = 0;
     return true;
 }
 
 tinydng_status writeTinyDngPayload(tinydng_writer* writer, const TinyDngWriteParams& params, tinydng_error* err) {
     const uint32_t width = params.image.width, height = params.image.height;
     const uint32_t spp = params.image.samples_per_pixel ? params.image.samples_per_pixel : 1u;
-    const uint32_t bps = params.image.bits_per_sample ? params.image.bits_per_sample : 16u;
-    const uint64_t bpp = uint64_t(spp) * (bps / 8u);
+    const uint64_t bpp = uint64_t(spp) * 2u;
     const uint64_t tightRow = uint64_t(width) * bpp;
     tinydng_status st = TINYDNG_OK;
     if (params.tiling.tile_width > 0u && params.tiling.tile_length > 0u) {

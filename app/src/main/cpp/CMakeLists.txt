@@ -453,6 +453,8 @@ target_sources(rawrcam_encoding PRIVATE ../../../../native/libjpeg-turbo/src/spn
 set_source_files_properties(../../../../native/libjpeg-turbo/src/spng/spng.c PROPERTIES COMPILE_OPTIONS "-w;-O3")
 target_include_directories(rawrcam_encoding PRIVATE ../../../../native/libjpeg-turbo/src/spng)
 target_link_libraries(rawrcam_encoding PUBLIC rawrcam_dng_capture PRIVATE z)
+target_compile_options(rawrcam_encoding PRIVATE -O3)
+target_compile_options(rawrcam_dng_capture PRIVATE -O3)
 # WarpRectilinear fit (geometry/LensDistortion.cpp).
 target_link_libraries(rawrcam_dng_capture PRIVATE rawrcam_geometry)
 
