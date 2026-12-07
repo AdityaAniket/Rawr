@@ -564,6 +564,7 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
         when (id) {
             "dng.uncompressed" -> 1
             "dng.linear16" -> 2
+            "dng.linear32f" -> 3
             else -> 0
         }
 

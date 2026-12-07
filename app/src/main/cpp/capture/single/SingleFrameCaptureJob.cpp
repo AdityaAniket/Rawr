@@ -27,7 +27,7 @@ uint64_t SingleFrameCaptureJob::requestRawStillCapture(encoding::dng::DngCapture
         return 0;
     }
     const bool jpegRequested = jpeg.output.outputFd.valid();
-    if (dng.compression == encoding::dng::DngCompression::Linear16 && !jpegRequested) {
+    if ((dng.compression == encoding::dng::DngCompression::Linear16 || dng.compression == encoding::dng::DngCompression::Linear32f) && !jpegRequested) {
         linearDngDevelopSpec_ = jpeg;
     } else {
         linearDngDevelopSpec_.reset();

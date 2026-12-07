@@ -47,6 +47,7 @@ object SettingsCatalog {
         dngCompressionChoices =
             listOf(
                 ChoiceCandidate("dng.linear16", "Linear DNG 16-bit (Processed)", "Demosaiced, denoised, lossless 16-bit linear RAW"),
+                ChoiceCandidate("dng.linear32f", "Linear DNG 32-bit Float (HDR)", "Uncompressed 32-bit IEEE float RGB, unlimited highlight headroom"),
                 ChoiceCandidate("dng.lossless", "Lossless", "Compressed CFA DNG, smaller files"),
                 ChoiceCandidate("dng.uncompressed", "Uncompressed", "Legacy CFA layout, largest files")
             ),

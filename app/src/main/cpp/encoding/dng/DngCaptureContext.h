@@ -23,6 +23,7 @@ enum class DngCompression : std::uint8_t {
     LosslessJpeg = 0,  // DNG Compression=7, default: ~40-60% smaller files.
     Uncompressed = 1,  // DNG Compression=1, legacy layout.
     Linear16 = 2,      // Processed 16-bit Linear DNG (Photometric=34892 LinearRaw, Compression=7 LJPEG).
+    Linear32f = 3,     // Processed 32-bit IEEE Float Linear DNG (SampleFormat=3, Compression=1).
 };
 
 struct DngCaptureContext {

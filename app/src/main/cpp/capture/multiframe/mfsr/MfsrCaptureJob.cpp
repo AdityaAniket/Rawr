@@ -136,7 +136,7 @@ void MfsrCaptureJob::runStages(Published& published) {
         }
     } durableGuard{work->awaitDurable};
     auto baseDng = std::move(work->baseDng);
-    if (baseDng.compression == encoding::dng::DngCompression::Linear16) {
+    if (baseDng.compression == encoding::dng::DngCompression::Linear16 || baseDng.compression == encoding::dng::DngCompression::Linear32f) {
         baseDng.compression = encoding::dng::DngCompression::LosslessJpeg;
     }
     auto mergedDng = std::move(work->mergedDng);
@@ -199,7 +199,7 @@ void MfsrCaptureJob::runStages(Published& published) {
     const bool jpegRequested = work->jpegRequested && !stripMode;
     const bool wantLinearMergedDng =
         mergedDng.outputFd.valid() && !stripMode &&
-        mergedDng.compression == encoding::dng::DngCompression::Linear16;
+        (mergedDng.compression == encoding::dng::DngCompression::Linear16 || mergedDng.compression == encoding::dng::DngCompression::Linear32f);
     const bool runDevelopPipeline = jpegRequested || wantLinearMergedDng;
     // A frame split only to fit memory (<= 56 MP) still gets its JPEG: the stitched CFA is on the CPU at full size and
     // develops like a single still once the arena is released. Larger frames (vivo 200 MP) stay DNG-only.

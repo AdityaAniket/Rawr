@@ -279,7 +279,10 @@ std::optional<TinyDngWriteParams> makeTinyDngWriteParams(const rawrcam::imaging:
         return std::nullopt;
     }
 
-    const bool isLinear16 = captureContext.compression == DngCompression::Linear16 &&
+    const bool isLinear32f = captureContext.compression == DngCompression::Linear32f &&
+                             captureContext.linearRgba16f && !captureContext.linearRgba16f->empty() &&
+                             captureContext.linearWidth > 0 && captureContext.linearHeight > 0;
+    const bool isLinear16 = (captureContext.compression == DngCompression::Linear16 || isLinear32f) &&
                             captureContext.linearRgba16f && !captureContext.linearRgba16f->empty() &&
                             captureContext.linearWidth > 0 && captureContext.linearHeight > 0;
 
@@ -318,7 +321,7 @@ std::optional<TinyDngWriteParams> makeTinyDngWriteParams(const rawrcam::imaging:
         raw.black_level[1] = 0;
         raw.black_level[2] = 0;
         raw.white_level_present = 1;
-        raw.white_level[0] = 65535;
+        raw.white_level[0] = isLinear32f ? 1 : 65535;
         raw.has_active_area = 1;
         raw.active_area[0] = 0;
         raw.active_area[1] = 0;

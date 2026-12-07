@@ -12,7 +12,7 @@ class SingleFrameCaptureOutputs final {
     void accept(encoding::dng::DngCaptureContext dng, JpegCaptureRequest jpeg, bool jpegRequested);
     const JpegCaptureRequest* jpegRequest() const { return jpeg_ ? &*jpeg_ : nullptr; }
     bool wantsLinearDng() const noexcept {
-        return dng_ && dng_->outputFd.valid() && dng_->compression == encoding::dng::DngCompression::Linear16;
+        return dng_ && dng_->outputFd.valid() && (dng_->compression == encoding::dng::DngCompression::Linear16 || dng_->compression == encoding::dng::DngCompression::Linear32f);
     }
     bool pending() const noexcept { return dng_.has_value() || jpeg_.has_value(); }
     bool busy() const noexcept { return pending() || dngWriter_.busy() || jpegWriter_.busy(); }

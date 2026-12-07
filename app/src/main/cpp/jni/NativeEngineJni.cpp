@@ -886,6 +886,8 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_rawr_camera_integration_NativePrevie
                        deviceMake, deviceModel, jString(env, dngDisplayName));
     dng.compression = dngCompression == 1 ? rawrcam::encoding::dng::DngCompression::Uncompressed
                     : dngCompression == 2 ? rawrcam::encoding::dng::DngCompression::Linear16
+                     : dngCompression == 3 ? rawrcam::encoding::dng::DngCompression::Linear32f
+                    : dngCompression == 3 ? rawrcam::encoding::dng::DngCompression::Linear32f
                                           : rawrcam::encoding::dng::DngCompression::LosslessJpeg;
     dng.processingRecipe = jString(env, captureRecipe);
     dng.gps = captureGps(env, gps);
@@ -930,6 +932,8 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_rawr_camera_integration_NativePrevie
         deviceModel, jString(env, baseDngDisplayName));
     base.compression = dngCompression == 1 ? rawrcam::encoding::dng::DngCompression::Uncompressed
                      : dngCompression == 2 ? rawrcam::encoding::dng::DngCompression::Linear16
+                     : dngCompression == 3 ? rawrcam::encoding::dng::DngCompression::Linear32f
+                    : dngCompression == 3 ? rawrcam::encoding::dng::DngCompression::Linear32f
                                            : rawrcam::encoding::dng::DngCompression::LosslessJpeg;
     base.sourceRole = "base";
     base.processingRecipe = jString(env, captureRecipe);
