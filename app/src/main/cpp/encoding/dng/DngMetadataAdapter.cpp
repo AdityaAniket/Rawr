@@ -427,7 +427,7 @@ std::optional<TinyDngWriteParams> makeTinyDngWriteParams(const rawrcam::imaging:
         raw.has_lens_info = 1;
     }
 
-    if (!isLinear16 && frame.metadata.sensorNoiseProfile.size() >= 8) {
+    if (frame.metadata.sensorNoiseProfile.size() >= 8) {
         const auto& n = frame.metadata.sensorNoiseProfile;
         std::array<std::array<double, 2>, 4> physical{};
         const auto assign = [&](int p0, int p1, int p2, int p3) {
@@ -456,6 +456,12 @@ std::optional<TinyDngWriteParams> makeTinyDngWriteParams(const rawrcam::imaging:
             for (auto& site : physical) {
                 site[0] *= (*captureContext.noiseVarianceScale)[0];
                 site[1] *= (*captureContext.noiseVarianceScale)[1];
+            }
+        }
+        if (isLinear16) {
+            for (auto& site : physical) {
+                site[0] *= 0.5;
+                site[1] *= 0.5;
             }
         }
         raw.noise_profile[0] = physical[0][0];

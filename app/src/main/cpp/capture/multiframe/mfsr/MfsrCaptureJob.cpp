@@ -37,6 +37,7 @@
 #include "color/FilmExposure.h"
 #include "color/WhiteBalance.h"
 #include "develop/DevelopContextBuilder.h"
+#include "develop/render/DenoiseProfile.h"
 #include "develop/demosaic/AmazeStillProcessor.h"
 #include "develop/demosaic/DualStillProcessor.h"
 #include "develop/demosaic/RcdStillProcessor.h"
@@ -1136,7 +1137,7 @@ void MfsrCaptureJob::runStages(Published& published) {
                 // texture, so the single-frame profile is never used.
                 renderedContext.denoiseStrength = 0.0f;
                 outputInfo.chromaDenoiseLabel = "off";
-                if (mergedJpeg.develop.multiframeChromaDenoise) {
+                if (mergedJpeg.develop.multiframeChromaDenoise || wantLinearMergedDng) {
                     const auto& n = mergeResult->estimatedNoise;
                     // HDR+ Quality reports the frames' worth of averaging the merged image got: frames gated out of moving
                     // tiles do not lower the noise there. Rexture divides by the burst, but at most by
@@ -1152,12 +1153,22 @@ void MfsrCaptureJob::runStages(Published& published) {
                             : float(std::clamp<std::uint32_t>(mergeResult->frameCount, 1u, kRextureChromaModelFrames));
                     // Rawr 17U fork: the fit is in the reference's units; a scaled output (s) has variance s a y + s^2 b.
                     const float outScale = std::exp2(-mergeResult->outputScaleEv);
-                    const float a = .5f * (n.slopeBySite[1] + n.slopeBySite[2]) / frames * outScale;
-                    const float b = .5f * (n.offsetBySite[1] + n.offsetBySite[2]) / frames * outScale * outScale;
-                    if (mergeResult->noiseEstimated && std::isfinite(a) && a > 0.0f && std::isfinite(b) && b >= 0.0f) {
+                    float a = .5f * (n.slopeBySite[1] + n.slopeBySite[2]) / frames * outScale;
+                    float b = .5f * (n.offsetBySite[1] + n.offsetBySite[2]) / frames * outScale * outScale;
+                    bool haveNoise = mergeResult->noiseEstimated && std::isfinite(a) && a > 0.0f &&
+                                     std::isfinite(b) && b >= 0.0f;
+                    if (!haveNoise && wantLinearMergedDng) {
+                        float profA = 0.0f, profB = 0.0f;
+                        if (develop::rendered::resolveDenoiseNoise(job->referenceMetadata, profA, profB)) {
+                            a = profA / frames * outScale;
+                            b = profB / frames * outScale * outScale;
+                            haveNoise = std::isfinite(a) && a > 0.0f && std::isfinite(b) && b >= 0.0f;
+                        }
+                    }
+                    if (haveNoise) {
                         renderedContext.denoiseStrength = 1.0f;
                         renderedContext.denoiseDetail = 1.0f;
-                        renderedContext.denoiseForceY = 0.0f;
+                        renderedContext.denoiseForceY = wantLinearMergedDng ? 0.20f : 0.0f;
                         // 5 wavelet scales (about 1 to 32 px), not 7: the 64 and 128 px scales cost about half the denoise
                         // (12 MP on the Mac: 142 -> 69 ms) and change nothing visible on 2-4 frame ISO 700-1300 bursts (large
                         // flat areas 2-5 % more colour variation, chart noise within 3 %, colour kept and edges slightly better).
