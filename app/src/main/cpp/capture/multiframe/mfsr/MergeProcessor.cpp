@@ -66,7 +66,6 @@ rawr::raw_gpu_pipeline::BurstRunResult MergeProcessor::run(
     // Strength and tile size are fixed (Config defaults); the journaled tuning slots are reserved.
     coordinator.setRextureDetailRestore(tuning.rextureDetailRestore != 0);
     // Rawr 17U fork: frames of half a second or longer (NIGHT, long exposures): hot pixels repaired before the merge.
-    // Conservative 10-sigma GPU hot-pixel cleanup on resident burst frames before merge.
     const bool longFrames = burst.referenceMetadata.exposureTimeNs >= 500'000'000LL;
     coordinator.setHotPixelConceal(longFrames);
     std::optional<std::uint32_t> firstLongFrame;

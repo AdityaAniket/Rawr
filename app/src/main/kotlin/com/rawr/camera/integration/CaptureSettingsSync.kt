@@ -5,6 +5,7 @@ import com.rawr.camera.architecture.CaptureScreenController
 import com.rawr.camera.architecture.SetControlSurfaceStyle
 import com.rawr.camera.architecture.SyncToneControls
 import com.rawr.camera.model.CaptureMode
+import com.rawr.camera.settings.model.MAX_BURST_FRAMES
 import com.rawr.camera.settings.model.*
 import com.rawr.camera.video.VideoEncoderSetup
 import com.rawr.camera.video.VideoFrameSize
@@ -90,7 +91,7 @@ internal class CaptureSettingsSync(
         // on the local tone lift matches the still's.
         syncSetting({
             if (!it.isVideo && it.experimentalMultiframeEnabled)
-                (it.activeMultiframeTuning.zslFrames() + it.activeMultiframeTuning.allPostShutterFrames()).coerceIn(1, 30)
+                (it.activeMultiframeTuning.zslFrames() + it.activeMultiframeTuning.allPostShutterFrames()).coerceIn(1, MAX_BURST_FRAMES)
             else 1
         }) { previewCoordinator.setExpectedMergeFrames(it) }
         syncSetting({ it.maxPostGainId }) {

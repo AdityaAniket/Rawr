@@ -10,6 +10,7 @@ import com.rawr.camera.BuildConfig
 import androidx.core.content.ContextCompat
 import com.rawr.camera.model.CaptureOutputFormat
 import com.rawr.camera.settings.model.MultiframeMergeAlgorithm
+import com.rawr.camera.settings.model.MAX_BURST_FRAMES
 import com.rawr.camera.settings.model.SettingsValues
 import com.rawr.camera.settings.model.StillPath
 import com.rawr.camera.settings.model.activeMultiframeTuning
@@ -203,7 +204,7 @@ class StillCaptureCoordinator(
                         multiframeRextureLongFrame = false,
                         multiframeTuningByLens = v.lastLensId?.let { v.multiframeTuningByLens - it } ?: v.multiframeTuningByLens,
                         multiframeTuning = t.copy(
-                            maxFrames = nightFrames.coerceIn(2, 30),
+                            maxFrames = nightFrames.coerceIn(2, MAX_BURST_FRAMES),
                             mergeAlgorithm = if (t.mergeAlgorithm == MultiframeMergeAlgorithm.HdrPlusBracketed)
                                 MultiframeMergeAlgorithm.HdrPlusQuality else t.mergeAlgorithm
                         )
@@ -230,7 +231,7 @@ class StillCaptureCoordinator(
                     current.multiframeRextureLongFrame && tuning.mergeAlgorithm == MultiframeMergeAlgorithm.Rexture
                 ).also { frames ->
                     check(frames >= 0) { "Full-resolution acquisition failed; no replacement capture was submitted" }
-                }.coerceAtMost(30)
+                }.coerceAtMost(MAX_BURST_FRAMES)
             } else {
                 0
             }).also { nightFrameCount = it }
