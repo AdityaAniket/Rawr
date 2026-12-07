@@ -679,6 +679,7 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
         multiframeBaseFrameMode: com.rawr.camera.settings.model.MultiframeBaseFrameMode,
         multiframeChromaDenoise: Boolean = false,
         multiframeDetailRestore: Boolean = false,
+        multiframeCpuAlign: Int = 0,
         distortionCorrectionEnabled: Boolean,
         filmDescription: String?,
         defringeEnabled: Boolean,
@@ -729,10 +730,11 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
             jpegDisplayName,
             dumpRzslRequested,
             // Tuning contract + chroma-denoise flag (JNI index 22) + merge values (23-28) + Rexture detail restoration (29)
-            // + HDR+ Bracketed under frames and their exposure (30-31).
+            // + HDR+ Bracketed under frames and their exposure (30-31) + CPU alignment mode (32, Ed's #183).
             multiframeTuning.sanitized().let { tuning ->
                 tuning.nativeValues() + (if (multiframeChromaDenoise) 1f else 0f) + tuning.nativeMergeValues() +
-                    (if (multiframeDetailRestore) 1f else 0f) + tuning.nativeUnderValues()
+                    (if (multiframeDetailRestore) 1f else 0f) + tuning.nativeUnderValues() +
+                    multiframeCpuAlign.coerceIn(0, 2).toFloat()
             },
             multiframeBaseFrameMode.nativeId,
             distortionCorrectionEnabled,
@@ -776,6 +778,12 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
     fun faceDetectionsSnapshot(): String = native.faceDetectionsSnapshot(nativeHandle)
 
     fun setExposureMode(mode: Int) = postNative { native.setExposureMode(nativeHandle, mode) }
+
+    /** Flash (from apos-fandango's rawr-xiaomi14u) (Dec 5): 0 off, 1 auto, 2 on, 3 torch. */
+    fun setFlashMode(mode: Int) = postNative { native.setFlashMode(nativeHandle, mode) }
+
+    /** From apos-fandango's rawr-xiaomi14u (Night): stop early, merging the frames already in (off the capture worker). */
+    fun stopLongExposureBurst(): Boolean = nativeHandle != 0L && native.stopLongExposureBurst(nativeHandle)
 
     fun setManualExposureTimeNs(exposureTimeNs: Long) =
         postNative { native.setManualExposureTimeNs(nativeHandle, exposureTimeNs) }

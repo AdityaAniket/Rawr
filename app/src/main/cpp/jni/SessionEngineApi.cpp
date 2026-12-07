@@ -125,6 +125,21 @@ uint32_t prepareExperimentalMultiframe(EngineHandle h, uint32_t maxFrames, uint3
         return UINT32_MAX;  // jint -1: failed acquisition, not an unavailable ZSL ring
     }
 }
+bool stopLongExposureBurst(EngineHandle h) noexcept {
+    if (!h) return false;
+    try {
+        return engine(h)->stopLongExposureBurst();
+    } catch (...) {
+        return false;
+    }
+}
+void setFlashMode(EngineHandle h, int mode) noexcept {
+    if (!h) return;
+    try {
+        engine(h)->setFlashMode(mode);
+    } catch (...) {
+    }
+}
 uint64_t startPreparedMultiframeCapture(EngineHandle h, rawrcam::encoding::dng::DngCaptureContext baseDng,
                                         rawrcam::encoding::dng::DngCaptureContext mergedDng,
                                         rawrcam::capture::JpegCaptureRequest mergedJpeg, bool dumpRzslRequested,

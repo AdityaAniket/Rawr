@@ -74,6 +74,7 @@ internal object SliderBar {
             spec = next
             index = currentIndex.coerceIn(0, (next.labels.size - 1).coerceAtLeast(0))
             touch()
+            DockLayout.claim("tape")
         }
     }
 
@@ -99,6 +100,9 @@ internal object SliderBar {
 internal fun SliderBarView(modifier: Modifier = Modifier, inPlace: Boolean = false) {
     val spec = SliderBar.spec ?: return
     val haptics = LocalCaptureHaptics.current
+    // Dock layout: another of the things that open over the picture's foot was opened: this one gives way.
+    val focus = DockLayout.focus
+    LaunchedEffect(focus) { if (DockLayout.on && focus != "tape" && focus.isNotEmpty()) SliderBar.close() }
     LaunchedEffect(SliderBar.touchSeq, spec.tag) {
         kotlinx.coroutines.delay(4_000)
         if (!SliderBar.dragging && SliderBar.spec?.tag == spec.tag) SliderBar.close()
@@ -147,9 +151,10 @@ private fun SliderRuler(spec: SliderBarSpec, modifier: Modifier, compact: Boolea
     val spacingPx = with(density) { spec.spacingDp.dp.toPx() }
     var dragPx by remember(spec.tag) { mutableFloatStateOf(0f) }
     val labelEvery = if (spec.labels.size <= 16) 1 else if (spec.labels.size <= 40) 3 else 5
-    val accent = CaptureColors.Accent
+    // Dock layout: the marker and the value in hand are white (the theme colour is left to recording).
+    val accent = if (DockLayout.on) DockLayout.Accent else CaptureColors.Accent
     val labelStyle = TextStyle(color = Color.White.copy(alpha = .55f), fontSize = 9.sp, fontFamily = CaptureMono)
-    val compactCurrentStyle = TextStyle(color = CaptureColors.Accent, fontSize = 11.sp, fontFamily = CaptureMono, fontWeight = FontWeight.Bold)
+    val compactCurrentStyle = TextStyle(color = accent, fontSize = 11.sp, fontFamily = CaptureMono, fontWeight = FontWeight.Bold)
     val currentStyle = TextStyle(color = accent, fontSize = 13.sp, fontFamily = CaptureMono, fontWeight = FontWeight.Bold)
     BoxWithConstraints(
         modifier.pointerInput(spec.tag) {

@@ -397,7 +397,8 @@ internal fun CompactParamShell(
     // Six tiles (TELE in the row) leave no room for "7300K +26" at the full size: a narrow tile sets long values smaller.
     var tileWidthPx by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     val narrowTile = with(LocalDensity.current) { tileWidthPx > 0 && tileWidthPx.toDp() < 68.dp }
-    val lit = scrubbing || (tile && SliderBar.inControls && SliderBar.spec?.tag == testTag)
+    // Dock layout: the tape opens over the picture's foot (not in the controls); its value is the one lit.
+    val lit = scrubbing || (tile && (SliderBar.inControls || DockLayout.active) && SliderBar.spec?.tag == testTag)
     Box(
         modifier
             .testTag(testTag)
@@ -405,7 +406,10 @@ internal fun CompactParamShell(
             .observeScrub(testTag)
             .then(if (tile) Modifier.onSizeChanged { tileWidthPx = it.width } else Modifier)
             .then(
-                if (tile) {
+                if (tile && DockLayout.on) {
+                    // Dock layout: no fill, a hairline between cells, a dot while it is being set.
+                    Modifier.dockCell(lit)
+                } else if (tile) {
                     Modifier.flatPanel(
                         if (lit) CaptureColors.Accent else CaptureFlat.Fill,
                         CapturePalette.shape(12.dp),
@@ -425,8 +429,10 @@ internal fun CompactParamShell(
                 modifier = Modifier.padding(horizontal = 3.dp).uprightWhenKept()
             ) {
                 Text(
-                    tr(if (title == "SS") "SHUTTER" else title).uppercase(),
+                    // Turned in a kept bottom layout "SHUTTER" is wider than the tile is tall.
+                    tr(if (title == "SS" && !PanelPlace.keptLandscape) "SHUTTER" else title).uppercase(),
                     color = when {
+                        DockLayout.on -> if (lit) Color.White.copy(alpha = .8f) else DockLayout.Label
                         lit -> CaptureColors.OnAccentSoft
                         locked -> CaptureColors.Accent
                         else -> Color.White.copy(alpha = .5f)
@@ -443,13 +449,15 @@ internal fun CompactParamShell(
                 Text(
                     if (kept) valueText.replaceFirst(' ', '\n') else valueText,
                     color = when {
+                        // Dock layout: a value you set is white, one the camera sets is grey.
+                        DockLayout.on -> if (lit || locked) DockLayout.AccentText else DockLayout.Idle
                         lit -> CaptureColors.OnAccent
                         locked -> CaptureColors.AccentSoft
                         else -> CaptureFlat.text
                     },
                     fontFamily = CaptureMono,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = if (!kept && narrowTile && valueText.length > 7) 9.5.sp else 12.sp,
+                    fontSize = if (!kept && narrowTile && valueText.length > 7) 9.5.sp else if (PanelPlace.keptLandscape && DockLayout.on) 10.5.sp else 12.sp,
                     lineHeight = 14.sp,
                     letterSpacing = if (!kept && narrowTile && valueText.length > 7) (-.2).sp else 0.sp,
                     textAlign = if (kept) androidx.compose.ui.text.style.TextAlign.Center else null,
@@ -557,7 +565,13 @@ internal fun CompactSidePill(
     onLongClickLabel: String? = null
 ) {
     val haptics = LocalCaptureHaptics.current
-    val contentColor = if (active) CaptureColors.OnAccent else Color.White.copy(alpha = .7f)
+    // Dock layout: a thin outline, no fill; white when on, grey when off.
+    val dock = DockLayout.on
+    val contentColor = when {
+        dock -> if (active) DockLayout.AccentText else DockLayout.Idle
+        active -> CaptureColors.OnAccent
+        else -> Color.White.copy(alpha = .7f)
+    }
     // Boxed toggle (matches the lens buttons): dark when off, solid Leica red when on.
     val shape = CapturePalette.shape()
     val boxed = active || CapturePalette.valueBackgrounds
@@ -566,7 +580,8 @@ internal fun CompactSidePill(
             .widthIn(min = 52.dp)
             .height(52.dp)
             .then(
-                if (!boxed) Modifier else Modifier
+                if (dock) Modifier.border(1.dp, Color.White.copy(alpha = if (active) .5f else .16f), androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                else if (!boxed) Modifier else Modifier
                     .flatPanel(if (active) CaptureColors.Accent else CaptureFlat.fill(Color(0xFF141414)), shape)
                     .border(1.dp, if (active) CaptureColors.Accent else CaptureFlat.outline(Color(0xFF262626)), shape)
             )

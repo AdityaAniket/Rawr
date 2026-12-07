@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -17,6 +18,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import kotlinx.coroutines.delay
@@ -103,6 +106,20 @@ internal fun PhysicalCaptureLayout(
     // Gyro stabilisation (Settings > Video Encoder > Stabilisation): the gyro runs in video mode so its smoothed path
     // is settled when recording starts; the recorder only applies it while recording.
     StabilizerEffect(isVideo)
+    // Rawr 17U fork: what the flash runs (from apos-fandango's rawr-xiaomi14u): Photo the flash mode (0 off, 1 auto, 2 on,
+    // 3 torch), Video the torch. Sent again on a lens or mode change; a lens without a flash ignores it.
+    val flashContext = androidx.compose.ui.platform.LocalContext.current
+    androidx.compose.runtime.remember(flashContext) { com.rawr.camera.flash.FlashSettings.init(flashContext) }
+    val flashMode by com.rawr.camera.flash.FlashSettings.mode.collectAsState()
+    val torchOn by com.rawr.camera.flash.FlashSettings.torch.collectAsState()
+    val nightOn by com.rawr.camera.night.NightSettings.modeOn.collectAsState()
+    // No flash in NIGHT (long tripod frames).
+    val flashApplied = if (isVideo) (if (torchOn) 3 else 0) else if (nightOn) 0 else flashMode.ordinal
+    androidx.compose.runtime.LaunchedEffect(flashApplied, state.selectedLensId, state.captureMode) {
+        dispatch(com.rawr.camera.architecture.SetFlashMode(flashApplied))
+    }
+    // NIGHT is Photo with the Night plan: Video (however it was reached) leaves it.
+    androidx.compose.runtime.LaunchedEffect(isVideo) { if (isVideo) com.rawr.camera.night.NightSettings.setMode(false) }
     // 17U: optional Do Not Disturb for the length of a recording (Settings > Video).
     val dndContext = androidx.compose.ui.platform.LocalContext.current
     androidx.compose.runtime.DisposableEffect(recordingNow) {
@@ -114,6 +131,7 @@ internal fun PhysicalCaptureLayout(
     // aspects end where the controls start: hiding them only left the record button in an empty black area.
     val cleanRecording = recordingNow && !revealed && bleedRatio != null
     val cleanNow = androidx.compose.runtime.rememberUpdatedState(cleanRecording)
+    androidx.compose.runtime.SideEffect { PanelPlace.cleanRecording = cleanRecording }
     val cleanAlpha by animateFloatAsState(if (cleanRecording) 0f else 1f, tween(150), label = "recordingClean")
     BoxWithConstraints(modifier) {
         // Reserve the shutter/record area and both monitors before sizing the
@@ -141,13 +159,22 @@ internal fun PhysicalCaptureLayout(
             PanelPlace.keptLandscape = valuesBelow && keepBottom &&
                 state.orientation == com.rawr.camera.model.Orientation.Landscape
         }
-        val panelOpen = valuesBelow && !landscapePanel && !cleanRecording && (LookSheetState.open ||
+        // Dock layout: the FILM / LOOK sheet opens over the picture's foot and takes no one's room.
+        val panelOpen = valuesBelow && !landscapePanel && !cleanRecording && ((LookSheetState.open && !DockLayout.on) ||
             (state.whiteBalancePanelOpen && (keepBottom || state.orientation != com.rawr.camera.model.Orientation.Landscape)))
         val sheetOverPicture = landscapePanel && !cleanRecording &&
             (LookSheetState.open || state.whiteBalancePanelOpen)
         val panelExtra = if (panelOpen) with(androidx.compose.ui.platform.LocalDensity.current) { PanelPlace.lensRowPx.toDp() } else 0.dp
         // 38 dp of row, 4 dp between it and the picture. The lens, shutter and mode rows measure about 189 dp on
         // the 17U, not the 170 dp reserved for them: there they close their gaps by 20 dp (CaptureControls, tight).
+        // Rawr 17U fork, dock layout (DockLayout, proposal D of Dec 6): the bar above the picture is a thin row of the
+        // fixed option cells; under the picture only the values, the lenses and the shutter row; Fn (beside the
+        // shutter) opens the rest of the options over the picture's foot, where the value tapes open too. Not in
+        // the panel beside the picture yet.
+        val dockTop = DockLayout.on && valuesBelow && !landscapePanel
+        // The dock in the panel beside the picture (mock-up G2).
+        val dockSide = DockLayout.on && landscapePanel
+        androidx.compose.runtime.SideEffect { DockLayout.rowActive = dockTop; DockLayout.side = dockSide }
         val valuesReserve = if (valuesBelow) CaptureDimens.QuickRowHeight + 4.dp else 0.dp
         val monitorRows = if (valuesBelow) 1 else 2
         val viewfinderMaxHeight = (maxHeight - CaptureDimens.TopBarHeight -
@@ -171,7 +198,7 @@ internal fun PhysicalCaptureLayout(
             } else {
                 Box(Modifier.graphicsLayer { alpha = cleanAlpha }) {
                     CaptureTopBar(state, dispatch, onOpenSettings, videoLocked = videoLocked,
-                        vfControlsHidden = quick.anyVfControlHidden)
+                        vfControlsHidden = quick.anyVfControlHidden, dockPart = if (dockTop || dockSide) 1 else 0)
                 }
             }
             // The info bar can be hidden (VF CONTROLS); its row keeps its height so the frame never moves.
@@ -206,11 +233,14 @@ internal fun PhysicalCaptureLayout(
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!swiping && (change.position - down.position).getDistance() > slop) {
-                                swiping = true
-                                revealTick++
+                            // Rawr 17U fork: two fingers are a pinch (Pinch while recording): left to the viewfinder.
+                            if (event.changes.count { it.pressed } < 2) {
+                                if (!swiping && (change.position - down.position).getDistance() > slop) {
+                                    swiping = true
+                                    revealTick++
+                                }
+                                if (swiping) event.changes.forEach { it.consume() }
                             }
-                            if (swiping) event.changes.forEach { it.consume() }
                             if (!change.pressed) break
                         }
                     }
@@ -256,6 +286,24 @@ internal fun PhysicalCaptureLayout(
                 // portrait inside it, so they do not turn on their own.
                 // Rawr 17U fork, U6: held sideways an open FILM / LOOK / WB sheet opens over the picture, along its
                 // bottom as the phone is held, at the picture's full length: the panel beside it is only ~216 dp across.
+                // Dock: only the FILM / LOOK sheet goes over the picture; the values stay in the panel (lookOnly).
+                val lookOnly = dockSide && LookSheetState.open && !state.whiteBalancePanelOpen
+                // Dock: the tray, the Fn row and the tape of the value in hand, along the picture's foot as held.
+                if (dockSide && !cleanRecording && (!sheetOverPicture || lookOnly)) {
+                    Box(Modifier.fillMaxWidth().height(photoFrame.height)) {
+                        Box(Modifier.fillMaxSize().turnedPanel()) {
+                            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 4.dp)) {
+                                if (!lookOnly) DockTrayView()
+                                if (DockLayout.fnOpen && !lookOnly) {
+                                    CaptureTopBar(state.copy(orientation = com.rawr.camera.model.Orientation.Portrait), dispatch,
+                                        onOpenSettings, videoLocked = videoLocked, vfControlsHidden = quick.anyVfControlHidden,
+                                        background = Color.Black.copy(alpha = .6f), dockPart = 2)
+                                }
+                                if (!lookOnly) SliderBarView()
+                            }
+                        }
+                    }
+                }
                 if (sheetOverPicture) {
                     Box(Modifier.fillMaxWidth().height(photoFrame.height)) {
                         Box(Modifier.fillMaxSize().turnedPanel()) {
@@ -273,7 +321,7 @@ internal fun PhysicalCaptureLayout(
                                 forceTonemapStrip = isVideo,
                                 filmQuick = filmQuick,
                                 onFilmEvent = onFilmEvent,
-                                quick = viewfinderQuick,
+                                quick = if (lookOnly) viewfinderQuick.copy(showExposure = false) else viewfinderQuick,
                                 onQuickEvent = onQuickEvent
                             )
                         }
@@ -311,7 +359,9 @@ internal fun PhysicalCaptureLayout(
                 if (landscapePanel) {
                     val upright = state.copy(orientation = com.rawr.camera.model.Orientation.Portrait)
                     Column(Modifier.fillMaxSize()) {
-                        Spacer(Modifier.height(photoFrame.height))
+                        Spacer(Modifier.height(photoFrame.height).onGloballyPositioned {
+                            PanelPlace.sideTopPx = (it.positionInWindow().y + it.size.height).toInt()
+                        })
                         Box(
                             Modifier.fillMaxWidth().weight(1f)
                                 .background(if (bleedRatio != null) Color.Transparent else CaptureColors.Surface)
@@ -320,7 +370,7 @@ internal fun PhysicalCaptureLayout(
                                 Modifier.turnedPanel().padding(vertical = 6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
                             ) {
-                                if (!sheetOverPicture) ViewfinderBottomSlot(
+                                if (!sheetOverPicture || lookOnly) ViewfinderBottomSlot(
                                     state = upright,
                                     dispatch = dispatch,
                                     renderProfiles = renderProfiles.copy(locked = isVideo && videoLocked),
@@ -330,7 +380,7 @@ internal fun PhysicalCaptureLayout(
                                     forceTonemapStrip = isVideo,
                                     filmQuick = filmQuick,
                                     onFilmEvent = onFilmEvent,
-                                    quick = viewfinderQuick,
+                                    quick = if (lookOnly) viewfinderQuick.copy(showLook = false) else viewfinderQuick,
                                     onQuickEvent = onQuickEvent
                                 )
                                 CaptureControls(
@@ -411,14 +461,30 @@ internal fun PhysicalCaptureLayout(
                             Modifier.align(Alignment.TopCenter).width(viewfinderWidth)
                                 .height(photoFrame.height + valuesReserve + panelExtra)
                         ) {
+                            // Dock layout: over a 16:9 picture the values row gets a translucent backing; the Fn row (the
+                            // options that are not in the bar above) opens over the picture's foot, above the values.
+                            Column(
+                                Modifier.align(Alignment.BottomCenter).fillMaxWidth().then(
+                                    if (dockTop && bleedRatio != null && !cleanRecording) Modifier.background(Color.Black.copy(alpha = .55f))
+                                    else Modifier
+                                )
+                            ) {
+                            // Dock layout: the tray of an option with a list (FORMAT, CODEC), over the picture's foot.
+                            if (dockTop && !cleanRecording && !panelOpen) DockTrayView()
+                            androidx.compose.runtime.LaunchedEffect(state.captureMode, dockTop, panelOpen, cleanRecording) { DockTray.close() }
+                            if (dockTop && DockLayout.fnOpen && !cleanRecording && !panelOpen) {
+                                CaptureTopBar(state, dispatch, onOpenSettings, videoLocked = videoLocked,
+                                    vfControlsHidden = quick.anyVfControlHidden,
+                                    background = Color.Black.copy(alpha = .6f), dockPart = 2)
+                            }
                             ViewfinderBottomSlot(
                                 state = state,
                                 dispatch = dispatch,
                                 renderProfiles = renderProfiles.copy(locked = isVideo && videoLocked),
                                 onSelectRenderProfile = onSelectRenderProfile,
-                                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(
-                                    start = CaptureDimens.ViewfinderHorizontalPadding,
-                                    end = CaptureDimens.ViewfinderHorizontalPadding,
+                                modifier = Modifier.fillMaxWidth().padding(
+                                    start = if (dockTop) 0.dp else CaptureDimens.ViewfinderHorizontalPadding,
+                                    end = if (dockTop) 0.dp else CaptureDimens.ViewfinderHorizontalPadding,
                                     bottom = 0.dp
                                 ),
                                 forceCompact = isVideo,
@@ -428,6 +494,7 @@ internal fun PhysicalCaptureLayout(
                                 quick = viewfinderQuick,
                                 onQuickEvent = onQuickEvent
                             )
+                            }
                         }
                     }
                 }
@@ -501,6 +568,9 @@ private fun StabilizerEffect(isVideo: Boolean) {
         levelHorizon = com.rawr.camera.video.StabilizerSensor.levelHorizon(context)
         onPauseOrDispose { }
     }
+    // Dock layout: the STAB cell changes the mode on the capture screen.
+    val cellMode = DockLayout.stabMode
+    androidx.compose.runtime.LaunchedEffect(cellMode) { if (cellMode >= 0) mode = cellMode }
     val sensor = androidx.compose.runtime.remember { com.rawr.camera.video.StabilizerSensor(context) }
     androidx.compose.runtime.DisposableEffect(isVideo, mode, levelHorizon) {
         sensor.configure(isVideo && mode > 0, com.rawr.camera.video.StabilizerSensor.smoothingSeconds(mode), levelHorizon)

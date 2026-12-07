@@ -551,7 +551,7 @@ void MfsrCaptureJob::runStages(Published& published) {
         {
             const bool filmActual = completed.filmRendered && !jpegContext.output.filmDescription.empty();
             jpegContext.output.imageDescription =
-                buildExifHeader() +
+                buildExifHeader(job->referenceMetadata.flashMode == 2 /* TORCH */) +
                 buildParametersBlock(tuningView, outputInfo, toneUi, filmActual ? jpegContext.output.filmDescription : "",
                                      filmActual, mergeResult->frameCount, ctx.rawWidth, ctx.rawHeight) +
                 buildSharpnessSection(baseFrameMode, job->pressWindowBase ? job->pressWindowScores : sharpnessScores, job->referenceIndex,
@@ -721,6 +721,8 @@ void MfsrCaptureJob::runStages(Published& published) {
             mfStages.mergeWallMs = t.totalMs;
             mfStages.mergeGpuMs = t.chunkGpuMs;
             mfStages.mergeWaitMs = t.chunkWaitMs;
+            mfStages.cpuAlignedFrames = job->cpuAlignedFrames;
+            mfStages.gpuAlignedFrames = job->gpuAlignedFrames;
             mfStages.initNote = mergeResult->resourcesReused
                                     ? "pipelines warm"
                                     : (mergeResult->pipelineCacheReused ? "pipeline cache reused" : "cold");
@@ -803,7 +805,7 @@ void MfsrCaptureJob::runStages(Published& published) {
                                                       ? mergedJpeg.output.filmDescription
                                                       : "";
                     mergedDng.imageDescription =
-                        buildExifHeader() +
+                        buildExifHeader(job->referenceMetadata.flashMode == 2 /* TORCH */) +
                         buildParametersBlock(tuningView, outputInfo, toneUi, filmBlock, work->filmEnabled,
                                              mergeResult->frameCount, mergeResult->outputExtent.width,
                                              mergeResult->outputExtent.height) +
@@ -1299,7 +1301,7 @@ void MfsrCaptureJob::runStages(Published& published) {
                             mergedJpeg.output.filmRendered && !mergedJpeg.output.filmDescription.empty();
                         const std::string filmBlock = filmActual ? mergedJpeg.output.filmDescription : "";
                         mergedJpeg.output.imageDescription =
-                            buildExifHeader() +
+                            buildExifHeader(job->referenceMetadata.flashMode == 2 /* TORCH */) +
                             buildParametersBlock(tuningView, outputInfo, toneUi, filmBlock, filmActual,
                                                  mergeResult->frameCount, mergeResult->outputExtent.width,
                                                  mergeResult->outputExtent.height) +

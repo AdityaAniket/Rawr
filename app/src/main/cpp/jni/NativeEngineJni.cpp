@@ -46,7 +46,7 @@ std::string jString(JNIEnv* env, jstring value) {
 }
 bool multiframeChromaDenoise(JNIEnv* env, jfloatArray values) {
     const jsize count = values ? env->GetArrayLength(values) : 0;
-    if (count != 23 && count != 25 && count != 26 && count != 28 && count != 29 && count != 30 && count != 32) return false;
+    if (count != 23 && count != 25 && count != 26 && count != 28 && count != 29 && count != 30 && count != 32 && count != 33) return false;
     jfloat flag = 0.0f;
     env->GetFloatArrayRegion(values, 22, 1, &flag);
     return flag > 0.5f;
@@ -59,9 +59,10 @@ rawrcam::capture::multiframe::MultiframeTuning multiframeTuning(JNIEnv* env, jfl
     // flag (read separately by multiframeChromaDenoise()), then the merge
     // algorithm, HDR+ strength, (optionally) HDR+ tile size and (optionally)
     // the bracket EV (headroom limit), long-frame count and (optionally) the
-    // long-frame EV, then (optionally) the Rexture detail-restoration flag (index 29).
+    // long-frame EV, then (optionally) the Rexture detail-restoration flag (index 29), the HDR+ Bracketed under frames
+    // (30-31) and the CPU-alignment mode (index 32, Ed's #183; his index 30).
     // A length not listed here falls back to every default, so each appended value needs its own entry.
-    if (count != 22 && count != 23 && count != 25 && count != 26 && count != 28 && count != 29 && count != 30 && count != 32)
+    if (count != 22 && count != 23 && count != 25 && count != 26 && count != 28 && count != 29 && count != 30 && count != 32 && count != 33)
         return out;
     std::array<jfloat, 22> v{};
     env->GetFloatArrayRegion(values, 0, 22, v.data());
@@ -131,6 +132,13 @@ rawrcam::capture::multiframe::MultiframeTuning multiframeTuning(JNIEnv* env, jfl
         if (!inRange(under[0], 0.0f, 2.0f) || !inRange(under[1], -4.0f, -1.0f)) return {};
         out.underFrames = static_cast<std::uint32_t>(std::lround(under[0]));
         out.underEv = under[1];
+    }
+    if (count >= 33) {
+        // Ed's #183 (his index 30): Rexture CPU alignment mode.
+        jfloat mode = 0.0f;
+        env->GetFloatArrayRegion(values, 32, 1, &mode);
+        if (!(mode == 0.0f || mode == 1.0f || mode == 2.0f)) return {};
+        out.cpuAlignMode = static_cast<std::uint32_t>(mode);
     }
     return out;
 }
@@ -286,6 +294,10 @@ extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreview
     if (rawrcam::video::apvSelected()) {
         spec.apv = true;
         spec.bitrate = static_cast<int>(rawrcam::video::resolvedApvBitrate(spec.width, spec.height, spec.fps));
+    } else if (rawrcam::video::dolbyVisionSelected()) {
+        // Rawr 17U fork: with DV chosen (it always records an HLG profile), the Dolby Vision encoder is prepared too,
+        // always: built at the shutter, its first frame was lost.
+        spec.hdr = 2;
     }
     rawrcam::video::VideoEncoderPrewarm::instance().warm(spec);
 }
@@ -515,6 +527,14 @@ extern "C" JNIEXPORT jint JNICALL Java_com_rawr_camera_integration_NativePreview
     return static_cast<jint>(rawrcam::session::prepareExperimentalMultiframe(
         handle(h), static_cast<uint32_t>(std::clamp(maxFrames, 2, 30)), static_cast<uint32_t>(std::clamp(longFrames, 0, 28)),
         rextureLongFrame == JNI_TRUE));
+}
+extern "C" JNIEXPORT void JNICALL
+Java_com_rawr_camera_integration_NativePreviewEngine_setFlashMode(JNIEnv*, jobject, jlong h, jint mode) {
+    rawrcam::session::setFlashMode(handle(h), mode);
+}
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_rawr_camera_integration_NativePreviewEngine_stopLongExposureBurst(JNIEnv*, jobject, jlong h) {
+    return rawrcam::session::stopLongExposureBurst(handle(h)) ? JNI_TRUE : JNI_FALSE;
 }
 extern "C" JNIEXPORT void JNICALL
 Java_com_rawr_camera_integration_NativePreviewEngine_cancelPreparedMultiframeCapture(JNIEnv*, jobject, jlong h) {

@@ -1,0 +1,242 @@
+package com.rawr.camera.ui
+
+import android.content.Context
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.dp
+
+/**
+ * Rawr 17U fork: the "dock" capture layout (Settings > Viewfinder & controls > New capture layout, in testing; mock-ups
+ * of Dec 6). Every control is the same cell: a small label over a value, hairlines between cells, no fills; what is
+ * selected or being set is white with a dot, the rest grey; the theme colour is left to recording and warnings.
+ * Phase 1: the look of the lens line and the value cells, and the top bar as a row of option cells under the values
+ * (no bar above the picture; the time code over the picture while recording). Off: the layout as before.
+ */
+object DockLayout {
+    private const val PREFS = "rawr_dock_layout"
+    private const val KEY = "on"
+
+    // On by default since Dec 6 (Paulo); off brings back the previous capture screen.
+    private val state = mutableStateOf(true)
+    val on: Boolean get() = state.value
+
+    // The options row is on screen (CaptureLayout): a value's tape opens in it, and the lens line stays.
+    private val rowState = mutableStateOf(false)
+    var rowActive: Boolean
+        get() = rowState.value
+        set(value) { rowState.value = value }
+
+    // The dock in the panel beside the picture (phone held sideways without "Keep the bottom layout"; mock-up G2):
+    // the fixed options along the picture's top edge, the panel in the dock's style, Fn / tapes / trays / sheets
+    // along the picture's foot as the phone is held.
+    private val sideState = mutableStateOf(false)
+    var side: Boolean
+        get() = sideState.value
+        set(value) { sideState.value = value }
+
+    /** The dock's rules for where things open apply: the row above the picture, or the panel beside it. */
+    val active: Boolean get() = rowState.value || sideState.value
+
+    // Full screen: the status bar's clock and icons are hidden on the capture screen (their strip stays, around the
+    // front camera's hole).
+    private val fullState = mutableStateOf(false)
+    val fullscreen: Boolean get() = fullState.value
+
+    fun setFullscreen(context: Context, value: Boolean) {
+        fullState.value = value
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("fullscreen", value).apply()
+    }
+
+    fun load(context: Context) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        state.value = prefs.getBoolean(KEY, true)
+        reliefState.value = prefs.getBoolean("relief", true)
+        fullState.value = prefs.getBoolean("fullscreen", false)
+        toneState.value = prefs.getInt("tone", 0).coerceIn(0, Tones.lastIndex)
+        prefs.getStringSet("pins_photo", null)?.let { photoPins.value = it.toSet() }
+        prefs.getStringSet("pins_video", null)?.let { videoPins.value = it.toSet() }
+    }
+
+    fun set(context: Context, value: Boolean) {
+        state.value = value
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY, value).apply()
+    }
+
+    // Fn (beside the shutter): the options that are not in the bar above the picture, in a row over its foot.
+    private val fnState = mutableStateOf(false)
+    var fnOpen: Boolean
+        get() = fnState.value
+        set(value) { fnState.value = value }
+
+    // STAB cell: the gyro stabilisation mode it last set (-1: not touched, the saved one stands), so the capture
+    // screen follows it at once (CaptureLayout's StabilizerEffect otherwise reads the saved mode on resume only).
+    private val stabState = mutableStateOf(-1)
+    var stabMode: Int
+        get() = stabState.value
+        set(value) { stabState.value = value }
+
+    // What opens over the picture's foot is one at a time: a tape, a tray (FORMAT, CODEC, variants), the LOOK / FILM
+    // sheet, the VIEW sheet. The one opened last claims the place and the others close (they stacked over one another).
+    // The Fn row is not one of them: VIEW opens from it and sits above it.
+    private val focusState = mutableStateOf("")
+    val focus: String get() = focusState.value
+    fun claim(owner: String) { if (state.value) focusState.value = owner }
+
+    // EDIT (in the Fn row): a tap on a cell moves it between the row above the picture and the Fn row.
+    private val editState = mutableStateOf(false)
+    var editing: Boolean
+        get() = editState.value
+        set(value) { editState.value = value }
+
+    // The fixed options (the row above the picture), per mode; kept across launches.
+    private val photoDefault = setOf("format", "timer", "flash", "look", "film", "multif")
+    private val videoDefault = setOf("res", "fps", "log", "codec", "torch", "look")
+    private val photoPins = mutableStateOf(photoDefault)
+    private val videoPins = mutableStateOf(videoDefault)
+
+    fun isPinned(video: Boolean, id: String): Boolean = id in (if (video) videoPins.value else photoPins.value)
+
+    fun togglePin(context: Context, video: Boolean, id: String) {
+        val pins = if (video) videoPins else photoPins
+        pins.value = if (id in pins.value) pins.value - id else pins.value + id
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putStringSet(if (video) "pins_video" else "pins_photo", pins.value).apply()
+    }
+
+    // The look of the dock's controls (mock-ups E1-E3, Dec 6). Relief: every option is a separate matte key, what is
+    // set sinks and lights up, the lenses and the modes sit in a recessed track, Fn is a capsule. Flat: hairlines and
+    // dots, as the dock first was. The tone colours only what is in use.
+    private val reliefState = mutableStateOf(true)
+    val relief: Boolean get() = state.value && reliefState.value
+    val reliefChosen: Boolean get() = reliefState.value
+
+    fun setRelief(context: Context, value: Boolean) {
+        reliefState.value = value
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("relief", value).apply()
+    }
+
+    val Tones = listOf(
+        "White" to Color.White,
+        "Grey" to Color(0xFF9AA0A8),
+        "Amber" to Color(0xFFF2A33A),
+        "Red" to Color(0xFFE5483F),
+        "Green" to Color(0xFF7FD38B),
+        "Blue" to Color(0xFF6FB1FF)
+    )
+    private val toneState = mutableStateOf(0)
+    val toneName: String get() = Tones[toneState.value].first
+
+    fun nextTone(context: Context) {
+        toneState.value = (toneState.value + 1) % Tones.size
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt("tone", toneState.value).apply()
+    }
+
+    /** The tone: marks, dots, the Fn disc. */
+    val Accent: Color get() = Tones[toneState.value].second
+    /** Text of what is in use. Grey is darker than the idle text, so its text stays white and only the marks are grey. */
+    val AccentText: Color get() = if (toneState.value == 1) Color.White else Accent
+    val OnAccent: Color get() = if (Accent.luminance() > .45f) Color(0xFF111111) else Color.White
+
+    val Hair = Color.White.copy(alpha = .10f)
+    val Idle = Color(0xFFB9BCC2)
+    val Label = Color(0xFF7D8087)
+}
+
+private val KeyTop = Color(0xFF28292D)
+private val KeyBottom = Color(0xFF1A1A1D)
+
+/** A raised matte key (or a sunk one) filling the box less the given inset. */
+private fun DrawScope.dockKey(sunk: Boolean, insetX: Float, insetY: Float, radius: Float) {
+    val topLeft = Offset(insetX, insetY)
+    val keySize = Size(size.width - 2 * insetX, size.height - 2 * insetY)
+    val r = CornerRadius(radius, radius)
+    if (!sunk) drawRoundRect(Color.Black.copy(alpha = .55f), topLeft + Offset(0f, 1.5.dp.toPx()), keySize, r)
+    drawRoundRect(
+        Brush.verticalGradient(
+            if (sunk) listOf(Color(0xFF111113), Color(0xFF1B1B1E)) else listOf(KeyTop, KeyBottom),
+            startY = insetY, endY = insetY + keySize.height
+        ),
+        topLeft, keySize, r
+    )
+    drawRoundRect(Color.White.copy(alpha = if (sunk) .05f else .09f), topLeft, keySize, r, style = Stroke(1.dp.toPx()))
+}
+
+/** The tone's short bar: what is set or in use. */
+private fun DrawScope.dockMark(y: Float) {
+    val w = 12.dp.toPx()
+    drawRoundRect(DockLayout.Accent, Offset((size.width - w) / 2f, y), Size(w, 2.dp.toPx()), CornerRadius(1.dp.toPx(), 1.dp.toPx()))
+}
+
+/** A dock cell. Relief: a key, sunk with the tone's bar while selected. Flat: a hairline on its left, a dot at its foot. */
+internal fun Modifier.dockCell(selected: Boolean): Modifier = drawBehind {
+    if (DockLayout.relief) {
+        dockKey(selected, 2.dp.toPx(), 2.5.dp.toPx(), 9.dp.toPx())
+        if (selected) dockMark(3.5.dp.toPx())
+    } else {
+        drawLine(DockLayout.Hair, Offset(0f, 0f), Offset(0f, size.height), 1.dp.toPx())
+        if (selected) drawCircle(DockLayout.Accent, 1.8.dp.toPx(), Offset(size.width / 2f, size.height - 3.dp.toPx()))
+    }
+}
+
+/** The dock's row: hairlines above and below it (flat only; the keys of the relief need none). */
+internal fun Modifier.dockRow(): Modifier = drawBehind {
+    if (DockLayout.relief) return@drawBehind
+    drawLine(DockLayout.Hair, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx())
+    drawLine(DockLayout.Hair, Offset(0f, size.height), Offset(size.width, size.height), 1.dp.toPx())
+}
+
+/** Relief: the recessed track the lenses and the modes sit in. */
+internal fun Modifier.dockTrack(): Modifier = drawBehind {
+    if (!DockLayout.relief) return@drawBehind
+    val r = CornerRadius(13.dp.toPx(), 13.dp.toPx())
+    drawRoundRect(Color(0xFF0C0C0E), Offset.Zero, size, r)
+    drawRoundRect(Color.White.copy(alpha = .06f), Offset.Zero, size, r, style = Stroke(1.dp.toPx()))
+}
+
+/** Relief: the raised key of the lens or mode in use, inside its track; a mode also gets the tone's dot on its left. */
+internal fun Modifier.dockThumb(selected: Boolean, dot: Boolean = false): Modifier = drawBehind {
+    if (!DockLayout.relief || !selected) return@drawBehind
+    dockKey(false, 2.dp.toPx(), 3.dp.toPx(), 10.dp.toPx())
+    if (dot) drawCircle(DockLayout.Accent, 2.dp.toPx(), Offset(9.dp.toPx(), size.height / 2f))
+}
+
+/** Flat: a thin rule under the selected text of the lens line. */
+internal fun Modifier.dockUnderline(selected: Boolean): Modifier = drawBehind {
+    if (selected && !DockLayout.relief) drawLine(DockLayout.Accent, Offset(0f, size.height + 1.dp.toPx()), Offset(size.width, size.height + 1.dp.toPx()), 1.5.dp.toPx())
+}
+
+/** Flat: a dot at the foot of the box (the mode in use). */
+internal fun Modifier.dockDotInside(on: Boolean): Modifier = drawBehind {
+    if (on && !DockLayout.relief) drawCircle(DockLayout.Accent, 1.8.dp.toPx(), Offset(size.width / 2f, size.height - 2.5.dp.toPx()))
+}
+
+/** A dock option that is on: the tone's bar over it (relief) or a dot just under it (flat). */
+internal fun Modifier.dockDot(on: Boolean): Modifier = drawBehind {
+    if (!on) return@drawBehind
+    if (DockLayout.relief) dockMark(-4.dp.toPx())
+    else drawCircle(DockLayout.Accent, 1.8.dp.toPx(), Offset(size.width / 2f, size.height + 4.dp.toPx()))
+}
+
+/** Relief: a chip of a sheet as a key - raised, or sunk with the tone's bar while it is the one in use. */
+internal fun Modifier.dockChip(active: Boolean): Modifier = drawBehind {
+    dockKey(active, 0f, 0f, 8.dp.toPx())
+    if (active) dockMark(2.dp.toPx())
+}
+
+/** Relief: a dark frame around the gallery's picture. */
+internal fun Modifier.dockFrame(radius: androidx.compose.ui.unit.Dp): Modifier = drawBehind {
+    if (!DockLayout.relief) return@drawBehind
+    val g = 3.dp.toPx()
+    val r = CornerRadius(radius.toPx() + g, radius.toPx() + g)
+    drawRoundRect(Color(0xFF1C1D20), Offset(-g, -g), Size(size.width + 2 * g, size.height + 2 * g), r)
+    drawRoundRect(Color.White.copy(alpha = .10f), Offset(-g, -g), Size(size.width + 2 * g, size.height + 2 * g), r, style = Stroke(1.dp.toPx()))
+}

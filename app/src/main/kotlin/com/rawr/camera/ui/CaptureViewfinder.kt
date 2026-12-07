@@ -108,6 +108,7 @@ internal fun CaptureViewfinder(
         // opened last closes the other (the LOOK button sits below the dismiss scrim and never closed WB).
         val lookSheetOpen = LookSheetState.open
         androidx.compose.runtime.LaunchedEffect(lookSheetOpen) {
+            if (lookSheetOpen) DockLayout.claim("look")
             if (lookSheetOpen && state.whiteBalancePanelOpen) dispatch(ToggleWhiteBalancePanel)
             if (lookSheetOpen) TeleZoomSheetState.open = false
         }
@@ -136,11 +137,22 @@ internal fun CaptureViewfinder(
             com.rawr.camera.video.VideoCodecSettings.codec == com.rawr.camera.video.VideoCodecSettings.Codec.Raw
         val zoomApplies = pinchOn && !rawVideo
         val recordingNow = state.captureMode == CaptureMode.Video && quick.locked
-        val pinchActive = zoomApplies && !recordingNow
+        // Rawr 17U fork: with "Pinch while recording" the recording follows the zoom, so the pinch stays.
+        val pinchRecording by com.rawr.camera.settings.model.DigitalZoomSettings.whileRecording.collectAsState()
+        val pinchActive = zoomApplies && (!recordingNow || pinchRecording)
         val digitalZoom = if (zoomApplies) zooms[state.selectedLensId] ?: 1f else 1f
         val latestZoom by rememberUpdatedState(digitalZoom)
         val latestLens by rememberUpdatedState(state.selectedLensId)
         var quickPanelOpen by remember { mutableStateOf(false) }
+        // Dock layout: one thing at a time over the picture's foot (DockLayout.claim).
+        androidx.compose.runtime.LaunchedEffect(quickPanelOpen) { if (quickPanelOpen) DockLayout.claim("view") }
+        val dockFocus = DockLayout.focus
+        androidx.compose.runtime.LaunchedEffect(dockFocus) {
+            if (DockLayout.on && dockFocus.isNotEmpty()) {
+                if (dockFocus != "view") quickPanelOpen = false
+                if (dockFocus != "look" && DockLayout.active) LookSheetState.open = false
+            }
+        }
         var sheetTab by remember { mutableStateOf(QuickSheetTab.Exposure) }
         var sheetHeightPx by remember { mutableStateOf(0) }
         var bottomStackPx by remember { mutableStateOf(0) }
@@ -255,7 +267,7 @@ internal fun CaptureViewfinder(
         )
 
         val scopeTopInset =
-            if (quickPanelOpen && !popupOpen && state.orientation != Orientation.Landscape && sheetHeightPx > 0)
+            if (quickPanelOpen && !popupOpen && state.orientation != Orientation.Landscape && sheetHeightPx > 0 && !DockLayout.rowActive)
                 with(density) { sheetHeightPx.toDp() } + 6.dp
             else 0.dp
         // Landscape: the compact scope slides up its edge to stay above the bottom controls and an open sheet.
@@ -263,10 +275,33 @@ internal fun CaptureViewfinder(
             val frameHeight = slotFrame?.height ?: viewfinderSize.height.toDp()
             // bottomStackPx already includes the slot's bottom padding.
             // U6: the controls are beside the picture (PanelPlace): only the corner's margin.
-            if (PanelPlace.below) (viewfinderSize.height.toDp() - frameHeight).coerceAtLeast(0.dp) + 10.dp
+            // Recording with the controls hidden: nothing covers the picture's end, the scopes go into its corner.
+            if (PanelPlace.cleanRecording) 10.dp
+            // Dock layout: the Fn row and a value's tape open over the picture's foot; what sits there (the NIGHT row, a
+            // scope) moves up by their height.
+            else if (PanelPlace.below) (viewfinderSize.height.toDp() - frameHeight).coerceAtLeast(0.dp) + 10.dp +
+                (if (DockLayout.rowActive && DockLayout.fnOpen) CaptureDimens.TopBarHeight else 0.dp) +
+                (if (DockLayout.rowActive && SliderBar.spec != null) 48.dp else 0.dp) +
+                (if (DockLayout.rowActive && DockTray.spec != null) DockTray.Height else 0.dp)
             else (viewfinderSize.height.toDp() - frameHeight).coerceAtLeast(0.dp) + bottomStackPx.toDp() + 6.dp
         }
         ScopeLayer(state, dispatch, preview, scopeTopInset, scopeBottomInset)
+        // Rawr 17U fork: NIGHT's plan, TIME and run (from apos-fandango's rawr-xiaomi14u).
+        // Dock layout: the VIEW sheet opens over the picture's foot too (above the Fn row); NIGHT's row sits above it.
+        val dockSheetLift = if (DockLayout.rowActive && quickPanelOpen && !popupOpen && state.orientation != Orientation.Landscape)
+            with(density) { sheetHeightPx.toDp() } + 6.dp else 0.dp
+        if (DockLayout.side && state.orientation == Orientation.Landscape) {
+            // Dock, panel beside the picture: the NIGHT row along the picture's foot as held, laid out upright (its cells
+            // stood one above the other on the picture's side); above what opens there (Fn row, tape, tray).
+            val sideLift = (if (DockLayout.fnOpen) CaptureDimens.TopBarHeight else 0.dp) +
+                (if (SliderBar.spec != null) 60.dp else 0.dp) + (if (DockTray.spec != null) DockTray.Height else 0.dp)
+            Box(Modifier.align(Alignment.TopCenter).then(if (slotFrame != null) Modifier.size(slotFrame) else Modifier.matchParentSize())) {
+                Box(Modifier.fillMaxSize().turnedPanel()) {
+                    NightPanel(state.copy(orientation = Orientation.Portrait), dispatch,
+                        Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp + sideLift))
+                }
+            }
+        } else NightPanel(state, dispatch, Modifier.align(Alignment.BottomCenter).padding(bottom = scopeBottomInset + dockSheetLift))
         if (state.whiteBalancePickArmed) {
             androidx.compose.material3.Text(
                 text = "Tap something truly white or grey (not a cream wall)",
@@ -449,18 +484,35 @@ internal fun CaptureViewfinder(
             }
         }
         Box(controlFrameModifier.zIndex(3f)) {
+            // Dock layout, portrait: the sheet opens over the picture's foot, by the Fn row its cell is in.
+            val dockFoot = DockLayout.rowActive && state.orientation != Orientation.Landscape
             androidx.compose.animation.AnimatedVisibility(
                 visible = quickPanelOpen && !popupOpen,
-                enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { -it / 3 },
-                exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.slideOutVertically { -it / 3 },
+                enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { if (dockFoot) it / 3 else -it / 3 },
+                exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.slideOutVertically { if (dockFoot) it / 3 else -it / 3 },
                 // Landscape: turned a quarter, along the right edge (the top as the phone is held), from the top.
-                modifier = if (state.orientation == Orientation.Landscape)
+                modifier = if (state.orientation == Orientation.Landscape && DockLayout.side)
+                    // Dock, panel beside the picture: at the picture's foot as held, as in portrait (by the Fn row).
+                    // Above the Fn row when it is open (it sat over it).
+                    (if (DeviceLandscapeSide.turnDegrees > 0f) Modifier.align(Alignment.TopStart).padding(top = 6.dp,
+                        start = 6.dp + (if (DockLayout.fnOpen) CaptureDimens.TopBarHeight + 4.dp else 0.dp))
+                    else Modifier.align(Alignment.BottomEnd).padding(bottom = 6.dp,
+                        end = 6.dp + (if (DockLayout.fnOpen) CaptureDimens.TopBarHeight + 4.dp else 0.dp)))
+                else if (state.orientation == Orientation.Landscape)
                     Modifier.align(Alignment.TopEnd).padding(end = 6.dp, top = 6.dp)
+                else if (dockFoot) Modifier.align(Alignment.BottomStart).padding(start = 6.dp, end = 6.dp,
+                    // scopeBottomInset counts from the viewfinder's end; this box is the picture's frame.
+                    bottom = (scopeBottomInset - with(density) {
+                        (viewfinderSize.height.toDp() - (slotFrame?.height ?: viewfinderSize.height.toDp())).coerceAtLeast(0.dp)
+                    }).coerceAtLeast(6.dp))
                 else Modifier.align(Alignment.TopStart).padding(start = 6.dp, top = 6.dp, end = 6.dp)
             ) {
                 // Portrait: full width; the compact scopes move down below it (scopeTopInset).
                 val frameWidth = slotFrame?.width ?: with(density) { viewfinderSize.width.toDp() }
-                val sheetWidth = if (state.orientation == Orientation.Landscape) 320.dp
+                // Dock, panel beside the picture: the picture's whole width as held (it was 320 dp, half of it).
+                val sheetWidth = if (state.orientation == Orientation.Landscape && DockLayout.side)
+                    ((slotFrame?.height ?: with(density) { viewfinderSize.height.toDp() }) - 12.dp).coerceAtLeast(320.dp)
+                else if (state.orientation == Orientation.Landscape) 320.dp
                 else (frameWidth - 12.dp).coerceAtLeast(200.dp)
                 ViewfinderQuickPanel(
                     quick = quick,
@@ -473,7 +525,12 @@ internal fun CaptureViewfinder(
                     onClose = { quickPanelOpen = false },
                     // Measured after the turn: in landscape its height on screen is the sheet's width.
                     modifier = Modifier.onSizeChanged { sheetHeightPx = it.height }
-                        .uprightPanelInLandscape(state.orientation).width(sheetWidth)
+                        .uprightPanelInLandscape(state.orientation)
+                        // Dock, held sideways: the picture's width as held is more than the frame's width on screen,
+                        // which capped the sheet there (it took about half the picture); it starts at the picture's edge
+                        // as held and runs past that width (centred, it spilled over the options column).
+                        .then(if (DockLayout.side && state.orientation == Orientation.Landscape) Modifier.wrapContentWidth(Alignment.Start, unbounded = true).width(sheetWidth)
+                            else Modifier.width(sheetWidth))
                 )
             }
             if (quick.lightMeterEnabled && !(quickPanelOpen && !popupOpen)) {

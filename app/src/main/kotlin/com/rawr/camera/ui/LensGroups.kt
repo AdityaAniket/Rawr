@@ -77,7 +77,9 @@ internal fun LensButtonFace(
 ) {
     val shape = CapturePalette.shape()
     val filled = selected && !outlined
-    val boxed = CapturePalette.valueBackgrounds || filled || selected
+    // Dock layout: the lenses are a line of text, the one in use white with a rule under it.
+    val dock = DockLayout.on
+    val boxed = !dock && (CapturePalette.valueBackgrounds || filled || selected)
     val (top, bottom) = splitLensName(displayName)
     val dim = if (enabled) 1f else .5f
     // Scales the capsule itself, so the tap target grows with the label rather than just around it.
@@ -85,8 +87,9 @@ internal fun LensButtonFace(
     Box(
         modifier
             // One width for every lens (labels fit in 60 dp), so Rounded/Pill buttons are all the same capsule.
-            .widthIn(min = (60.dp * scale))
+            .widthIn(min = if (DockLayout.on && PanelPlace.sideways) 42.dp else (60.dp * scale))
             .height(44.dp * scale)
+            .then(if (dock) Modifier.dockThumb(selected) else Modifier)
             .then(
                 if (!boxed) Modifier else Modifier
                     .flatPanel(if (filled) CaptureColors.Accent.copy(alpha = dim) else CaptureFlat.fill(Color(0xFF141414)), shape)
@@ -104,24 +107,28 @@ internal fun LensButtonFace(
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(horizontal = 8.dp).uprightInLandscape(state.orientation)
+            modifier = Modifier.padding(horizontal = if (DockLayout.on && PanelPlace.sideways) 1.dp else 8.dp).uprightInLandscape(state.orientation)
         ) {
             Text(
                 top,
+                modifier = if (dock) Modifier.dockUnderline(selected) else Modifier,
                 color = when {
+                    dock -> if (selected) DockLayout.AccentText else Color(0xFF9A9DA3)
                     filled -> CaptureColors.OnAccent
                     selected -> CaptureColors.Accent
                     else -> Color.White.copy(alpha = .9f)
                 }.copy(alpha = dim),
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 14.sp,
+                fontSize = if (DockLayout.on && PanelPlace.sideways) 11.5.sp else 14.sp,
                 lineHeight = 16.sp,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false
             )
             if (bottom.isNotEmpty()) {
                 Text(
                     bottom,
                     color = when {
+                        dock -> if (selected) Color(0xFFC9CCD1) else Color(0xFF6F7278)
                         filled -> CaptureColors.OnAccentSoft
                         // Rawr 17U fork: the theme's soft accent (was a fixed red, also in the Mono theme).
                         selected -> CaptureColors.AccentSoft
@@ -153,14 +160,19 @@ internal fun LensButtonFace(
                         }
                     )
                     .size(4.dp)
-                    .background(if (filled) CaptureColors.OnAccent else Color(0xFF8C8C8C), CircleShape)
+                    // Dock layout: the dot has its lens's text colour (the tone on the lens in use).
+                    .background(
+                        if (dock) (if (selected) DockLayout.AccentText else Color(0xFF9A9DA3)).copy(alpha = dim)
+                        else if (filled) CaptureColors.OnAccent else Color(0xFF8C8C8C),
+                        CircleShape
+                    )
             )
         }
     }
 }
 
 /** Places the popup centred above its anchor, kept inside the window. */
-private class AbovePositionProvider(private val gapPx: Int) : PopupPositionProvider {
+private class AbovePositionProvider(private val gapPx: Int, private val limitY: Int = Int.MAX_VALUE) : PopupPositionProvider {
     override fun calculatePosition(
         anchorBounds: IntRect,
         windowSize: IntSize,
@@ -169,7 +181,7 @@ private class AbovePositionProvider(private val gapPx: Int) : PopupPositionProvi
     ): IntOffset {
         val x = (anchorBounds.center.x - popupContentSize.width / 2)
             .coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0))
-        val y = (anchorBounds.top - gapPx - popupContentSize.height).coerceAtLeast(0)
+        val y = (minOf(anchorBounds.top, limitY) - gapPx - popupContentSize.height).coerceAtLeast(0)
         return IntOffset(x, y)
     }
 }
@@ -239,8 +251,8 @@ internal fun LensGroupSelector(
 
     Row(
         // Scrolls sideways only when the groups don't fit (rare once variants are grouped).
-        modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        modifier.then(if (DockLayout.on) Modifier.dockTrack() else Modifier).horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(if (DockLayout.on && PanelPlace.sideways) 2.dp else 6.dp)
     ) {
         groups.forEach { (key, members) ->
             val isActive = key == selectedGroup
@@ -319,10 +331,37 @@ internal fun LensGroupSelector(
                             if (!enabled) disabled()
                         }
                 )
-                if (expandedGroup == key) {
-                    val gapPx = with(LocalDensity.current) { 10.dp.roundToPx() }
+                // Dock layout: a lens's variants open as a tray of keys over the picture's foot, where the tapes, FORMAT
+                // and the rest open (the list hung from the lens button, over the values or mid-picture held sideways).
+                if (DockLayout.active) {
+                    val trayId = "lens_$key"
+                    val open = expandedGroup == key
+                    LaunchedEffect(open, state.selectedLensId) {
+                        if (open) DockTray.show(DockTray.Spec(trayId, "VARIANTS", members.map { variant ->
+                            val (vTop, vBottom) = splitLensName(com.rawr.camera.model.TeleOpticalZoom.displayName(variant, state.teleZoomMm))
+                            DockTray.Item(vTop, vBottom.uppercase(), variant.id == state.selectedLensId,
+                                CaptureTestTags.lens(variant.id) + "_variant") {
+                                expandedGroup = null
+                                if (variant.id != state.selectedLensId) dispatch(SelectLens(variant.id))
+                            }
+                        }))
+                        else if (DockTray.spec?.id == trayId) DockTray.close()
+                    }
+                    // Closed from the tray's side (a pick elsewhere, a tape, the timeout): the button forgets it too.
+                    val trayOpen = DockTray.spec?.id == trayId
+                    LaunchedEffect(trayOpen) { if (!trayOpen && expandedGroup == key) expandedGroup = null }
+                }
+                if (expandedGroup == key && !DockLayout.active) {
+                    // Dock layout: the values row is right above the lenses; the list opens above it, over the picture's
+                    // foot (it was drawn over the values).
+                    val gapPx = with(LocalDensity.current) {
+                        (if (DockLayout.rowActive && !PanelPlace.keptLandscape) CaptureDimens.QuickRowHeight + 16.dp else 10.dp).roundToPx()
+                    }
                     Popup(
-                        popupPositionProvider = remember(gapPx) { AbovePositionProvider(gapPx) },
+                        // Panel beside the picture: the list sits over the picture (it covered the panel's values).
+                        popupPositionProvider = remember(gapPx, PanelPlace.sideTopPx) {
+                            AbovePositionProvider(gapPx, if (PanelPlace.sideways && PanelPlace.sideTopPx > 0) PanelPlace.sideTopPx else Int.MAX_VALUE)
+                        },
                         onDismissRequest = {
                             expandedGroup = null
                             tapClock.dismissedAt = android.os.SystemClock.uptimeMillis()
@@ -344,8 +383,10 @@ internal fun LensGroupSelector(
                         LaunchedEffect(scroll.isScrollInProgress) { if (scroll.isScrollInProgress) popupTouch++ }
                         Row(
                             Modifier
+                                // In the panel beside the picture the list is turned with it, to read as the phone is held.
+                                .then(if (PanelPlace.sideways) Modifier.uprightPanelInLandscape(com.rawr.camera.model.Orientation.Landscape) else Modifier)
                                 .widthIn(max = maxPanel)
-                                .background(Color.Black.copy(alpha = .78f), panel)
+                                .background(if (DockLayout.on) Color(0xF00E0E10) else Color.Black.copy(alpha = .78f), panel)
                                 .border(1.dp, CaptureColors.Outline, panel)
                                 .clip(panel)
                                 .onSizeChanged { viewport = it.width }
@@ -427,7 +468,8 @@ internal fun LensCapability.isFrontLens(): Boolean =
 /** Rawr 17U fork, U6: held sideways the lens row splits by side when the phone has lenses on both. */
 internal fun lensSideSplit(state: CaptureUiState): Boolean {
     val all = com.rawr.camera.model.TeleOpticalZoom.visibleLenses(state.capabilities.lenses)
-    return PanelPlace.sideways && all.any { it.isFrontLens() } && all.any { !it.isFrontLens() }
+    // Dock layout: the lens row is the same as upright (Front and MULTI in it), narrower keys instead of a switch.
+    return PanelPlace.sideways && !DockLayout.on && all.any { it.isFrontLens() } && all.any { !it.isFrontLens() }
 }
 
 internal fun lensesOnRow(state: CaptureUiState): List<LensCapability> {

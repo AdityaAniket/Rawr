@@ -190,6 +190,9 @@ rawr_test(film_scratch_estimate_test
 rawr_test(public_description_test
   "${RAWR_ROOT}/tests/native/public_description_test.cpp"
   "${RAWR_ROOT}/app/src/main/cpp/tonemap/ColorRenderProfile.cpp")
+rawr_test(cpu_align_policy_test
+  "${RAWR_ROOT}/tests/native/cpu_align_policy_test.cpp"
+  "${RAWR_ROOT}/app/src/main/cpp/capture/multiframe/CpuAlignPolicy.cpp")
 rawr_test(multiframe_exif_test
   "${RAWR_ROOT}/tests/native/multiframe_exif_test.cpp"
   "${RAWR_ROOT}/app/src/main/cpp/capture/multiframe/MultiframeDescription.cpp")
@@ -390,3 +393,7 @@ target_include_directories(raw_reader_drain_test BEFORE PRIVATE "${CMAKE_CURRENT
 # Whether a prepared HEVC encoder may be reused, kept, or dropped: pure policy, no MediaCodec.
 rawr_test(video_encoder_prewarm_policy_test
   "${RAWR_ROOT}/tests/native/video_encoder_prewarm_policy_test.cpp")
+
+# LOFIC guided merge core and multi-frame stack alignment/merging (portable C++17).
+rawr_test(lofic_merge_test
+  "${RAWR_ROOT}/tests/native/lofic_merge_test.cpp")

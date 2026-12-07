@@ -44,7 +44,7 @@ void AndroidBurstCoordinator::ensureHostBuffer(HostBuffer& hb, VkDeviceSize byte
     VkBufferCreateInfo bi{};
     bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     bi.size = bytes;
-    bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     check(vkCreateBuffer(device_, &bi, nullptr, &hb.buffer), "multiframe host buffer");
     VkMemoryRequirements mr{};
@@ -81,7 +81,9 @@ void AndroidBurstCoordinator::destroyHostBuffer(HostBuffer& hb) noexcept {
 void AndroidBurstCoordinator::destroyHostBuffers() noexcept {
     destroyHostBuffer(noiseStats_);
     destroyHostBuffer(hotPixels_);
+    destroyHostBuffer(hotList_);
     destroyHostBuffer(effectiveFrames_);
+    destroyHostBuffer(externalFlow_);
 }
 void AndroidBurstCoordinator::warmPipelines(VkPhysicalDevice physical, VkDevice device, std::uint32_t qf) {
     if (!physical || !device) throw std::invalid_argument("multiframe burst: invalid warmup handles");
@@ -455,6 +457,62 @@ BurstRunResult AndroidBurstCoordinator::runRexture(const std::vector<BurstFrame>
         rawr::raw_merge_common::Config saved;
         ~RestoreMerge() { target = saved; }
     } restoreMerge{merge_, merge_};
+    // Rawr 17U fork: hot pixels of a long-exposure burst (NIGHT), repaired in place in every RAW frame before anything
+    // reads them. Resident frames only (a journal-backed burst loads one frame at a time).
+    lastHotPixels_ = 0;
+    if (hotPixelConceal_ && !frameLoad && frames.size() >= 2u) {
+        constexpr std::uint32_t kMaxHot = 65536u;
+        ensureHostBuffer(hotList_, 16u + VkDeviceSize(kMaxHot) * 2u * sizeof(std::int32_t));
+        std::memset(hotList_.mapped, 0, 16);
+        struct DetectPc {
+            float black[4];
+            float white;
+            std::int32_t w, h, maxCount;
+            float alpha, beta, ratio, sigmas;
+        } dpc{};
+        const auto& n0 = frames.front().parameters.normalization;
+        for (int i = 0; i < 4; ++i) dpc.black[i] = n0.blackByPhase[std::size_t(i)];
+        dpc.white = n0.whiteLevel;
+        dpc.w = std::int32_t(width_);
+        dpc.h = std::int32_t(height_);
+        dpc.maxCount = std::int32_t(kMaxHot);
+        dpc.alpha = merge_.noiseAlpha;
+        dpc.beta = merge_.noiseBeta;
+        if (merge_.sensorNoiseProfile) {
+            const auto& n = *merge_.sensorNoiseProfile;
+            dpc.alpha = .25f * (n.slopeBySite[0] + n.slopeBySite[1] + n.slopeBySite[2] + n.slopeBySite[3]);
+            dpc.beta = .25f * (n.offsetBySite[0] + n.offsetBySite[1] + n.offsetBySite[2] + n.offsetBySite[3]);
+        }
+        dpc.ratio = 1.5f;
+        dpc.sigmas = 10.0f;
+        struct ConcealPc {
+            std::int32_t w, h, maxCount;
+        } cpc{std::int32_t(width_), std::int32_t(height_), std::int32_t(kMaxHot)};
+        const auto groups = [](std::uint32_t n, std::uint32_t g) { return (n + g - 1u) / g; };
+        const auto computeBarrier = [&](VkAccessFlags dst, VkPipelineStageFlags dstStage) {
+            VkMemoryBarrier b{};
+            b.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            b.dstAccessMask = dst;
+            vkCmdPipelineBarrier(command_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, dstStage, 0, 1, &b, 0, nullptr, 0,
+                                 nullptr);
+        };
+        executeChunk(9u, ref, 1u, [&] {
+            executor_.record(command_, ShaderId::RxHotDetect,
+                             {{{0u, frames.front().raw.view, VK_IMAGE_LAYOUT_GENERAL},
+                               {1u, frames.back().raw.view, VK_IMAGE_LAYOUT_GENERAL}},
+                              {BufferBinding{2u, hotList_.buffer}}},
+                             &dpc, sizeof(dpc), groups(width_, 16u), groups(height_, 16u));
+            computeBarrier(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            for (const auto& f : frames)
+                executor_.record(command_, ShaderId::RxHotConceal,
+                                 {{{0u, f.raw.view, VK_IMAGE_LAYOUT_GENERAL}}, {BufferBinding{1u, hotList_.buffer}}},
+                                 &cpc, sizeof(cpc), kMaxHot / 64u, 1u);
+            computeBarrier(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT,
+                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_HOST_BIT);
+        });
+        lastHotPixels_ = std::min(*static_cast<const std::uint32_t*>(hotList_.mapped), kMaxHot);
+    }
     const bool noiseFitted = estimateNoiseFromBurst(frames, ref, frameLoad, timings);
     // Large frames: the next companion (journal read, staging copy, upload and its fence wait, ~100 ms at 50 MP) loads on a
     // worker while the GPU merges the current one, instead of between the chunks. One frame more is resident. The loader
@@ -486,6 +544,31 @@ BurstRunResult AndroidBurstCoordinator::runRexture(const std::vector<BurstFrame>
     config.movingRestore = rextureMovingRestore_;
     config.shadowWeighting = rextureShadowWeighting_;
     RextureRecorder recorder(arena_, executor_, config);
+    // Alignment from outside (setExternalFlow): a frame whose flow is supplied skips the GPU alignment levels; the flow is
+    // uploaded into the finest-level flow image where level 3 would have written it. A pair uses one half of the buffer per slot.
+    const bool externalFlow = static_cast<bool>(externalFlowFetch_) && !rextureObserver_;
+    if (externalFlow && externalFlowBegin_) externalFlowBegin_(config.noiseAlpha, config.noiseBeta);
+    const auto uploadFlow = [&](const float* flow, std::uint32_t slot) {
+        const auto& image = arena_.image(slot == 1u ? std::string("rx_flow_l3_b") : std::string("rx_flow_l3"));
+        const VkDeviceSize bytes = VkDeviceSize(image.extent.width) * image.extent.height * 2u * sizeof(float);
+        ensureHostBuffer(externalFlow_, 2u * bytes);
+        std::memcpy(static_cast<char*>(externalFlow_.mapped) + slot * bytes, flow, static_cast<std::size_t>(bytes));
+        VkMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        barrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(command_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &barrier,
+                             0, nullptr, 0, nullptr);
+        VkBufferImageCopy copy{};
+        copy.bufferOffset = slot * bytes;
+        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.imageExtent = {image.extent.width, image.extent.height, 1};
+        vkCmdCopyBufferToImage(command_, externalFlow_.buffer, image.image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        vkCmdPipelineBarrier(command_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &barrier,
+                             0, nullptr, 0, nullptr);
+    };
     // RAWR_REXTURE_PROFILE: GPU time per dispatch group (timestamps after each group), per-chunk wall time and the host time
     // between chunks, printed at the end. Never set in production.
     const bool profile = std::getenv("RAWR_REXTURE_PROFILE") != nullptr;
@@ -568,6 +651,11 @@ BurstRunResult AndroidBurstCoordinator::runRexture(const std::vector<BurstFrame>
                 prefetch = std::async(std::launch::async, [&frameLoad, next] { frameLoad(next); });
             }
         }
+        const float* suppliedFlow = nullptr;
+        if (externalFlow) {
+            const auto& grid = arena_.image("rx_flow_l3").extent;
+            suppliedFlow = externalFlowFetch_(i, grid.width, grid.height);
+        }
         if (rextureObserver_) {
             // Verification build: one submission per stage group so every stage can be dumped.
             timings.companionPrepareMs += profiled(11u, i, 3u, [&] {
@@ -588,15 +676,23 @@ BurstRunResult AndroidBurstCoordinator::runRexture(const std::vector<BurstFrame>
                 recorder.recordAccumulate(command_, frames[i].raw.view, frames[i].parameters, rextureDebug_, gainOf(i), allowShadow(i));
             });
         } else if (!samePairLevels) {
-            timings.companionPrepareMs += profiled(11u, i, 3u + recorder.levelMarks(0) + recorder.levelMarks(1) + recorder.levelMarks(2), [&] {
+            const double prepareChunkMs = profiled(11u, i, suppliedFlow ? 3u : 3u + recorder.levelMarks(0) + recorder.levelMarks(1) + recorder.levelMarks(2), [&] {
                 recorder.recordPrepare(command_, false, frames[i].raw.view, frames[i].parameters, gainOf(i));
+                if (suppliedFlow) return;
                 for (std::uint32_t level = 0; level < 3u; ++level) recorder.recordAlignmentLevel(command_, level, false);
             });
-            timings.alignmentMs += profiled(11u, i, 3u + 1u + fitMark, [&] {
-                recorder.recordAlignmentLevel(command_, 3u, false);
+            const double alignChunkMs = profiled(11u, i, (suppliedFlow ? 0u : 3u) + 1u + fitMark, [&] {
+                if (suppliedFlow) uploadFlow(suppliedFlow, 0u);
+                else recorder.recordAlignmentLevel(command_, 3u, false);
                 recorder.recordRobustness(command_, false, 0, gainOf(i), allowShadow(i));
                 recorder.recordFitMotion(command_, frames[i].raw.view, frames[i].parameters, gainOf(i));
             });
+            timings.companionPrepareMs += prepareChunkMs;
+            timings.alignmentMs += alignChunkMs;
+            if (!suppliedFlow) {
+                timings.gpuAlignedMs += prepareChunkMs + alignChunkMs;
+                ++timings.gpuAlignedCompanions;
+            }
             timings.accumulationMs += profiled(14u, i, 1u, [&] {
                 recorder.recordAccumulate(command_, frames[i].raw.view, frames[i].parameters, false, gainOf(i), allowShadow(i));
             });
@@ -608,15 +704,23 @@ BurstRunResult AndroidBurstCoordinator::runRexture(const std::vector<BurstFrame>
             // of a pair waits (its raw stays pinned) while the second is prepared and aligned.
             const std::uint32_t slot = pending < 0 ? 0u : 1u;  // pairing is only used when every frame shares the levels
             const std::uint32_t kMarks1 = 3u + recorder.levelMarks(0) + recorder.levelMarks(1) + recorder.levelMarks(2);
-            timings.companionPrepareMs += profiled(11u, i, kMarks1, [&] {
+            const double prepareChunkMs = profiled(11u, i, suppliedFlow ? 3u : kMarks1, [&] {
                 recorder.recordPrepare(command_, false, frames[i].raw.view, frames[i].parameters, gainOf(i));
+                if (suppliedFlow) return;
                 for (std::uint32_t level = 0; level < 3u; ++level) recorder.recordAlignmentLevel(command_, level, false);
             });
-            timings.alignmentMs += profiled(11u, i, 3u + 1u + fitMark, [&] {
-                recorder.recordAlignmentLevel(command_, 3u, false, slot);
+            const double alignChunkMs = profiled(11u, i, (suppliedFlow ? 0u : 3u) + 1u + fitMark, [&] {
+                if (suppliedFlow) uploadFlow(suppliedFlow, slot);
+                else recorder.recordAlignmentLevel(command_, 3u, false, slot);
                 recorder.recordRobustness(command_, false, slot, gainOf(i), allowShadow(i));
                 recorder.recordFitMotion(command_, frames[i].raw.view, frames[i].parameters, gainOf(i), slot);
             });
+            timings.companionPrepareMs += prepareChunkMs;
+            timings.alignmentMs += alignChunkMs;
+            if (!suppliedFlow) {
+                timings.gpuAlignedMs += prepareChunkMs + alignChunkMs;
+                ++timings.gpuAlignedCompanions;
+            }
             if (pending < 0) {
                 pending = static_cast<int>(i);
                 continue;

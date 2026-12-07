@@ -6,6 +6,7 @@ import com.rawr.camera.model.TonemapControlContract
 import com.rawr.camera.ui.isFrontLens
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -46,6 +47,12 @@ class NativeCaptureScreenController(
         )
     override val state: StateFlow<CaptureUiState> = mutableState.asStateFlow()
 
+    private companion object NightConstants {
+        /** The 1x at its widest (from apos-fandango's rawr-xiaomi14u; the 17 Ultra's 1x is about f/1.67). */
+        const val NIGHT_F_NUMBER = 1.67
+        const val NIGHT_SETTLE_MS = 600L
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val captureQueue = StillCaptureDispatchQueue(scope, onCaptureQueued, ::captureStill,
         onRejected = { format, error ->
@@ -77,8 +84,15 @@ class NativeCaptureScreenController(
                         onRawCpuIngress()
                     }
                     applyNativeSnapshot(snapshot)
+                    applySlowShutterPending()
+                    // NIGHT plans within the lens's longest shutter.
+                    snapshotPresentation.exposureProjectionFor(state.value)?.let { p ->
+                        p.shutterValuesNs.values.maxOrNull()?.let { com.rawr.camera.night.NightSettings.setMaxShutter(it / 1e9) }
+                        p.isoValues.values.maxOrNull()?.let { com.rawr.camera.night.NightSettings.setMaxIso(it) }
+                    }
                     val focus = state.value.focus
                     overlayTriggers.autofocusStatus(focus.status, focus.mode == FocusMode.Mf)
+                    overlayTriggers.setManualFocus(focus.mode == FocusMode.Mf)
                 }
                 updateFaces(NativeCameraUiSnapshot.parseFaces(coordinator.faceDetectionsSnapshot()))
 
@@ -293,6 +307,13 @@ class NativeCaptureScreenController(
             TriggerCapture -> {
                 selfTimer.trigger()
             }
+
+            is SetFlashMode -> {
+                com.rawr.camera.flash.FlashSettings.applied = action.mode
+                coordinator.setFlashMode(action.mode)
+            }
+            is StartNight -> startNight(action)
+            StopNight -> stopNight()
         }
     }
 
@@ -393,6 +414,17 @@ class NativeCaptureScreenController(
             }
 
             ExposureParameter.Shutter -> {
+                // Rawr 17U fork: 1/50 or 1/30 past 30 fps: the recording goes to 30 fps, then that shutter is set.
+                if (action.candidateId.startsWith(SLOW_SHUTTER_PREFIX)) {
+                    val d = action.candidateId.removePrefix(SLOW_SHUTTER_PREFIX).toIntOrNull() ?: return
+                    slowShutterPending = d
+                    val before = state.value
+                    update { it.copy(videoFps = 30) }
+                    coordinator.setVideoMode(true, 30)
+                    onCapturePreferencesChanged(before, state.value)
+                    android.util.Log.i("RawrCamVideo", "VIDEO_SLOW_SHUTTER 1/$d -> 30 fps")
+                    return
+                }
                 p.shutterAnglesDeg[action.candidateId]?.let(coordinator::setShutterAngleDegrees)
                     ?: p.shutterValuesNs[action.candidateId]?.let(coordinator::setManualExposureTimeNs)
             }
@@ -403,6 +435,28 @@ class NativeCaptureScreenController(
         } ?: return
         update { CaptureTransitions.requestExposureCandidate(it, action.parameter, action.candidateId) }
         overlayTriggers.pulseRawHighlight()
+    }
+
+    /** Rawr 17U fork: the slow shutter picked past 30 fps, set once the camera runs 30 fps (its angle exists then). */
+    private var slowShutterPending: Int? = null
+
+    private fun applySlowShutterPending() {
+        val d = slowShutterPending ?: return
+        val current = state.value
+        if (current.captureMode != CaptureMode.Video || current.videoFps > 30) {
+            if (current.captureMode != CaptureMode.Video) slowShutterPending = null
+            return
+        }
+        val p = snapshotPresentation.exposureProjectionFor(current) ?: return
+        val angle = 360.0 * current.videoFps / d
+        val match = p.shutterAnglesDeg.entries.firstOrNull { kotlin.math.abs(it.value - angle) < 0.01 } ?: run {
+            slowShutterPending = null
+            android.util.Log.w("RawrCamVideo", "VIDEO_SLOW_SHUTTER no angle for 1/$d at ${current.videoFps} fps")
+            return
+        }
+        slowShutterPending = null
+        coordinator.setShutterAngleDegrees(match.value)
+        update { CaptureTransitions.requestExposureCandidate(it, ExposureParameter.Shutter, match.key) }
     }
 
     private fun selectLens(lensId: String) {
@@ -494,6 +548,74 @@ class NativeCaptureScreenController(
         update { NativeFocusPresentation.requestManualFocus(it, normalized) }
         coordinator.setManualFocusNormalized(normalized, requestId)
         overlayTriggers.pulsePeakManual()
+    }
+
+    // ---- Night (from apos-fandango's rawr-xiaomi14u, Dec 4-5) -----------------------------------------------------
+    // The press plans the shot from the viewfinder's own exposure (NightPlanner), sets that shutter and ISO manually,
+    // and takes one merged still of the planned frame count: a shutter past the viewfinder cap goes through the
+    // long-exposure burst, so the frames are taken after the press. When the frames are in, the exposure goes back.
+    private var nightJob: Job? = null
+
+    private fun stopNight() {
+        val run = com.rawr.camera.night.NightRun.run.value ?: return
+        if (run.acquired || run.stopping) return
+        com.rawr.camera.night.NightRun.stopping()
+        scope.launch(Dispatchers.IO) {
+            val stopped = coordinator.stopLongExposureBurst()
+            android.util.Log.i("RawrNight", "NIGHT_STOP stopped=$stopped")
+        }
+    }
+
+    private fun startNight(action: StartNight) {
+        if (nightJob?.isActive == true || com.rawr.camera.night.NightRun.run.value != null) return
+        val token = foregroundToken() ?: return
+        val current = state.value
+        val p = snapshotPresentation.exposureProjectionFor(current) ?: return
+        val shutterNs = current.exposureApplied.shutter?.sourceCandidateId?.let { p.shutterValuesNs[it] }
+        val iso = current.exposureApplied.iso?.sourceCandidateId?.let { p.isoValues[it] }
+        if (shutterNs == null || iso == null) {
+            android.util.Log.w("RawrNight", "NIGHT_NO_METER shutter=${current.exposureApplied.shutter} iso=${current.exposureApplied.iso}")
+            return
+        }
+        val motion = com.rawr.camera.night.NightMotion.reading.value
+        val maxShutterS = p.shutterValuesNs.values.maxOrNull()?.let { it / 1e9 } ?: Double.MAX_VALUE
+        // The viewfinder's AE at its limit: within 1/3 stop of the highest ISO, at 1/20 s or longer.
+        val atLimit = com.rawr.camera.night.NightSettings.meterAtLimit(shutterNs / 1e9, iso, p.isoValues.values.maxOrNull())
+        val shot = com.rawr.camera.night.NightPlanner.plan(action.plan, action.timeS, NIGHT_F_NUMBER, shutterNs / 1e9, iso,
+            maxShutterS, atLimit)
+        android.util.Log.i("RawrNight", "NIGHT_PLAN asked=${action.plan} time=${action.timeS} meter=${shutterNs / 1e9}s/iso$iso " +
+            "max=${maxShutterS}s atLimit=$atLimit lift=${"%.2f".format(java.util.Locale.ROOT, com.rawr.camera.night.NightPlanner.brightenEv(com.rawr.camera.night.NightPlanner.ev100(NIGHT_F_NUMBER, shutterNs / 1e9, iso), atLimit))} -> ${shot.plan} ${shot.frames} x ${shot.frameShutterS}s iso${shot.iso} steady=${motion.steady} shake=${motion.shakeRadS}")
+        val priorMode = current.exposureControl.mode
+        // What Photo had set (M / S / I), put back after the shot.
+        val priorShutterNs = p.shutterValuesNs[current.exposureControl.requestedShutterId]
+        val priorIso = p.isoValues[current.exposureControl.requestedIsoId]
+        nightJob = scope.launch {
+            com.rawr.camera.night.NightRun.arm(shot, android.os.SystemClock.uptimeMillis())
+            try {
+                coordinator.setExposureMode(ExposureMode.Manual.ordinal)
+                coordinator.setManualExposureTimeNs((shot.frameShutterS * 1e9).toLong())
+                coordinator.setManualSensitivity(shot.iso)
+                // Let the camera take the new exposure before the press (a frame at the old one is still in flight).
+                delay(NIGHT_SETTLE_MS)
+                enqueueStillCapture(token)
+                // The frames are in (or the shot failed): back to the viewfinder's exposure.
+                val limitMs = (shot.totalS * 1000).toLong() + shot.frames * 1000L + 30_000L
+                val done = withTimeoutOrNull(limitMs) {
+                    com.rawr.camera.night.NightRun.run.first { it == null || it.acquired }
+                }
+                android.util.Log.i("RawrNight", "NIGHT_ACQUIRED hold=${done?.holdMs ?: -1}")
+                done?.holdMs?.takeIf { it > 0 }?.let { delay(it) }
+            } finally {
+                withContext(NonCancellable) {
+                    coordinator.setExposureMode(priorMode.ordinal)
+                    if (priorMode != ExposureMode.Auto) {
+                        priorShutterNs?.let(coordinator::setManualExposureTimeNs)
+                        priorIso?.let(coordinator::setManualSensitivity)
+                    }
+                    com.rawr.camera.night.NightRun.clear()
+                }
+            }
+        }
     }
 
     private fun enqueueStillCapture(token: Any) {

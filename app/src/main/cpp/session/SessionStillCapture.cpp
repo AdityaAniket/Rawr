@@ -53,7 +53,9 @@ uint64_t SessionEngine::requestRawStillCapture(rawrcam::encoding::dng::DngCaptur
         return 0;
     }
     const bool fullSize = camera->hasFullSizeCapture();
-    const auto longExposure = fullSize ? std::nullopt : camera->deferredCaptureExposure();
+    // Flash (from apos-fandango's rawr-xiaomi14u): its own fresh frame (precapture + still, or M's single flash); it covers a long M shutter too.
+    const bool flash = !fullSize && camera->flashStillArmed();
+    const auto longExposure = fullSize || flash ? std::nullopt : camera->deferredCaptureExposure();
     // A press while earlier stills still hold the capture budget (a 200 MP
     // frame is 382 MiB until saved) waits for it instead of being refused.
     // Presses run on the capture queue; the session lock isn't held.
@@ -85,6 +87,16 @@ uint64_t SessionEngine::requestRawStillCapture(rawrcam::encoding::dng::DngCaptur
     }
     // Long exposure: the viewfinder runs a shorter shutter, so the capture is
     // its own one-shot frame; wait for it instead of the next viewfinder frame.
+    // Flash (from apos-fandango's rawr-xiaomi14u): precapture (up to 1.5 s) + the still; an M flash at a long shutter adds
+    // its exposure.
+    const auto flashWait = std::chrono::milliseconds(
+        4500 + (flash ? camera->controlState().requestedExposureTimeNs / 1'000'000 : 0));
+    // Armed before the request exists, so no viewfinder frame can slip in between (from apos-fandango's rawr-xiaomi14u
+    // 565b087a: a long exposure took the first viewfinder frame after the press instead of its own).
+    if (flash) capture_.single().expectOptimizedFrameForNextRequest(flashWait);
+    if (longExposure)
+        capture_.single().expectOptimizedFrameForNextRequest(
+            std::chrono::milliseconds(longExposure->exposureTimeNs / 1'000'000 + 1000));
     const uint64_t requestId = capture_.requestSingle(std::move(dngContext), std::move(jpegContext), [this] {
         return ingressQueue_.latestTimestamp(realtime_.generation());
     });
@@ -113,6 +125,17 @@ uint64_t SessionEngine::requestRawStillCapture(rawrcam::encoding::dng::DngCaptur
             std::lock_guard<std::mutex> stillLock(fullSize_.mutex);
             fullSize_.requestIds.erase(requestId);
             appendDiagnostic("FULL_SIZE_SUBMIT_FAILED requestId=" + std::to_string(requestId));
+        }
+    }
+    if (requestId != 0 && flash) {
+        capture_.single().expectOptimizedFrame(requestId, flashWait);
+        // The precapture wait reads callback results; never under mu_.
+        lock.unlock();
+        const bool sent = camera->captureFlash(requestId);
+        lock.lock();
+        if (!sent) {
+            capture_.single().expectOptimizedFrame(requestId);
+            appendDiagnostic("RAW_STILL_FLASH_SUBMIT_FAILED requestId=" + std::to_string(requestId));
         }
     }
     if (requestId != 0 && longExposure) {
@@ -279,6 +302,21 @@ uint32_t SessionEngine::prepareExperimentalMultiframe(uint32_t maxFrames, uint32
          static_cast<unsigned long long>(requestId), collector->expected(), frames.size(), appended);
     return multiframe.preparedFrameCount();
 }
+bool SessionEngine::stopLongExposureBurst() {
+    std::shared_ptr<rawrcam::capture::multiframe::BracketCollector> collector;
+    {
+        std::lock_guard<std::mutex> lock(longBurstMu_);
+        collector = longBurstCollector_.lock();
+        longBurstCollector_.reset();
+    }
+    if (!collector) return false;
+    // From apos-fandango's rawr-xiaomi14u (Night): stop the camera first (frames still exposing / queued are dropped), then end the wait: take()
+    // returns the frames already in, and they merge as a shorter burst.
+    if (auto* controller = cameraControls_.controller()) controller->abortLongExposure();
+    collector->abandon();
+    LOGI("MULTIFRAME_LONG_BURST_STOP request=%llu", static_cast<unsigned long long>(collector->requestId()));
+    return true;
+}
 uint32_t SessionEngine::prepareLongExposureBurst(uint32_t maxFrames, int64_t exposureTimeNs) {
     auto* controller = cameraControls_.controller();
     if (!controller) return 0u;
@@ -288,6 +326,10 @@ uint32_t SessionEngine::prepareLongExposureBurst(uint32_t maxFrames, int64_t exp
         collector = capture_.multiframe().armLongExposureBurst(std::min<uint32_t>(maxFrames, capture::kMaxBurstFrames));
     }
     if (!collector) return 0u;
+    {
+        std::lock_guard<std::mutex> lock(longBurstMu_);
+        longBurstCollector_ = collector;
+    }
     const auto requestId = collector->requestId();
     const auto abandon = [&] {
         std::lock_guard<std::mutex> lock(mu_);
