@@ -805,7 +805,7 @@ data class SettingsValues(
     val captureControlLayout: CaptureControlLayout = CaptureControlLayout.Compact,
     val jpegEnabled: Boolean = true,
     val dngEnabled: Boolean = true,
-    val dngCompressionId: String = "dng.lossless",
+    val dngCompressionId: String = "dng.linear16",
     val gridMode: GridMode = GridMode.Thirds,
     /** Capture-screen DCP shortcut next to the lens selector. */
     val showDcpQuickSelect: Boolean = true,

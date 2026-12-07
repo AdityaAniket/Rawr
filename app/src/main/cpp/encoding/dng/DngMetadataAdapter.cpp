@@ -279,20 +279,26 @@ std::optional<TinyDngWriteParams> makeTinyDngWriteParams(const rawrcam::imaging:
         return std::nullopt;
     }
 
+    const bool isLinear16 = captureContext.compression == DngCompression::Linear16 &&
+                            captureContext.linearRgba16f && !captureContext.linearRgba16f->empty() &&
+                            captureContext.linearWidth > 0 && captureContext.linearHeight > 0;
+
     TinyDngWriteParams p{};
 
     // --- CFA ---
-    p.cfa.present = 1;
-    p.cfa.pattern_dim[0] = 2;
-    p.cfa.pattern_dim[1] = 2;
-    const auto bytes = rawrcam::geometry::cfaColorIndices(activePattern);
-    for (int i = 0; i < 4; ++i) p.cfa.pattern[i] = bytes[size_t(i)];
-    p.cfa.pattern_size = 4;
-    p.cfa.plane_color[0] = 0;
-    p.cfa.plane_color[1] = 1;
-    p.cfa.plane_color[2] = 2;
-    p.cfa.plane_color_count = 3;
-    p.cfa.layout = 1;
+    if (!isLinear16) {
+        p.cfa.present = 1;
+        p.cfa.pattern_dim[0] = 2;
+        p.cfa.pattern_dim[1] = 2;
+        const auto bytes = rawrcam::geometry::cfaColorIndices(activePattern);
+        for (int i = 0; i < 4; ++i) p.cfa.pattern[i] = bytes[size_t(i)];
+        p.cfa.pattern_size = 4;
+        p.cfa.plane_color[0] = 0;
+        p.cfa.plane_color[1] = 1;
+        p.cfa.plane_color[2] = 2;
+        p.cfa.plane_color_count = 3;
+        p.cfa.layout = 1;
+    }
 
     // --- RAW core ---
     tinydng_raw_info& raw = p.raw;
@@ -304,25 +310,46 @@ std::optional<TinyDngWriteParams> makeTinyDngWriteParams(const rawrcam::imaging:
     raw.dng_backward_version[1] = 1;
     p.uniqueModel =
         captureContext.deviceMake + " " + captureContext.deviceModel + " / " + ctx.lensId + " / camera " + ctx.cameraId;
-    raw.has_black_level_exact = 1;
-    const auto black = rawrcam::geometry::reorderRggbByCode(frame.metadata.blackLevelPhysicalRggb, activePattern);
-    for (int i = 0; i < 4; ++i) raw.black_level_exact[i] = black[size_t(i)];
-    raw.black_level_present = 1;
-    raw.has_black_level_repeat = 1;
-    raw.black_level_repeat[0] = 2;
-    raw.black_level_repeat[1] = 2;
-    raw.white_level_present = 1;
-    raw.white_level[0] = std::max(1, int(std::round(frame.metadata.effectiveWhiteLevel)));
-    raw.has_active_area = 1;
-    raw.active_area[0] = gm->activeTop;
-    raw.active_area[1] = gm->activeLeft;
-    raw.active_area[2] = gm->activeBottom;
-    raw.active_area[3] = gm->activeRight;
-    raw.has_crop = 1;
-    raw.crop_origin[0] = 0;
-    raw.crop_origin[1] = 0;
-    raw.crop_size[0] = double(gm->activeRight - gm->activeLeft);
-    raw.crop_size[1] = double(gm->activeBottom - gm->activeTop);
+    if (isLinear16) {
+        raw.has_black_level_exact = 0;
+        raw.black_level_present = 1;
+        raw.has_black_level_repeat = 0;
+        raw.black_level[0] = 0;
+        raw.black_level[1] = 0;
+        raw.black_level[2] = 0;
+        raw.white_level_present = 1;
+        raw.white_level[0] = 65535;
+        raw.has_active_area = 1;
+        raw.active_area[0] = 0;
+        raw.active_area[1] = 0;
+        raw.active_area[2] = captureContext.linearHeight;
+        raw.active_area[3] = captureContext.linearWidth;
+        raw.has_crop = 1;
+        raw.crop_origin[0] = 0;
+        raw.crop_origin[1] = 0;
+        raw.crop_size[0] = double(captureContext.linearWidth);
+        raw.crop_size[1] = double(captureContext.linearHeight);
+    } else {
+        raw.has_black_level_exact = 1;
+        const auto black = rawrcam::geometry::reorderRggbByCode(frame.metadata.blackLevelPhysicalRggb, activePattern);
+        for (int i = 0; i < 4; ++i) raw.black_level_exact[i] = black[size_t(i)];
+        raw.black_level_present = 1;
+        raw.has_black_level_repeat = 1;
+        raw.black_level_repeat[0] = 2;
+        raw.black_level_repeat[1] = 2;
+        raw.white_level_present = 1;
+        raw.white_level[0] = std::max(1, int(std::round(frame.metadata.effectiveWhiteLevel)));
+        raw.has_active_area = 1;
+        raw.active_area[0] = gm->activeTop;
+        raw.active_area[1] = gm->activeLeft;
+        raw.active_area[2] = gm->activeBottom;
+        raw.active_area[3] = gm->activeRight;
+        raw.has_crop = 1;
+        raw.crop_origin[0] = 0;
+        raw.crop_origin[1] = 0;
+        raw.crop_size[0] = double(gm->activeRight - gm->activeLeft);
+        raw.crop_size[1] = double(gm->activeBottom - gm->activeTop);
+    }
     raw.has_default_scale = 1;
     raw.default_scale[0] = 1.0;
     raw.default_scale[1] = 1.0;
@@ -400,7 +427,7 @@ std::optional<TinyDngWriteParams> makeTinyDngWriteParams(const rawrcam::imaging:
         raw.has_lens_info = 1;
     }
 
-    if (frame.metadata.sensorNoiseProfile.size() >= 8) {
+    if (!isLinear16 && frame.metadata.sensorNoiseProfile.size() >= 8) {
         const auto& n = frame.metadata.sensorNoiseProfile;
         std::array<std::array<double, 2>, 4> physical{};
         const auto assign = [&](int p0, int p1, int p2, int p3) {
@@ -444,7 +471,7 @@ std::optional<TinyDngWriteParams> makeTinyDngWriteParams(const rawrcam::imaging:
     // the frame has one, whatever the app's lens shading setting or the HAL's
     // shading-applied flag: the stored CFA never has shading baked in, so the
     // DNG always describes the correction. Both flags are recorded in provenance.
-    if (!frame.metadata.lensShadingMap.empty()) {
+    if (!(isLinear16 && captureContext.appLensShadingCorrection) && !frame.metadata.lensShadingMap.empty()) {
         const DngGainMapArea area{gm->activeTop, gm->activeLeft, gm->activeBottom - gm->activeTop,
                                   gm->activeRight - gm->activeLeft, storedPattern};
         // A malformed map (Xiaomi 17 Ultra 200 MP stills carry one) only drops the shading opcode;
@@ -462,7 +489,7 @@ std::optional<TinyDngWriteParams> makeTinyDngWriteParams(const rawrcam::imaging:
     // same rule: written exactly when the app's render undistorts. A frame the
     // calibration doesn't fit keeps its DNG, uncorrected (provenance says so).
     if (const auto& lens = frame.metadata.cameraContext->profileDistortion;
-        lens && captureContext.appDistortionCorrection)
+        !isLinear16 && lens && captureContext.appDistortionCorrection)
         (void)appendLensDistortionWarp(p, *lens, gm->activeRight - gm->activeLeft, gm->activeBottom - gm->activeTop,
                                        nullptr);
 
@@ -494,7 +521,11 @@ std::optional<TinyDngWriteParams> makeTinyDngWriteParams(const rawrcam::imaging:
     // --- Bind owned strings (rebind() also repairs pointers after moves) ---
     p.rebind();
 
-    if (!bindDngPixelPayload(p, frame, captureContext.compression, error)) return std::nullopt;
+    if (isLinear16) {
+        if (!bindLinearDngPixelPayload(p, captureContext, error)) return std::nullopt;
+    } else {
+        if (!bindDngPixelPayload(p, frame, captureContext.compression, error)) return std::nullopt;
+    }
     return p;
 }
 

@@ -509,7 +509,7 @@ class SettingsPreferencesRepository(context: Context, private val defaults: Sett
             jpegEnabled = p[Keys.jpegEnabled] ?: d.jpegEnabled,
             dngEnabled = (p[Keys.dngEnabled] ?: true) || p[Keys.jpegEnabled] == false,
             dngCompressionId =
-                p[Keys.dngCompressionId]?.takeIf { it == "dng.uncompressed" || it == "dng.lossless" }
+                p[Keys.dngCompressionId]?.takeIf { it == "dng.uncompressed" || it == "dng.lossless" || it == "dng.linear16" }
                     ?: d.dngCompressionId,
             saveBaseDng = p[Keys.saveBaseDng] ?: true,
             shutterSound = p[Keys.shutterSound] ?: d.shutterSound,

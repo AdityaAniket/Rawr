@@ -64,6 +64,26 @@ void SingleFrameCaptureOutputs::prepare(const imaging::RawSnapshot& captured, co
         dng_->baselineExposureEV = static_cast<float>(std::log2(std::max(1.0e-6f, gain)));
     }
 }
+bool SingleFrameCaptureOutputs::startLinearDng(std::shared_ptr<const imaging::RawSnapshot> frame,
+                                               const std::string& recipe,
+                                               std::shared_ptr<const std::vector<uint8_t>> linearRgba16f,
+                                               uint32_t width, uint32_t height, std::array<float, 3> wbRgb) {
+    if (dng_) {
+        dng_->linearRgba16f = std::move(linearRgba16f);
+        dng_->linearWidth = width;
+        dng_->linearHeight = height;
+        dng_->linearWhiteBalanceRgb = wbRgb;
+    }
+    return startDng(std::move(frame), recipe);
+}
+bool SingleFrameCaptureOutputs::startDngFallbackCfa(std::shared_ptr<const imaging::RawSnapshot> frame,
+                                                    const std::string& recipe) {
+    if (dng_) {
+        dng_->compression = encoding::dng::DngCompression::LosslessJpeg;
+        dng_->linearRgba16f.reset();
+    }
+    return startDng(std::move(frame), recipe);
+}
 bool SingleFrameCaptureOutputs::startDng(std::shared_ptr<const imaging::RawSnapshot> frame, const std::string& recipe) {
     if (!dng_) return false;
     if (!dng_->outputFd.valid()) {

@@ -57,6 +57,8 @@ class StillImageRenderer final {
     [[nodiscard]] VkImage outputImage() const noexcept { return resources_.output().image; }
     [[nodiscard]] VkImageView outputImageView() const noexcept { return resources_.outputView().imageView; }
     [[nodiscard]] size_t pixelBytes() const noexcept { return static_cast<size_t>(resources_.outputView().bytes); }
+    [[nodiscard]] const void* linearDngPixelData() const noexcept { return resources_.linearDngPixelData(); }
+    [[nodiscard]] size_t linearDngPixelBytes() const noexcept { return resources_.linearDngPixelBytes(); }
     // Half-res recovery map (RGBA8, A ignored; RGB when multi-channel, gray
     // R=G=B in single-channel mode). Null unless the completed shot ran with
     // ultraHdrEnabled. Borrowed until releasePixels(), like pixelData().

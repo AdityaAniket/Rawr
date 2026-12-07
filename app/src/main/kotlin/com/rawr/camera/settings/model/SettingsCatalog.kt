@@ -46,8 +46,9 @@ object SettingsCatalog {
             ),
         dngCompressionChoices =
             listOf(
-                ChoiceCandidate("dng.lossless", "Lossless", "Compressed DNG, smaller files"),
-                ChoiceCandidate("dng.uncompressed", "Uncompressed", "Legacy layout, largest files")
+                ChoiceCandidate("dng.linear16", "Linear DNG 16-bit (Processed)", "Demosaiced, denoised, lossless 16-bit linear RAW"),
+                ChoiceCandidate("dng.lossless", "Lossless", "Compressed CFA DNG, smaller files"),
+                ChoiceCandidate("dng.uncompressed", "Uncompressed", "Legacy CFA layout, largest files")
             ),
         maxPostGainChoices =
             listOf(

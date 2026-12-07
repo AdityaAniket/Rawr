@@ -135,6 +135,9 @@ void MfsrCaptureJob::runStages(Published& published) {
         }
     } durableGuard{work->awaitDurable};
     auto baseDng = std::move(work->baseDng);
+    if (baseDng.compression == encoding::dng::DngCompression::Linear16) {
+        baseDng.compression = encoding::dng::DngCompression::LosslessJpeg;
+    }
     auto mergedDng = std::move(work->mergedDng);
     auto mergedJpeg = std::move(work->mergedJpeg);
     // A burst too large for one merge arena (vivo 200 MP: ~8 GB) merges in
@@ -193,13 +196,17 @@ void MfsrCaptureJob::runStages(Published& published) {
                             : std::vector<StripWindow>{};
     const bool stripMode = strips.size() > 1;
     const bool jpegRequested = work->jpegRequested && !stripMode;
+    const bool wantLinearMergedDng =
+        mergedDng.outputFd.valid() && !stripMode &&
+        mergedDng.compression == encoding::dng::DngCompression::Linear16;
+    const bool runDevelopPipeline = jpegRequested || wantLinearMergedDng;
     // A frame split only to fit memory (<= 56 MP) still gets its JPEG: the stitched CFA is on the CPU at full size and
     // develops like a single still once the arena is released. Larger frames (vivo 200 MP) stay DNG-only.
     const bool stripJpeg =
         stripMode && work->jpegRequested && std::uint64_t(ctx.rawWidth) * ctx.rawHeight <= kStripMergePixels;
     bool stripJpegPublished = !stripJpeg;
-    // Rexture JPEG from its own RGB (setting "JPEG demosaic: Rexture native"); the DNG is the mosaic either way.
-    const bool nativeRgb = work->tuning.mergeAlgorithm == kMergeAlgorithmRexture && jpegRequested &&
+    // Rexture JPEG / Linear DNG from its own RGB (setting "JPEG demosaic: Rexture native").
+    const bool nativeRgb = work->tuning.mergeAlgorithm == kMergeAlgorithmRexture && runDevelopPipeline &&
                            mergedJpeg.develop.multiframeNativeRgb;
     const bool dumpRzslRequested = work->dumpRzslRequested;
     {
@@ -823,12 +830,14 @@ void MfsrCaptureJob::runStages(Published& published) {
                                    rawrcam::encoding::jpeg::formatMs1(wallMs(work->acceptedAt)) + " ms\n"
                              : "");
                 }
-                auto context = std::move(mergedDng);
-                rawrcam::capture::persistence::attachFrameRecipes(context, *mergedFrame);
-                mergedStarted = mergedWriter.start(mergedFrame, std::move(context));
-                if (!mergedStarted) {
-                    failDng(mergedDisplayName, "merged_dng_start_rejected");
-                    mergedPublished = true;
+                rawrcam::capture::persistence::attachFrameRecipes(mergedDng, *mergedFrame);
+                if (!wantLinearMergedDng) {
+                    auto context = std::move(mergedDng);
+                    mergedStarted = mergedWriter.start(mergedFrame, std::move(context));
+                    if (!mergedStarted) {
+                        failDng(mergedDisplayName, "merged_dng_start_rejected");
+                        mergedPublished = true;
+                    }
                 }
             } catch (const std::exception& e) {
                 mergedDng.outputFd.reset();
@@ -851,7 +860,7 @@ void MfsrCaptureJob::runStages(Published& published) {
         // outer catch (which would mark the DNG as merge_failed).
         bool rgbPrepareFailed = false;
         bool sensorClipOrApplied = false;
-        if (jpegRequested && outputAdapterReady) {
+        if (runDevelopPipeline && outputAdapterReady) {
             try {
                 const auto lsc = rawrcam::develop::highlight::LensShadingMapSnapshot::fromMetadata(
                     job->referenceMetadata, mergedJpeg.develop.lensShadingCorrectionEnabled);
@@ -965,7 +974,7 @@ void MfsrCaptureJob::runStages(Published& published) {
             if (!retainArena || stripJpeg) coordinator.releaseScratch();
         }
 
-        if (jpegRequested) {
+        if (runDevelopPipeline) {
             // Declared outside try so the catch below can release mapped
             // pixels after a worker exception (persistent-engine poison).
             develop::rendered::StillImageRenderer localRendered(ctx.filesDir);
@@ -1197,6 +1206,8 @@ void MfsrCaptureJob::runStages(Published& published) {
                 renderedContext.png16 = !renderedContext.filmEnabled && !renderedContext.ultraHdrEnabled &&
                                         mergedJpeg.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16 &&
                                         mergedJpeg.output.digitalZoom <= 1.001f;
+                renderedContext.linearDngReadback = wantLinearMergedDng;
+                renderedContext.linearDngOnly = wantLinearMergedDng && !jpegRequested;
                 const auto& uh = mergedJpeg.output.ultraHdr;
                 renderedContext.gainmapParams = uh.toGainmapParams();
                 const auto& crop = job->referenceMetadata.cameraContext;
@@ -1254,7 +1265,29 @@ void MfsrCaptureJob::runStages(Published& published) {
                         std::this_thread::sleep_for(std::chrono::milliseconds(5));
                     }
                 }
-                if (renderedDone->filmFallbackMemory) {
+                if (wantLinearMergedDng && !mergedStarted && !mergedPublished && mergedFrame) {
+                    if (renderedDone->success && rendered.linearDngPixelData() && rendered.linearDngPixelBytes() > 0) {
+                        const auto* bytes = static_cast<const uint8_t*>(rendered.linearDngPixelData());
+                        mergedDng.linearRgba16f = std::make_shared<std::vector<uint8_t>>(
+                            bytes, bytes + rendered.linearDngPixelBytes());
+                        mergedDng.linearWidth = renderedDone->width;
+                        mergedDng.linearHeight = renderedDone->height;
+                        mergedDng.linearWhiteBalanceRgb = whiteBalanceRgb;
+                    } else {
+                        LOGI("MULTIFRAME_LINEAR_DNG_FALLBACK_CFA requestId=%llu",
+                             static_cast<unsigned long long>(requestId));
+                        mergedDng.compression = encoding::dng::DngCompression::LosslessJpeg;
+                    }
+                    auto context = std::move(mergedDng);
+                    mergedStarted = mergedWriter.start(mergedFrame, std::move(context));
+                    if (!mergedStarted) {
+                        failDng(mergedDisplayName, "merged_dng_start_rejected");
+                        mergedPublished = true;
+                    }
+                }
+                if (!jpegRequested) {
+                    rendered.releasePixels();
+                } else if (renderedDone->filmFallbackMemory) {
                     persistence::markFilmFallback(persistence::jobPath(ctx.filesDir, baseDisplayName));
                     mergedJpeg.output.outputFd.reset();
                     JpegWriteCompletion fallback{};
@@ -1377,12 +1410,24 @@ void MfsrCaptureJob::runStages(Published& published) {
                     rendered.releasePixels();
                 }
             } catch (const std::exception& e) {
-                mergedJpeg.output.outputFd.reset();
-                // Release mapped pixels so a worker exception cannot poison
-                // the persistent engine: start() rejects while mapped_ is set.
+                if (wantLinearMergedDng && !mergedStarted && !mergedPublished && mergedFrame &&
+                    mergedDng.outputFd.valid()) {
+                    LOGI("MULTIFRAME_LINEAR_DNG_FALLBACK_CFA_CATCH requestId=%llu error=%s",
+                         static_cast<unsigned long long>(requestId), e.what());
+                    mergedDng.compression = encoding::dng::DngCompression::LosslessJpeg;
+                    auto context = std::move(mergedDng);
+                    mergedStarted = mergedWriter.start(mergedFrame, std::move(context));
+                    if (!mergedStarted) {
+                        failDng(mergedDisplayName, "merged_dng_start_rejected");
+                        mergedPublished = true;
+                    }
+                }
                 rendered.releasePixels();
-                failJpeg(std::string("merged_jpeg_failed: ") + e.what());
-                jpegPublished = true;
+                if (jpegRequested) {
+                    mergedJpeg.output.outputFd.reset();
+                    failJpeg(std::string("merged_jpeg_failed: ") + e.what());
+                    jpegPublished = true;
+                }
             }
         }
         dumpRzsl();

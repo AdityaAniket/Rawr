@@ -61,5 +61,7 @@ class SingleFrameCaptureJob final {
     SingleFrameCaptureDevelop develop_;
     SingleFrameCaptureOutputs outputs_;
     uint64_t nextRequestId_ = 1, requestId_ = 0;
+    std::optional<JpegCaptureRequest> linearDngDevelopSpec_;
+    std::shared_ptr<const imaging::RawSnapshot> pendingLinearDngFrame_;
 };
 }  // namespace rawrcam::capture

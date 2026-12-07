@@ -563,6 +563,7 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
     private fun dngCompressionCode(id: String): Int =
         when (id) {
             "dng.uncompressed" -> 1
+            "dng.linear16" -> 2
             else -> 0
         }
 

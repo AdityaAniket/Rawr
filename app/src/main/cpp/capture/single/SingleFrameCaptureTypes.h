@@ -1,6 +1,8 @@
 #pragma once
 #include <functional>
+#include <memory>
 #include <optional>
+#include <vector>
 
 #include "develop/render/RenderDeviceContext.h"
 #include "develop/render/RenderedStillTypes.h"
@@ -22,5 +24,6 @@ struct SingleFrameDevelopResult {
     develop::rendered::RenderOutputView pixels;
     double demosaicMs = 0.0;
     double demosaicSetupMs = 0.0;
+    std::shared_ptr<const std::vector<uint8_t>> linearRgba16f;
 };
 }  // namespace rawrcam::capture

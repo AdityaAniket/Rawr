@@ -63,6 +63,10 @@ class RenderResources final {
     }
     void ensureCaptureSharpening();
     void createPixels(const RenderedStillContext& rendered);
+    void createLinearDngReadback(const RenderedStillContext& rendered);
+    VkBuffer linearDngReadbackBuffer() const noexcept { return linearDngReadback_; }
+    const void* linearDngPixelData() const noexcept { return linearDngMapped_; }
+    size_t linearDngPixelBytes() const noexcept { return static_cast<size_t>(linearDngReadbackBytes_); }
     // After the transfer fence and before CPU reads.
     void invalidateReadback();
     // Called by executeStillRender after the final fence, for every StillImageRenderer user (single-frame stills and
@@ -90,6 +94,11 @@ class RenderResources final {
     void* mapped_ = nullptr;
     VkDeviceSize readbackBytes_ = 0;
     bool readbackCoherent_ = true;
+    VkBuffer linearDngReadback_ = VK_NULL_HANDLE;
+    VkDeviceMemory linearDngReadbackMemory_ = VK_NULL_HANDLE;
+    void* linearDngMapped_ = nullptr;
+    VkDeviceSize linearDngReadbackBytes_ = 0;
+    bool linearDngReadbackCoherent_ = true;
     // Film glow-factor tap (full-res RGBA16F quotient, transient): written
     // by SpektraFilm when film+UltraHDR run with a linear scatter path
     // (halation/camera diffusion); consumed as the gain-map glow input so

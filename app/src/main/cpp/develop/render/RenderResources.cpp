@@ -65,6 +65,32 @@ std::uint64_t readMemAvailableBytes() noexcept {
     return 0;
 }
 }  // namespace
+void RenderResources::createLinearDngReadback(const RenderedStillContext& rendered) {
+    VkPhysicalDeviceMemoryProperties memoryProperties{};
+    vkGetPhysicalDeviceMemoryProperties(physicalDevice_, &memoryProperties);
+    char cachedProp[PROP_VALUE_MAX] = {};
+    const bool preferCached = __system_property_get("debug.rawr.cached_readback", cachedProp) <= 0 || cachedProp[0] != '0';
+    const uint64_t bytes64 = static_cast<uint64_t>(rendered.width) * rendered.height * 8u;
+    linearDngReadbackBytes_ = static_cast<VkDeviceSize>(bytes64);
+    VkBufferCreateInfo bi{};
+    bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bi.size = linearDngReadbackBytes_;
+    bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    vkCheck(vkCreateBuffer(device_, &bi, nullptr, &linearDngReadback_), "linear dng create readback buffer");
+    VkMemoryRequirements req{};
+    vkGetBufferMemoryRequirements(device_, linearDngReadback_, &req);
+    VkMemoryAllocateInfo ai{};
+    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    ai.allocationSize = req.size;
+    const auto readbackType = vulkan::selectReadbackMemoryType(memoryProperties, req.memoryTypeBits, preferCached);
+    ai.memoryTypeIndex = readbackType.index;
+    linearDngReadbackCoherent_ = readbackType.coherent;
+    vkCheck(vkAllocateMemory(device_, &ai, nullptr, &linearDngReadbackMemory_), "linear dng allocate readback memory");
+    vkCheck(vkBindBufferMemory(device_, linearDngReadback_, linearDngReadbackMemory_, 0), "linear dng bind readback memory");
+    vkCheck(vkMapMemory(device_, linearDngReadbackMemory_, 0, VK_WHOLE_SIZE, 0, &linearDngMapped_), "linear dng map readback memory");
+}
+
 void RenderResources::createPixels(const RenderedStillContext& rendered) {
     VkPhysicalDeviceMemoryProperties memoryProperties{};
     vkGetPhysicalDeviceMemoryProperties(physicalDevice_, &memoryProperties);
@@ -176,7 +202,7 @@ double RenderResources::prepareEngines(const RenderedStillContext& rendered) {
     // keeps the previous engine. Without persistence both are null
     // here and always rebuild — identical to the old behavior.
     const ToneKey toneKey{rendered.colorRenderProfile, rendered.importedLutProfileId, rendered.lutStrength, rendered.png16, device_};
-    const bool tonemapMatch = tonemap_ && toneKey_ == toneKey;
+    const bool tonemapMatch = rendered.linearDngOnly || (tonemap_ && toneKey_ == toneKey);
     if (!tonemapMatch) {
         // The render LUT is only consumed when the engine is built
         // (baked into it), so a reused engine skips the file load
@@ -486,7 +512,7 @@ bool RenderResources::ensureFilm(const RenderedStillContext& rendered) {
     return true;
 }
 void RenderResources::invalidateReadback() {
-    VkMappedMemoryRange ranges[2]{};
+    VkMappedMemoryRange ranges[3]{};
     uint32_t count = 0;
     const auto append = [&](VkDeviceMemory memory, bool coherent) {
         if (!memory || coherent) return;
@@ -499,6 +525,7 @@ void RenderResources::invalidateReadback() {
     };
     append(readbackMemory_, readbackCoherent_);
     append(mapReadbackMemory_, mapReadbackCoherent_);
+    append(linearDngReadbackMemory_, linearDngReadbackCoherent_);
     if (count) vkCheck(vkInvalidateMappedMemoryRanges(device_, count, ranges), "invalidate still readback");
 }
 void RenderResources::releaseCompletedProcessing() {
@@ -535,10 +562,14 @@ void RenderResources::releasePixels() noexcept {
         mapped_ = nullptr;
         if (mapMapped_ && mapReadbackMemory_) vkUnmapMemory(device_, mapReadbackMemory_);
         mapMapped_ = nullptr;
+        if (linearDngMapped_ && linearDngReadbackMemory_) vkUnmapMemory(device_, linearDngReadbackMemory_);
+        linearDngMapped_ = nullptr;
         if (readback_) vkDestroyBuffer(device_, readback_, nullptr);
         if (readbackMemory_) vkFreeMemory(device_, readbackMemory_, nullptr);
         if (mapReadback_) vkDestroyBuffer(device_, mapReadback_, nullptr);
         if (mapReadbackMemory_) vkFreeMemory(device_, mapReadbackMemory_, nullptr);
+        if (linearDngReadback_) vkDestroyBuffer(device_, linearDngReadback_, nullptr);
+        if (linearDngReadbackMemory_) vkFreeMemory(device_, linearDngReadbackMemory_, nullptr);
         rawrcam::vulkan::destroyOwnedImage(device_, output_);
         rawrcam::vulkan::destroyOwnedImage(device_, map_);
         rawrcam::vulkan::destroyOwnedImage(device_, glowGain_);
@@ -552,6 +583,9 @@ void RenderResources::releasePixels() noexcept {
     mapReadback_ = VK_NULL_HANDLE;
     mapReadbackMemory_ = VK_NULL_HANDLE;
     mapReadbackBytes_ = 0;
+    linearDngReadback_ = VK_NULL_HANDLE;
+    linearDngReadbackMemory_ = VK_NULL_HANDLE;
+    linearDngReadbackBytes_ = 0;
     mapWidth_ = 0;
     mapHeight_ = 0;
     mapStorageHeight_ = 0;

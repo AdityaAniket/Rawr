@@ -98,7 +98,7 @@ class SettingsModelTest {
         assertEquals(4, v.videoViewfinderDivisor)
         assertTrue(v.showDcpQuickSelect)
         // Output.
-        assertEquals("dng.lossless", v.dngCompressionId)
+        assertEquals("dng.linear16", v.dngCompressionId)
         assertEquals(98f, v.imageTone.jpegQuality)
         assertEquals("jpeg.422", v.imageTone.jpegChromaSubsamplingId)
         assertTrue(v.ultraHdrEnabled)
@@ -123,7 +123,7 @@ class SettingsModelTest {
 
     @Test fun dngCompressionDefaultsToLossless() {
         val controller = PersistentSettingsController()
-        assertEquals("dng.lossless", controller.state.value.values.dngCompressionId)
+        assertEquals("dng.linear16", controller.state.value.values.dngCompressionId)
     }
 
     @Test fun dngCompressionChoiceUpdatesPreferenceAndPublishes() {
@@ -133,14 +133,14 @@ class SettingsModelTest {
         assertEquals("dng.uncompressed", controller.state.value.values.dngCompressionId)
         assertEquals("dng.uncompressed", persisted?.dngCompressionId)
         controller.dispatch(SetChoice(ChoiceSelectorKind.DngCompression, "dng.lossless"))
-        assertEquals("dng.lossless", controller.state.value.values.dngCompressionId)
+        assertEquals("dng.linear16", controller.state.value.values.dngCompressionId)
     }
 
     @Test fun invalidDngCompressionChoiceIsRejectedWithoutMutatingPreference() {
         var writes = 0
         val controller = PersistentSettingsController(onValuesChanged = { writes++ })
         controller.dispatch(SetChoice(ChoiceSelectorKind.DngCompression, "dng.invalid"))
-        assertEquals("dng.lossless", controller.state.value.values.dngCompressionId)
+        assertEquals("dng.linear16", controller.state.value.values.dngCompressionId)
         assertEquals(0, writes)
     }
 

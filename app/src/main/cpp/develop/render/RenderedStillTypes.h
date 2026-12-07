@@ -35,6 +35,8 @@ struct RenderedStillContext {
     // space); timeSec derives from timestampNs (grain frozen per shot).
     bool filmEnabled = false;
     bool png16 = false;
+    bool linearDngReadback = false;
+    bool linearDngOnly = false;
     bool rendererStrict = false;
     // Renderer owns the dependency key and keeps the post engine alive.
     bool reuseLinearResult = false;

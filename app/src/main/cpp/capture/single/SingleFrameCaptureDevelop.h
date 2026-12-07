@@ -11,7 +11,8 @@ class SingleFrameCaptureDevelop final {
     SingleFrameCaptureDevelop(const vulkan::VulkanContext&, std::mutex&, std::string, CaptureDiagnostic);
     void setAssetManager(AAssetManager* assets) { renderer_.setAssetManager(assets); }
     bool start(const std::shared_ptr<const imaging::RawSnapshot>&, const tonemap::TonemapParams&, float, bool,
-               const spektrafilm_native::FilmLook&, const JpegCaptureRequest&);
+               const spektrafilm_native::FilmLook&, const JpegCaptureRequest&, bool linearDngReadback = false,
+               bool linearDngOnly = false);
     std::optional<SingleFrameDevelopResult> pollCompletion();
     bool busy() const noexcept;
     void releasePixels() noexcept {
