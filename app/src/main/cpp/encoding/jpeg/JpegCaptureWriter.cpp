@@ -358,13 +358,11 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
                         spng_set_ihdr(pngCtx, &ihdr);
                         spng_set_srgb(pngCtx, 0);
                         const auto exif = buildExif(context, width, height);
-                        if (exif.size() > 6u && exif.size() - 6u <= 65535u) {
+                        if (exif.size() > 6u) {
                             struct spng_exif spngExif{};
                             spngExif.data = reinterpret_cast<char*>(const_cast<unsigned char*>(exif.data() + 6u));
                             spngExif.length = exif.size() - 6u;
-                            if (spng_set_exif(pngCtx, &spngExif) != 0) {
-                                __android_log_print(ANDROID_LOG_WARN, "RawrCamNative", "PNG spng_set_exif skipped");
-                            }
+                            spng_set_exif(pngCtx, &spngExif);
                         }
                         int err = spng_encode_image(pngCtx, rgb.data(), rgb.size(), SPNG_FMT_PNG, SPNG_ENCODE_FINALIZE);
                         std::size_t pngSize = 0;
@@ -374,11 +372,8 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
                         } else {
                             done.encodeMs = std::chrono::duration<double, std::milli>(
                                                 std::chrono::steady_clock::now() - t0).count();
-                            ::lseek(fd, 0, SEEK_SET);
                             if (!writeAll(fd, static_cast<const unsigned char*>(pngBuf), pngSize)) {
                                 done.error = "PNG write failed: " + std::string(std::strerror(errno));
-                            } else if (::ftruncate(fd, static_cast<off_t>(pngSize)) != 0) {
-                                done.error = "PNG ftruncate failed: " + std::string(std::strerror(errno));
                             }
                         }
                     }

@@ -570,6 +570,7 @@ internal fun CaptureViewfinder(
                 longExposure = state.longExposure,
                 holdActive = state.bracketHoldActive,
                 restoringPreview = state.restoringPreview,
+                processingStatus = state.stillProcessingStatus,
                 stacked = state.experimentalMultiframeEnabled && state.captureMode == CaptureMode.Photo,
                 orientation = state.orientation,
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 56.dp),

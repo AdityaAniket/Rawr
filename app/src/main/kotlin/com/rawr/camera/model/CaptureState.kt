@@ -235,6 +235,7 @@ data class CaptureUiState(
     val fullSizePressSerial: Long = 0,
     val fullSizeExposurePending: Boolean = false,
     val restoringPreview: Boolean = false,
+    val stillProcessingStatus: String? = null,
     /** Full-size captures the camera returned binned: stills saved at the binned size, bursts taken as a single. */
     val fullSizeBinnedStills: Long = 0L,
     val fullSizeBurstsToSingle: Long = 0L,

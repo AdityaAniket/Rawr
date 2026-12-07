@@ -46,6 +46,7 @@ class StillCaptureCoordinator(
         val jpegRequested: Boolean,
         var remainingDngs: Int = 1,
         var allDngsSuccessful: Boolean = true,
+        val multiframeFrames: Int = 0,
         var dngDone: Boolean = remainingDngs == 0,
         var fallback: Boolean = false,
         var jpegSuccessful: Boolean = !jpegRequested,
@@ -419,6 +420,7 @@ class StillCaptureCoordinator(
                 RequestState(
                     jpegRequested = output.jpeg != null,
                     remainingDngs = output.requestedDngCount,
+                    multiframeFrames = if (multiframe) namedFrames else 1,
                     jpegDone = jpegFd < 0,
                     requestedAtNs = input.requestedAtNs
                 )
@@ -476,6 +478,21 @@ class StillCaptureCoordinator(
             recoveredEvents += CompletionEvent(id, CompletionEvent.Artifact.Queued, true, output.jpeg != null)
             Log.i(TAG, "Resuming persisted capture: ${output.jobName} requestId=$id")
         }
+    }
+
+    fun activeProcessingStatus(): String? {
+        val entries = requestStates.entries.toList()
+        if (entries.isEmpty()) return null
+        val (_, st) = entries.last()
+        val f = st.multiframeFrames
+        val base = when {
+            f >= 2 && !st.dngDone && !st.jpegDone -> "Merging ${f}f…"
+            !st.dngDone && st.jpegDone -> if (f >= 2) "Saving DNG (${f}f)…" else "Saving DNG…"
+            st.dngDone && !st.jpegDone -> if (f >= 2) "Saving image (${f}f)…" else "Saving image…"
+            f >= 2 -> "Processing ${f}f…"
+            else -> "Saving…"
+        }
+        return if (entries.size > 1) "$base · ${entries.size} queued" else base
     }
 
     fun pollCompletion(): List<CompletionEvent> {

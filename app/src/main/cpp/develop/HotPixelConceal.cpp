@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 
 namespace rawrcam::develop {
 
@@ -45,6 +46,7 @@ std::size_t concealIsolatedSensorOutliersInPackedRaw16(std::vector<uint8_t>& raw
     const uint32_t black = blackLevelApprox;
     std::size_t fixed = 0;
 
+    // 1. Ultra-conservative 3x3 same-Bayer-phase isolated hot/dead-pixel outlier removal.
     for (uint32_t y = 2; y + 2 < height; ++y) {
         const std::size_t row = static_cast<std::size_t>(y) * width;
         const std::size_t rowM2 = static_cast<std::size_t>(y - 2) * width;
@@ -70,6 +72,54 @@ std::size_t concealIsolatedSensorOutliersInPackedRaw16(std::vector<uint8_t>& raw
             }
         }
     }
+
+    // 2. Smoothly-ramped shadow row-banding bias removal (max +-4 ADU, zero step discontinuity).
+    const uint32_t darkCeiling = black + 96u;
+    const uint32_t minDarkCount = std::max<uint32_t>(16u, (width * 3u) / 4u);
+    std::vector<float> rowDarkMean(height, 0.0f);
+    std::vector<uint8_t> rowValid(height, 0u);
+    for (uint32_t y = 0; y < height; ++y) {
+        const std::size_t row = static_cast<std::size_t>(y) * width;
+        uint64_t sum = 0;
+        uint32_t cnt = 0;
+        for (uint32_t x = 0; x < width; ++x) {
+            const uint32_t v = pixels[row + x];
+            if (v <= darkCeiling) {
+                sum += v;
+                ++cnt;
+            }
+        }
+        if (cnt >= minDarkCount) {
+            rowDarkMean[y] = static_cast<float>(sum) / static_cast<float>(cnt);
+            rowValid[y] = 1u;
+        }
+    }
+    for (uint32_t y = 4; y + 4 < height; ++y) {
+        if (!rowValid[y]) continue;
+        float refSum = 0.0f;
+        int refCnt = 0;
+        for (int dy : {-4, -2, 2, 4}) {
+            const uint32_t ry = static_cast<uint32_t>(static_cast<int32_t>(y) + dy);
+            if (rowValid[ry]) {
+                refSum += rowDarkMean[ry];
+                ++refCnt;
+            }
+        }
+        if (refCnt < 3) continue;
+        const float biasF = rowDarkMean[y] - (refSum / static_cast<float>(refCnt));
+        if (std::fabs(biasF) < 2.0f) continue;
+        const float clampedBias = std::clamp(biasF, -4.0f, 4.0f);
+        const std::size_t row = static_cast<std::size_t>(y) * width;
+        for (uint32_t x = 0; x < width; ++x) {
+            const uint32_t v = pixels[row + x];
+            if (v < darkCeiling) {
+                const float w = (v <= black) ? 1.0f : (static_cast<float>(darkCeiling - v) / 96.0f);
+                const int32_t adj = static_cast<int32_t>(std::lround(clampedBias * w));
+                pixels[row + x] = static_cast<uint16_t>(std::max<int32_t>(0, static_cast<int32_t>(v) - adj));
+            }
+        }
+    }
+
     return fixed;
 }
 
