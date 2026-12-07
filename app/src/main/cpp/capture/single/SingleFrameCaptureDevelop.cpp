@@ -65,12 +65,19 @@ bool SingleFrameCaptureDevelop::start(const std::shared_ptr<const rawrcam::imagi
         // DNG writer is never mutated; without a map the demosaic reads
         // the shared bytes directly (no copy).
         std::shared_ptr<const std::vector<uint8_t>> demosaicRaw(capturedHandle, &captured.raw16);
-        if (!captured.metadata.hotPixelMap.empty() && !captured.raw16.empty()) {
+        if (!captured.raw16.empty() &&
+            captured.raw16.size() == static_cast<std::size_t>(captured.width) * captured.height * sizeof(uint16_t)) {
             auto concealed = std::make_shared<std::vector<uint8_t>>(captured.raw16);
-            const std::size_t fixed = develop::concealHotPixelsInPackedRaw16(
-                *concealed, captured.width, captured.height, captured.metadata.hotPixelMap);
+            std::size_t fixed = 0;
+            if (!captured.metadata.hotPixelMap.empty()) {
+                fixed = develop::concealHotPixelsInPackedRaw16(
+                    *concealed, captured.width, captured.height, captured.metadata.hotPixelMap);
+            }
+            const uint32_t blackApprox = static_cast<uint32_t>(std::max(0.0f, captured.metadata.blackLevelPhysicalRggb[0]));
+            const std::size_t outliers = develop::concealIsolatedSensorOutliersInPackedRaw16(
+                *concealed, captured.width, captured.height, blackApprox);
             emit("HOT_PIXEL_CONCEAL requestId=" + std::to_string(captured.requestId) + " fixed=" +
-                 std::to_string(fixed) + " reported=" + std::to_string(captured.metadata.hotPixelMap.size() / 2));
+                 std::to_string(fixed) + " outliers=" + std::to_string(outliers));
             demosaicRaw = std::move(concealed);
         }
 
