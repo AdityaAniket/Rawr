@@ -424,11 +424,15 @@ void main() {
     vec3 camera = videoCameraAt(source);
 #else
     vec3 camera = imageLoad(inputImage, source).rgb;
+    if (any(isnan(camera)) || any(isinf(camera))) camera = vec3(0.0);
+    camera = max(camera, vec3(0.0));
 #if RAWR_TONEMAP_VIDEO_MONITOR
     if (P.directRender.x == 0u || P.directRender.x == 4u) camera = applyHighlightTone(camera);
 #endif
 #endif
     vec3 work = mat3(P.cameraToWorking) * camera;
+    if (any(isnan(work)) || any(isinf(work))) work = vec3(0.0);
+    work = 0.5 * (work + sqrt(work * work + vec3(6.25e-8)));
 
     // HDR+ Bracketed highlight layer. The merged output was scaled down by H = reserved0.x EV to hold the range the under
     // frames add above the reference's clip point, which therefore sits at 2^-H in `work`. The tone curve below is steep up to
