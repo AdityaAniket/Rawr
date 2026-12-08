@@ -48,7 +48,7 @@ object DockLayout {
 
     // Full screen: the status bar's clock and icons are hidden on the capture screen (their strip stays, around the
     // front camera's hole).
-    private val fullState = mutableStateOf(false)
+    private val fullState = mutableStateOf(true)  // on by default (Paulo, Dec 8)
     val fullscreen: Boolean get() = fullState.value
 
     fun setFullscreen(context: Context, value: Boolean) {
@@ -60,11 +60,27 @@ object DockLayout {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         state.value = prefs.getBoolean(KEY, true)
         reliefState.value = prefs.getBoolean("relief", true)
-        fullState.value = prefs.getBoolean("fullscreen", false)
-        toneState.value = prefs.getInt("tone", 3).coerceIn(0, Tones.lastIndex)
+        fullState.value = prefs.getBoolean("fullscreen", true)
+        setupState.value = prefs.getBoolean("setup_done", false)
         prefs.getStringSet("pins_photo", null)?.let { photoPins.value = it.toSet() }
         prefs.getStringSet("pins_video", null)?.let { videoPins.value = it.toSet() }
         loadCustom(context)
+    }
+
+    /** The Fn capsule carries the LOOK key (relief keys, not turned); otherwise LOOK is a key in the option rows. */
+    val fnShowsLook: Boolean get() = relief && !PanelPlace.keptLandscape && !PanelPlace.sideways
+
+    /** Relief keys with the phone turned: the look's name sits under the Fn disc as held (Paulo, Dec 8, option A). */
+    val lookUnderFn: Boolean get() = relief && (PanelPlace.keptLandscape || PanelPlace.sideways)
+
+    // First start (FirstRunChooser): the choice of capture screen and colour, shown once - also to those updating
+    // from a version without it (Paulo, Dec 8).
+    private val setupState = mutableStateOf(true)
+    val setupDone: Boolean get() = setupState.value
+
+    fun finishSetup(context: Context) {
+        setupState.value = true
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("setup_done", true).apply()
     }
 
     fun set(context: Context, value: Boolean) {
@@ -99,8 +115,8 @@ object DockLayout {
         set(value) { editState.value = value }
 
     // The fixed options (the row above the picture), per mode; kept across launches.
-    private val photoDefault = setOf("format", "timer", "flash", "look", "film", "multif")
-    private val videoDefault = setOf("aspect", "res", "fps", "log", "codec", "look", "stab")
+    private val photoDefault = setOf("format", "timer", "flash", "film", "multif")
+    private val videoDefault = setOf("aspect", "res", "fps", "log", "codec", "stab")
     private val photoPins = mutableStateOf(photoDefault)
     private val videoPins = mutableStateOf(videoDefault)
 
@@ -121,10 +137,15 @@ object DockLayout {
     private val hiddenState = mutableStateOf<Map<String, Set<String>>>(emptyMap())
     private val orderState = mutableStateOf<Map<String, List<String>>>(emptyMap())
 
-    fun isHidden(mode: String, id: String): Boolean = id in (hiddenState.value[mode] ?: emptySet())
+    // Hidden until shown with EDIT (Paulo, Dec 8): the Multi-lens camera, just for fun.
+    private val DefaultHidden = mapOf("photo" to setOf("multi"), "night" to setOf("multi"))
+
+    private fun hiddenIn(mode: String): Set<String> = hiddenState.value[mode] ?: DefaultHidden[mode] ?: emptySet()
+
+    fun isHidden(mode: String, id: String): Boolean = id in hiddenIn(mode)
 
     fun toggleHidden(context: Context, mode: String, id: String) {
-        val now = hiddenState.value[mode] ?: emptySet()
+        val now = hiddenIn(mode)
         val next = if (id in now) now - id else now + id
         hiddenState.value = hiddenState.value + (mode to next)
         prefs(context).edit().putStringSet("hidden_$mode", next).apply()
@@ -163,15 +184,17 @@ object DockLayout {
 
     private val OrderRows = listOf("opt1", "opt2", "val", "lens")
 
-    // The first order where it differs from the code's (Paulo, Dec 7): in Video RES, CODEC, FPS, LOG, LOOK, FORMAT, STAB.
-    private val DefaultOrder = mapOf("video:opt1" to listOf("res", "codec", "fps", "log", "look", "aspect", "stab"))
+    // The first order where it differs from the code's (Paulo, Dec 7): in Video RES, CODEC, FPS, LOG, FORMAT, STAB.
+    private val DefaultOrder = mapOf("video:opt1" to listOf("res", "codec", "fps", "log", "aspect", "stab"))
     private val Modes = listOf("photo", "video", "night")
 
     private fun prefs(context: Context) = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     private fun loadCustom(context: Context) {
         val p = prefs(context)
-        hiddenState.value = Modes.associateWith { p.getStringSet("hidden_$it", null)?.toSet() ?: emptySet() }
+        hiddenState.value = buildMap {
+            Modes.forEach { m -> p.getStringSet("hidden_$m", null)?.let { put(m, it.toSet()) } }
+        }
         orderState.value = buildMap {
             Modes.forEach { m -> OrderRows.forEach { r ->
                 p.getString("order_${m}_$r", null)?.takeIf { it.isNotBlank() }?.let { put("$m:$r", it.split(",")) }
@@ -191,27 +214,12 @@ object DockLayout {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("relief", value).apply()
     }
 
-    val Tones = listOf(
-        "White" to Color.White,
-        "Grey" to Color(0xFF9AA0A8),
-        "Amber" to Color(0xFFF2A33A),
-        "Red" to Color(0xFFE5483F),
-        "Green" to Color(0xFF7FD38B),
-        "Blue" to Color(0xFF6FB1FF)
-    )
-    // Red by default (Paulo, Dec 7).
-    private val toneState = mutableStateOf(3)
-    val toneName: String get() = Tones[toneState.value].first
-
-    fun nextTone(context: Context) {
-        toneState.value = (toneState.value + 1) % Tones.size
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt("tone", toneState.value).apply()
-    }
-
+    // Rawr 17U fork: the accent (marks, dots, the Fn disc, the text of what is in use) is the theme's, shared with
+    // the previous layout (Settings > Layout > Colours); the tone of its own it had is gone.
     /** The tone: marks, dots, the Fn disc. */
-    val Accent: Color get() = Tones[toneState.value].second
-    /** Text of what is in use. Grey is darker than the idle text, so its text stays white and only the marks are grey. */
-    val AccentText: Color get() = if (toneState.value == 1) Color.White else Accent
+    val Accent: Color get() = CapturePalette.color(ThemeColor.Accent)
+    /** Text of what is in use. */
+    val AccentText: Color get() = Accent
     val OnAccent: Color get() = if (Accent.luminance() > .45f) Color(0xFF111111) else Color.White
 
     val Hair = Color.White.copy(alpha = .10f)

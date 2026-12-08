@@ -120,8 +120,5 @@ void main() {
         imageStore(dst, p, orig);
         return;
     }
-    vec2 targetAb = (norm > 1.0e-5) ? (sum / norm) : lab.yz;
-    vec3 outRgb = fromLab(vec3(lab.x, mix(lab.yz, targetAb, weight)));
-    if (any(isnan(outRgb)) || any(isinf(outRgb))) outRgb = orig.rgb;
-    imageStore(dst, p, vec4(clamp(outRgb, vec3(0.0), vec3(60000.0)), orig.a));
+    imageStore(dst, p, vec4(clamp(fromLab(vec3(lab.x, mix(lab.yz, sum / norm, weight))), vec3(-60000.), vec3(60000.)), orig.a));
 }
