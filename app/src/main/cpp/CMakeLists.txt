@@ -455,6 +455,14 @@ target_include_directories(rawrcam_encoding PRIVATE ../../../../native/libjpeg-t
 target_link_libraries(rawrcam_encoding PUBLIC rawrcam_dng_capture PRIVATE z)
 target_compile_options(rawrcam_encoding PRIVATE -O3)
 target_compile_options(rawrcam_dng_capture PRIVATE -O3)
+set_source_files_properties(
+  capture/multiframe/MultiframeFrameRing.cpp
+  capture/multiframe/MultiframeCaptureCoordinator.cpp
+  capture/multiframe/RzslCaptureWriter.cpp
+  capture/multiframe/mfsr/MfsrCaptureJob.cpp
+  capture/multiframe/mfsr/MfsrCaptureService.cpp
+  PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>"
+)
 # WarpRectilinear fit (geometry/LensDistortion.cpp).
 target_link_libraries(rawrcam_dng_capture PRIVATE rawrcam_geometry)
 
@@ -503,9 +511,6 @@ set_source_files_properties(encoding/jpeg/JpegCaptureWriter.cpp PROPERTIES COMPI
 # counting any GPU or disk work. Keep symbols/assertions, but optimize these
 # allocation/copy/serialization paths in device Debug builds too.
 set_source_files_properties(capture/persistence/BurstJob.cpp capture/persistence/CaptureJob.cpp
-  capture/multiframe/MultiframeFrameRing.cpp capture/multiframe/MultiframeCaptureCoordinator.cpp
-  capture/multiframe/RawBurstUpload.cpp capture/multiframe/RzslCaptureWriter.cpp
-  capture/multiframe/mfsr/MfsrCaptureJob.cpp capture/multiframe/mfsr/MfsrCaptureService.cpp
   PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
 
 # Still block-CFA remosaic (header-only, inlined here): 200 MP passes over 400 MB of pixels.

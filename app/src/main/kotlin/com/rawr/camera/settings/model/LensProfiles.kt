@@ -439,7 +439,7 @@ fun validateLensProfile(lens: LensProfile, others: List<LensProfile>): List<Stri
     if (lens.camera.id.isBlank()) add("Choose a camera")
     streams.photo?.let {
         if (it.choice.width <= 0 || it.choice.height <= 0) add("Photo stream width and height must be positive whole numbers")
-        if (it.mergeFrameLimit !in 0..90) add("Merged photo frame limit must be between 0 and 90")
+        if (it.mergeFrameLimit !in 0..30) add("Merged photo frame limit must be between 0 and 30")
         if (it.bufferCount != 0 && it.bufferCount !in 2..16) add("Photo stream buffer count must be 2 to 16")
     }
     val layout = lens.image.sensorLayout

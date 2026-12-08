@@ -84,7 +84,8 @@ class StillOutputStore(
     // them). Consulted before any provider open attempt.
     private val quarantinedThisLaunch = mutableSetOf<String>()
     private val orphanNames by lazy { journal.names() }
-    private val lastNameTimestamp = java.util.concurrent.atomic.AtomicLong(0)
+    private val lastNameSecond = java.util.concurrent.atomic.AtomicLong(0)
+    private val sameSecondCount = java.util.concurrent.atomic.AtomicInteger(0)
     private val pending = ConcurrentHashMap<Long, PendingCapture>()
 
     fun prepare(
@@ -110,9 +111,9 @@ class StillOutputStore(
         val output = try {
             PreparedCapture(
                 dng = if ((!multiframe && (dngEnabled || conditional)) || (multiframe && dngEnabled && saveBaseDng))
-                    target("$base.dng", "image/x-adobe-dng") else null,
-                mergedDng = if (multiframe && (dngEnabled || conditional)) target("$base$suffix.dng", "image/x-adobe-dng") else null,
-                jpeg = if (jpegEnabled) target("$base$suffix.${if (pngOutput) "png" else "jpg"}", if (pngOutput) "image/png" else "image/jpeg") else null,
+                    target("${base}${if (multiframe) "_base" else ""}_raw.dng", "image/x-adobe-dng") else null,
+                mergedDng = if (multiframe && (dngEnabled || conditional)) target("${base}_raw.dng", "image/x-adobe-dng") else null,
+                jpeg = if (jpegEnabled) target("$base.${if (pngOutput) "png" else "jpg"}", if (pngOutput) "image/png" else "image/jpeg") else null,
                 jobName = "$base.dng", multiframe = multiframe, conditionalDng = conditional,
                 capturedAt = wallClockMillis, recipe = recipe
             )
@@ -405,8 +406,18 @@ class StillOutputStore(
     }
 
     private fun captureBaseName(wallClockMillis: Long): String {
-        val uniqueMillis = lastNameTimestamp.updateAndGet { previous -> maxOf(wallClockMillis, previous + 1) }
-        return CaptureFileNames.baseName(uniqueMillis)
+        val sec = wallClockMillis / 1000L
+        val seq = synchronized(this) {
+            if (lastNameSecond.get() == sec) {
+                sameSecondCount.incrementAndGet()
+            } else {
+                lastNameSecond.set(sec)
+                sameSecondCount.set(0)
+                0
+            }
+        }
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date(wallClockMillis))
+        return if (seq == 0) "RAWR_$stamp" else "RAWR_${stamp}_$seq"
     }
 
     private fun prepareFile(displayName: String, mimeType: String, destination: CaptureSaveLocation): PreparedFile? {

@@ -154,7 +154,6 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             requestStillCapture = stillCaptureCoordinator::capture,
             foregroundToken = foreground::token,
             pollStillCompletion = stillCaptureCoordinator::pollCompletion,
-            stillProcessingStatus = stillCaptureCoordinator::activeProcessingStatus,
             onToneScrubbed = { parameter, value -> persistQuickTone(parameter, value) },
             onRenderExposureScrubbed = ::persistRenderExposure,
             onAgxControl = ::persistAgxControl,

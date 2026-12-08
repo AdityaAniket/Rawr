@@ -337,7 +337,6 @@ internal fun CaptureStatusNotice(
     longExposure: LongExposureUiState,
     holdActive: Boolean,
     restoringPreview: Boolean,
-    processingStatus: String? = null,
     stacked: Boolean,
     orientation: Orientation,
     modifier: Modifier = Modifier,
@@ -394,7 +393,6 @@ internal fun CaptureStatusNotice(
         }
         holdActive -> "Hold still"
         restoringPreview -> "Restoring preview…"
-        processingStatus != null -> processingStatus
         fallback != null -> fallback
         lensHint != null -> lensHint
         longExposure.deferredNs > 0L -> buildString {

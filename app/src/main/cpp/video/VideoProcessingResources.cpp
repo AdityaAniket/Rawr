@@ -49,9 +49,7 @@ std::unique_ptr<tonemap::TonemapEngine> makeTonemap(rawrcam::vulkan::VulkanConte
     // Promote only the device/path that passed repeated GPU timing gates.
     // Custom LUT chains retain buffer storage: texture variants regressed in
     // the four-stage test. Other GPUs still receive the matrix optimization.
-    const bool isFastAdrenoLutGpu =
-        context.gpuName() == "Adreno (TM) 840" || context.gpuName() == "Adreno (TM) 735";
-    const bool useTexture = !renderLut && isFastAdrenoLutGpu &&
+    const bool useTexture = !renderLut && (context.gpuName() == "Adreno (TM) 840" || context.gpuName() == "Adreno (TM) 735") &&
         tonemap::TonemapEngine::supportsNeutralLutTexture(context.physicalDevice());
     auto selectShader = [&](bool texture) {
         tone.neutralLutTexture = texture;
@@ -74,7 +72,7 @@ std::unique_ptr<tonemap::TonemapEngine> makeTonemap(rawrcam::vulkan::VulkanConte
     // Adreno 840 default: hardware trilinear (measured 8.4 -> 5.8 ms per 4K frame
     // vs buffer). "buffer" restores the tetrahedral buffer path.
     std::string userMode = lutMode;
-    if (userMode.empty() && isFastAdrenoLutGpu) userMode = "linear";
+    if (userMode.empty() && (context.gpuName() == "Adreno (TM) 840" || context.gpuName() == "Adreno (TM) 735")) userMode = "linear";
     const bool userTexture = renderLut && (userMode == "texel" || userMode == "linear") &&
                              tonemap::TonemapEngine::supportsNeutralLutTexture(context.physicalDevice());
     if (userTexture) {

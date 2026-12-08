@@ -19,9 +19,8 @@ FilmRenderOutcome renderFilmOrTone(RenderResources& resources, RenderCommandSess
     tri.commandBuffer = commands.command();
     tri.input = {resources.postDemosaic().sdrOutputView(), VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_GENERAL,
                  rendered.width, rendered.height};
-    tri.output = {resources.output().view,
-                  rendered.png16 ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM,
-                  VK_IMAGE_LAYOUT_GENERAL, rendered.width, rendered.height};
+    tri.output = {resources.output().view, rendered.png16 ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_LAYOUT_GENERAL, rendered.width,
+                  rendered.height};
     tri.frameSlot = 0;
     tri.cameraToWorkingColumnMajor3x3 = rendered.cameraToWorkingColumnMajor.data();
     tri.params = rendered.tonemapParams;
@@ -74,7 +73,7 @@ FilmRenderOutcome renderFilmOrTone(RenderResources& resources, RenderCommandSess
         fri.input = {resources.postDemosaic().sdrOutputView(), VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_GENERAL,
                      rendered.width, rendered.height};
         if (rendered.replayBypassFcc) fri.input.view = sourceView;
-        fri.output = {resources.output().view, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_LAYOUT_GENERAL, rendered.width,
+        fri.output = {resources.output().view, rendered.png16 ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_LAYOUT_GENERAL, rendered.width,
                       rendered.height};
         fri.frameSlot = 0;
         if (rendered.filmTiled) fri.tilingMode = spektrafilm_native::GpuRenderTilingMode::Tiled;

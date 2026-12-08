@@ -21,7 +21,6 @@ class NativeCaptureScreenController(
     private val requestStillCapture: (CaptureOutputFormat) -> Long,
     private val onCaptureQueued: (CaptureOutputFormat) -> Unit = {},
     private val pollStillCompletion: () -> List<StillCaptureCoordinator.CompletionEvent>,
-    private val stillProcessingStatus: () -> String? = { null },
     private val onToneScrubbed: (ToneParameter, Int) -> Unit = { _, _ -> },
     private val onRenderExposureScrubbed: (Int) -> Unit = {},
     private val onAgxControl: (com.rawr.camera.settings.model.AgxParameter, Float?) -> Unit = { _, _ -> },
@@ -108,10 +107,6 @@ class NativeCaptureScreenController(
         scope.launch {
             while (isActive) {
                 captureQueue.poll { capturePresentation.completed(pollStillCompletion()) }
-                val nextStatus = stillProcessingStatus()
-                if (state.value.stillProcessingStatus != nextStatus) {
-                    update { it.copy(stillProcessingStatus = nextStatus) }
-                }
                 // A finished capture is only published when this loop sees it: poll fast while one is in flight
                 // (the 100 ms idle period added 50 ms on average to every capture), slowly otherwise.
                 delay(if (state.value.pendingCaptures.any { !it.terminal }) 15 else 100)

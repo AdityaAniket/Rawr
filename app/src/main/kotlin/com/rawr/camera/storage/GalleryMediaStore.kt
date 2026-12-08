@@ -22,9 +22,9 @@ class GalleryMediaStore(private val context: Context) {
         val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
         val projection = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME)
         val selection =
-            "(${MediaStore.Images.Media.DISPLAY_NAME} LIKE ? OR ${MediaStore.Images.Media.DISPLAY_NAME} LIKE ?) AND " +
+            "(${MediaStore.Images.Media.DISPLAY_NAME} LIKE ? OR ${MediaStore.Images.Media.DISPLAY_NAME} LIKE ? OR ${MediaStore.Images.Media.DISPLAY_NAME} LIKE ?) AND " +
                 "${MediaStore.Images.Media.IS_PENDING} = 0"
-        val selectionArgs = arrayOf("RAWR_%.jpg", "RAWR_%.dng")
+        val selectionArgs = arrayOf("RAWR_%.jpg", "RAWR_%.png", "RAWR_%.dng")
         val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media._ID} DESC"
         val newest = context.contentResolver.query(collection, projection, selection, selectionArgs, sortOrder)?.use { cursor ->
             val rows = buildList {

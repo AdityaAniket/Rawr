@@ -1,5 +1,4 @@
 #include "capture/multiframe/MultiframeFrameRing.h"
-#include "capture/BurstLimits.h"
 
 #include <algorithm>
 #include <iterator>
@@ -25,7 +24,7 @@ bool MultiframeFrameRing::observeSubmit(VkCommandBuffer command, VkImage rawCopy
     committed_[timestampNs] = false;
     metadata_[frameId] = metadata;
     color_[frameId] = color;
-    if (frameId > 128u && (frameId & 15u) == 0u) {
+    if (frameId > 128u) {
         const std::uint64_t oldestRetained = frameId - 128u;
         for (auto it = metadata_.begin(); it != metadata_.end();) {
             it = it->first < oldestRetained ? metadata_.erase(it) : std::next(it);
@@ -104,7 +103,7 @@ std::optional<FrozenBurst> MultiframeFrameRing::freezeFrame(std::uint64_t frameI
 std::optional<FrozenBurst> MultiframeFrameRing::freeze(std::size_t maxFrames) {
     if (!ring_) return std::nullopt;
     FrozenBurst out;
-    const std::size_t requested = std::clamp<std::size_t>(maxFrames, 2u, rawrcam::capture::kMaxBurstFrames);
+    const std::size_t requested = std::clamp<std::size_t>(maxFrames, 2u, 90u);
     // Over-fetch so tagged one-shot frames (HDR+ bracket dark frames, the DCG
     // ISO probe) can be dropped: they are not at the preview exposure.
     out.snapshot = ring_->snapshot(requested + 8u);

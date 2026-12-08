@@ -55,7 +55,6 @@ CaptureJob makeBurstJob(multiframe::MultiframeWorkItem& work) {
     job.sharpnessMs = work.sharpnessMs;
     job.referenceIndex = burst.referenceIndex;
     job.metadata = burst.metadata;
-    job.parameters.reserve(burst.frames.size());
     for (auto& f : burst.frames) job.parameters.push_back(f.parameters);
     return job;
 }
