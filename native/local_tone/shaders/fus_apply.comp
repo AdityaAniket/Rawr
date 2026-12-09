@@ -48,7 +48,9 @@ void main() {
     // guide. A compressed SDR target is not a valid substitute for the HDR
     // measurement: extrapolating with it produces outlines around edges.
     float luminance = rawrFusLightness(rawrFus709(pixel.rgb)).g + 0.00001;
-    float multiplier = max(a * luminance + b, 0.0) / luminance;
+    // Floor at pc.highlights so negative regression extrapolation in dark regions
+    // cannot crush pixels to 0.0 (black-dot clusters) while leaving normal pixels untouched.
+    float multiplier = max((a * luminance + b) / luminance, pc.highlights);
     // Demo: keep near-black pixels from being boosted by a lot.
     const float threshold = 0.007;
     if (luminance <= threshold) multiplier = mix(1.0, multiplier, (luminance / threshold) * (luminance / threshold));
