@@ -53,9 +53,13 @@ void main() {
     float highlightFloor = mix(1.0, pc.highlights, smoothstep(0.30, 0.55, min(mX, luminance)));
     float minMultiplier = max(clamp(mY / max(mX, 0.0001), pc.highlights, 1.0), highlightFloor);
     float multiplier = max((a * luminance + b) / luminance, minMultiplier);
-    // Demo: keep near-black pixels from being boosted by a lot.
+    // Keep near-black pixels from blowing up or dropping into a 1.0x black-dot cliff:
+    // fade smoothly toward the bounded local shadow lift instead of 1.0.
     const float threshold = 0.007;
-    if (luminance <= threshold) multiplier = mix(1.0, multiplier, (luminance / threshold) * (luminance / threshold));
+    if (luminance <= threshold) {
+        float safeLift = clamp(mY / max(mX, 0.0001), 1.0, pc.shadows);
+        multiplier = mix(safeLift, min(multiplier, pc.shadows), (luminance / threshold) * (luminance / threshold));
+    }
     imageStore(target, q, vec4(pixel.rgb * multiplier, pixel.a));
     if (pc.targetCount == 2u) {
         vec4 second = imageLoad(secondTarget, q);
