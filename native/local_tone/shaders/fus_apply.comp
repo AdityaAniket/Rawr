@@ -48,10 +48,10 @@ void main() {
     // guide. A compressed SDR target is not a valid substitute for the HDR
     // measurement: extrapolating with it produces outlines around edges.
     float luminance = rawrFusLightness(rawrFus709(pixel.rgb)).g + 0.00001;
-    // Floor at the local fused-to-midtone ratio (clamped to [pc.highlights, 1.0]):
-    // in shadow regions (mY >= mX) multiplier can never drop below 1.0 (no darkening/black dots),
-    // while highlight regions (mY < mX) keep full compression down to mY / mX.
-    float minMultiplier = clamp(mY / max(mX, 0.0001), pc.highlights, 1.0);
+    // Never darken shadows or dark midtones below 1.0x (even if Laplacian overshoot
+    // makes mY < mX), while keeping full highlight protection (pc.highlights) in bright regions.
+    float highlightFloor = mix(1.0, pc.highlights, smoothstep(0.30, 0.55, min(mX, luminance)));
+    float minMultiplier = max(clamp(mY / max(mX, 0.0001), pc.highlights, 1.0), highlightFloor);
     float multiplier = max((a * luminance + b) / luminance, minMultiplier);
     // Demo: keep near-black pixels from being boosted by a lot.
     const float threshold = 0.007;
