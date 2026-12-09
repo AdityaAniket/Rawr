@@ -49,7 +49,7 @@ void SingleFrameCaptureOutputs::prepare(const imaging::RawSnapshot& captured, co
         jpeg_->output.displayP3 = !filmEnabled &&
                                   jpeg_->output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16 &&
                                   jpeg_->output.digitalZoom <= 1.001f &&
-                                  tone.renderTransform == tonemap::RenderTransform::AgX;
+                                  jpeg_->develop.colorRenderProfile == tonemap_integration::ColorRenderProfile::AgX;
     }
     // Flash (from apos-fandango's rawr-xiaomi14u) (Dec 5, user): a line when the flash fired (or the torch lit) this frame. ASCII only: EXIF
     // ImageDescription is ASCII ("·" showed as "??").

@@ -93,7 +93,8 @@ develop::rendered::RenderedStillContext makeSingleFrameRenderContext(
     rendered.png16 = !filmEnabled &&
                      jpeg && jpeg->output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16 &&
                      jpeg->output.digitalZoom <= 1.001f;
-    if (rendered.png16 && rendered.tonemapParams.renderTransform == tonemap::RenderTransform::AgX) {
+    if (rendered.png16 && jpeg &&
+        jpeg->develop.colorRenderProfile == tonemap_integration::ColorRenderProfile::AgX) {
         rendered.tonemapParams.outputSpace = {tonemap::color::Gamut::DisplayP3, tonemap::color::TransferFunction::SRgb};
     }
     rendered.filmTiled =

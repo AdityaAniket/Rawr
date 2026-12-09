@@ -254,7 +254,7 @@ std::vector<unsigned char> buildExif(const JpegCaptureContext& c, std::uint32_t 
         const auto size = static_cast<std::uint32_t>(note.size());
         exif.push_back({0x927C, 7, size, std::move(note)});  // MakerNote, UNDEFINED (Rawr 17U fork)
     }
-    exif.push_back({0xA001, 3, 1, shortData(1)});  // sRGB
+    exif.push_back({0xA001, 3, 1, shortData(c.displayP3 ? 0xFFFFu : 1u)});  // 0xFFFF: Uncalibrated (Display P3 ICC), 1: sRGB
     exif.push_back({0xA000, 7, 4, {'0', '1', '0', '0'}});
     exif.push_back({0xA002, 4, 1, longData(width)});
     exif.push_back({0xA003, 4, 1, longData(height)});

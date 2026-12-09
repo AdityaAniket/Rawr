@@ -1212,7 +1212,8 @@ void MfsrCaptureJob::runStages(Published& published) {
                 renderedContext.png16 = !renderedContext.filmEnabled &&
                                         mergedJpeg.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16 &&
                                         mergedJpeg.output.digitalZoom <= 1.001f;
-                if (renderedContext.png16 && renderedContext.tonemapParams.renderTransform == tonemap::RenderTransform::AgX) {
+                if (renderedContext.png16 &&
+                    renderedContext.colorRenderProfile == tonemap_integration::ColorRenderProfile::AgX) {
                     renderedContext.tonemapParams.outputSpace = {tonemap::color::Gamut::DisplayP3,
                                                                  tonemap::color::TransferFunction::SRgb};
                     mergedJpeg.output.displayP3 = true;

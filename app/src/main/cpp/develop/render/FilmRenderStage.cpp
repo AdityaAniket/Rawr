@@ -25,6 +25,9 @@ FilmRenderOutcome renderFilmOrTone(RenderResources& resources, RenderCommandSess
     tri.cameraToWorkingColumnMajor3x3 = rendered.cameraToWorkingColumnMajor.data();
     tri.params = rendered.tonemapParams;
     tonemap_integration::applyRenderProfile(rendered.colorRenderProfile, tri.params);
+    if (rendered.png16 && rendered.colorRenderProfile == tonemap_integration::ColorRenderProfile::AgX) {
+        tri.params.outputSpace = {tonemap::color::Gamut::DisplayP3, tonemap::color::TransferFunction::SRgb};
+    }
     if (tri.params.renderTransform != tonemap::RenderTransform::Existing)
         tri.input.view = resources.postDemosaic().outputView();
     bool filmOk = false;
