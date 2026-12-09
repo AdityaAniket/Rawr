@@ -33,6 +33,7 @@
 #include "pipeline/RawDevelopRecorder.h"
 #include "presentation/SwapchainRenderer.h"
 #include "raw_preview/RawPreview.hpp"
+#include "imaging/LoficGrab.h"
 #include "imaging/LoficViewfinderMerge.h"
 #include "tonemap/TonemapMath.h"
 #include "geometry/Stabilizer.h"
@@ -1277,6 +1278,33 @@ float FrameSubmitCoordinator::previewPostGain(const rawrcam::metadata::FrameMeta
     const float gain = lifecyclePort_.postGainFor(metadata);
     const double exposure = double(metadata.exposureTimeNs) * double(metadata.sensitivity);
     if (!(exposure > 0.0)) return gain;
+    // Rawr 17U fork, LOFIC photo (Paulo, Dec 8): the shutter takes its own exposure on the repeating frames (AE off,
+    // ISO 469 0.8 ms -> ISO 50 23 ms here), and once it is given back the camera's AE re-converges for about a second
+    // through a cycle of exposures (ISO 350 0.22 ms, 50 2.9 ms, 681 0.22 ms, 397 0.39 ms...) whose preview gain does
+    // not follow them: the viewfinder flashed bright, dipped, then flickered every other frame. From the shot's first
+    // frame until the exposure settles back near the viewfinder's own, every frame is shown at the brightness the
+    // viewfinder had just before the shutter (its exposure x gain held), and none of them reseeds that.
+    if (rawrcam::imaging::LoficGrab::instance().shotViewfinderExposure(metadata.sensitivity, metadata.exposureTimeNs) > 0.0)
+        loficHoldFrames_ = 60;  // 2 s at the most
+    if (loficHoldFrames_ > 0 && lastRepeatingExposure_ > 0.0) {
+        const double ratio = exposure / lastRepeatingExposure_;
+        const bool settled = !rawrcam::imaging::LoficGrab::instance().shotViewfinderExposure(metadata.sensitivity,
+                                                                                            metadata.exposureTimeNs) &&
+                             ratio > 0.75 && ratio < 1.33 && exposure == loficPreviousExposure_;
+        loficPreviousExposure_ = exposure;
+        if (settled) {
+            LOGI("LOFIC_HOLD_END frames_left=%u iso=%d exposureNs=%lld gain=%.3f", loficHoldFrames_,
+                 (int)metadata.sensitivity, (long long)metadata.exposureTimeNs, double(gain));
+            loficHoldFrames_ = 0;
+        } else {
+            --loficHoldFrames_;
+            const float held = std::clamp(lastRepeatingGain_ * float(lastRepeatingExposure_ / exposure), 1.0f / 32.0f,
+                                          tonemap::kMaxAePostGain);
+            LOGI("LOFIC_HOLD iso=%d exposureNs=%lld gain=%.3f -> %.3f", (int)metadata.sensitivity,
+                 (long long)metadata.exposureTimeNs, double(gain), double(held));
+            return held;
+        }
+    }
     if (!metadata.optimizedStillRequestId || *metadata.optimizedStillRequestId == 0) {
         lastRepeatingExposure_ = exposure;
         lastRepeatingGain_ = gain;

@@ -46,6 +46,10 @@ void SingleFrameCaptureOutputs::prepare(const imaging::RawSnapshot& captured, co
             settings, frozen, jpeg_->output.rendererDisplayName, jpeg_->output.quality, jpeg_->output.subsampling,
             filmEnabled, jpeg_->output.filmDescription, strength, a, b);
         jpeg_->output.imageDescription = description;
+        jpeg_->output.displayP3 = !filmEnabled &&
+                                  jpeg_->output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16 &&
+                                  jpeg_->output.digitalZoom <= 1.001f &&
+                                  tone.renderTransform == tonemap::RenderTransform::AgX;
     }
     // Flash (from apos-fandango's rawr-xiaomi14u) (Dec 5, user): a line when the flash fired (or the torch lit) this frame. ASCII only: EXIF
     // ImageDescription is ASCII ("·" showed as "??").
@@ -155,8 +159,10 @@ bool SingleFrameCaptureOutputs::startJpeg(const SingleFrameDevelopResult& result
     jpegContext.output.readbackMs = completed.readbackMs;
     jpegContext.output.renderTotalMs = result.demosaicMs + completed.totalMs;
     const std::string displayName = jpegContext.output.displayName;
+    const bool isPng = jpegContext.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444 ||
+                       jpegContext.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16;
     const bool ultraHdr =
-        jpegContext.output.ultraHdr.enabled && result.pixels.gainmapPixels && result.pixels.gainmapBytes > 0;
+        !isPng && jpegContext.output.ultraHdr.enabled && result.pixels.gainmapPixels && result.pixels.gainmapBytes > 0;
     bool writerAccepted = false;
     if (ultraHdr) {
         writerAccepted = jpegWriter_.startUltraHdr(completed.requestId, result.pixels.pixels, result.pixels.bytes,

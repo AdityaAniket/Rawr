@@ -56,13 +56,65 @@ object DockLayout {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("fullscreen", value).apply()
     }
 
+    // Rawr 17U fork, three capture screens (Paulo, Dec 8; idea from iG0Lka_ru on Rawr Discussion (Telegram)): Studio (the dock as
+    // it is), Minimal (the dock with the values in one slim line, the row above the picture in a drawer pulled down
+    // from its handle, and a footer without the values the line already shows) and Original (the screen before the
+    // dock). Studio and Minimal are the dock (on); Original is off.
+    private val minimalState = mutableStateOf(false)
+    val minimal: Boolean get() = state.value && minimalState.value
+
+    /**
+     * The controls layout the capture screen uses. Studio and Minimal are built on Compact: Original's own choice
+     * (Classic or Compact, Settings > Layout under Original) only applies to Original. Before, Classic kept from Original
+     * left Studio and Minimal showing the Original screen (iG0Lka_ru on Telegram, Dec 8, with a video).
+     */
+    fun effectiveLayout(chosen: com.rawr.camera.model.CaptureControlLayout): com.rawr.camera.model.CaptureControlLayout =
+        if (state.value) com.rawr.camera.model.CaptureControlLayout.Compact else chosen
+
+    /** 0 Studio, 1 Minimal, 2 Original. */
+    val style: Int get() = if (!state.value) 2 else if (minimalState.value) 1 else 0
+
+    val styleName: String get() = when (style) { 0 -> "Studio"; 1 -> "Minimal"; else -> "Original" }
+
+    fun setStyle(context: Context, value: Int) {
+        minimalState.value = value == 1
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("minimal", value == 1).apply()
+        set(context, value != 2)
+        topOpen = false
+    }
+
+    // Minimal: the row above the picture is out of sight until pulled down from its handle (a swipe down on the
+    // picture's top third stays the viewfinder top sheet's).
+    private val topOpenState = mutableStateOf(false)
+    var topOpen: Boolean
+        get() = topOpenState.value
+        set(value) { topOpenState.value = value }
+
+    // The row above the picture takes no room (CaptureLayout): the controls under the picture spread over the room.
+    private val spreadState = mutableStateOf(false)
+    var spreadControls: Boolean
+        get() = spreadState.value
+        set(value) { spreadState.value = value }
+
+    /** Minimal with the phone upright (or the bottom layout kept): the values in one slim line. */
+    val slimValues: Boolean get() = minimal && !PanelPlace.sideways && !PanelPlace.keptLandscape
+
+    /** The values row's height: one slim line in Minimal, the tiles otherwise. */
+    val valuesRowHeight: androidx.compose.ui.unit.Dp get() = if (slimValues) 26.dp else CaptureDimens.QuickRowHeight
+
     fun load(context: Context) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         state.value = prefs.getBoolean(KEY, true)
+        minimalState.value = prefs.getBoolean("minimal", false)
         reliefState.value = prefs.getBoolean("relief", true)
         fullState.value = prefs.getBoolean("fullscreen", true)
         setupState.value = prefs.getBoolean("setup_done", false)
         prefs.getStringSet("pins_photo", null)?.let { photoPins.value = it.toSet() }
+        // MEM (Dec 8) joined the row above the picture after some had saved their pins: it starts there once.
+        if (!prefs.getBoolean("mem_pinned_once", false)) {
+            photoPins.value = photoPins.value + "mem"
+            prefs.edit().putBoolean("mem_pinned_once", true).putStringSet("pins_photo", photoPins.value).apply()
+        }
         prefs.getStringSet("pins_video", null)?.let { videoPins.value = it.toSet() }
         loadCustom(context)
     }
@@ -115,7 +167,7 @@ object DockLayout {
         set(value) { editState.value = value }
 
     // The fixed options (the row above the picture), per mode; kept across launches.
-    private val photoDefault = setOf("format", "timer", "flash", "film", "multif")
+    private val photoDefault = setOf("format", "timer", "flash", "film", "multif", "mem")
     private val videoDefault = setOf("aspect", "res", "fps", "log", "codec", "stab")
     private val photoPins = mutableStateOf(photoDefault)
     private val videoPins = mutableStateOf(videoDefault)
@@ -132,6 +184,19 @@ object DockLayout {
     // Customised viewfinder (Paulo, Dec 7, mock-up A): with EDIT on, every cell of the option rows, the values and
     // the lenses shows a "-" to hide it (a "+" brings it back) and a long press drags it along its row. Kept per
     // mode: photo, video and NIGHT. The shutter, the modes, Fn, EDIT and SETUP never hide.
+    /**
+     * Every option of the row above the picture is hidden (EDIT's "-"): the row takes no room then, so no empty band
+     * is left above the picture (reported by iG0Lka_ru on Rawr Discussion (Telegram), Dec 8). While EDIT is on it stays, to bring them back.
+     */
+    fun topRowEmpty(video: Boolean, night: Boolean): Boolean {
+        if (editing) return false
+        val mode = modeKey(video, night)
+        return (if (video) videoPins.value else photoPins.value).all { id ->
+            isHidden(mode, id) || (id == "front" && !com.rawr.camera.video.FrontPip.buttonEnabled) ||
+                (id == "look" && (fnShowsLook || lookUnderFn))
+        }
+    }
+
     fun modeKey(video: Boolean, night: Boolean): String = if (video) "video" else if (night) "night" else "photo"
 
     private val hiddenState = mutableStateOf<Map<String, Set<String>>>(emptyMap())
@@ -142,9 +207,21 @@ object DockLayout {
 
     private fun hiddenIn(mode: String): Set<String> = hiddenState.value[mode] ?: DefaultHidden[mode] ?: emptySet()
 
-    fun isHidden(mode: String, id: String): Boolean = id in hiddenIn(mode)
+    // Off until shown with EDIT's "+", whatever was saved before they came (MEM, Paulo, Dec 8).
+    private val OptIn = setOf("mem")
+    private val shownState = mutableStateOf<Map<String, Set<String>>>(emptyMap())
+
+    fun isHidden(mode: String, id: String): Boolean =
+        if (id in OptIn) id !in (shownState.value[mode] ?: emptySet()) else id in hiddenIn(mode)
 
     fun toggleHidden(context: Context, mode: String, id: String) {
+        if (id in OptIn) {
+            val now = shownState.value[mode] ?: emptySet()
+            val next = if (id in now) now - id else now + id
+            shownState.value = shownState.value + (mode to next)
+            prefs(context).edit().putStringSet("shown_$mode", next).apply()
+            return
+        }
         val now = hiddenIn(mode)
         val next = if (id in now) now - id else now + id
         hiddenState.value = hiddenState.value + (mode to next)
@@ -173,10 +250,12 @@ object DockLayout {
     /** RESET: the mode as it came - nothing hidden, the first order, the first options in the row above the picture. */
     fun reset(context: Context, mode: String, video: Boolean) {
         hiddenState.value = hiddenState.value - mode
+        shownState.value = shownState.value - mode
         orderState.value = orderState.value.filterKeys { !it.startsWith("$mode:") }
         if (video) videoPins.value = videoDefault else photoPins.value = photoDefault
         prefs(context).edit().apply {
             remove("hidden_$mode")
+            remove("shown_$mode")
             OrderRows.forEach { remove("order_${mode}_$it") }
             remove(if (video) "pins_video" else "pins_photo")
         }.apply()
@@ -194,6 +273,9 @@ object DockLayout {
         val p = prefs(context)
         hiddenState.value = buildMap {
             Modes.forEach { m -> p.getStringSet("hidden_$m", null)?.let { put(m, it.toSet()) } }
+        }
+        shownState.value = buildMap {
+            Modes.forEach { m -> p.getStringSet("shown_$m", null)?.let { put(m, it.toSet()) } }
         }
         orderState.value = buildMap {
             Modes.forEach { m -> OrderRows.forEach { r ->

@@ -54,6 +54,7 @@ struct JpegCaptureContext {
     // scaled back to the size the aspect left.
     float digitalZoom = 1.0f;
     ChromaSubsampling subsampling = ChromaSubsampling::Yuv420;
+    bool displayP3 = false;
     rawrcam::color::UltraHdrParams ultraHdr;
     std::string rendererDisplayName;
     // Rawr 17U fork: the processing recipe JSON (CaptureRecipe.kt, or the Renderer's draft), written into the EXIF

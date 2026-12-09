@@ -575,7 +575,9 @@ void MfsrCaptureJob::runStages(Published& published) {
         }
         JpegCaptureWriter writer;
         const auto& px = result->pixels;
-        const bool ultraHdr = jpegContext.output.ultraHdr.enabled && px.gainmapPixels && px.gainmapBytes > 0;
+        const bool isPngOut = jpegContext.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444 ||
+                              jpegContext.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16;
+        const bool ultraHdr = !isPngOut && jpegContext.output.ultraHdr.enabled && px.gainmapPixels && px.gainmapBytes > 0;
         const bool accepted =
             ultraHdr ? writer.startUltraHdr(requestId, px.pixels, px.bytes, completed.width, completed.height,
                                             px.gainmapPixels, px.gainmapBytes, px.gainmapWidth, px.gainmapHeight,
@@ -1204,10 +1206,17 @@ void MfsrCaptureJob::runStages(Published& published) {
                     renderedContext.distortionCorrectionEnabled)
                     LOGI("DISTORTION_CORRECTION_APPLY model=rational source=profile merged=%ux%u",
                          renderedContext.width, renderedContext.height);
-                renderedContext.ultraHdrEnabled = mergedJpeg.output.ultraHdr.enabled;
-                renderedContext.png16 = !renderedContext.filmEnabled && !renderedContext.ultraHdrEnabled &&
+                const bool isPngOut = mergedJpeg.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444 ||
+                                      mergedJpeg.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16;
+                renderedContext.ultraHdrEnabled = !isPngOut && mergedJpeg.output.ultraHdr.enabled;
+                renderedContext.png16 = !renderedContext.filmEnabled &&
                                         mergedJpeg.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16 &&
                                         mergedJpeg.output.digitalZoom <= 1.001f;
+                if (renderedContext.png16 && renderedContext.tonemapParams.renderTransform == tonemap::RenderTransform::AgX) {
+                    renderedContext.tonemapParams.outputSpace = {tonemap::color::Gamut::DisplayP3,
+                                                                 tonemap::color::TransferFunction::SRgb};
+                    mergedJpeg.output.displayP3 = true;
+                }
                 renderedContext.linearDngReadback = wantLinearMergedDng;
                 renderedContext.linearDngOnly = wantLinearMergedDng && !jpegRequested;
                 const auto& uh = mergedJpeg.output.ultraHdr;
@@ -1359,7 +1368,9 @@ void MfsrCaptureJob::runStages(Published& published) {
                     auto jpegContext = std::move(mergedJpeg);
                     jpegContext.output.appliedLensShadingCorrection = jpegContext.develop.lensShadingCorrectionEnabled;
                     jpegContext.output.appliedFccSteps = jpegContext.develop.fccSteps;
-                    const bool mfUltraHdr = jpegContext.output.ultraHdr.enabled && rendered.gainmapPixelData() &&
+                    const bool isPngOut = jpegContext.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444 ||
+                                          jpegContext.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16;
+                    const bool mfUltraHdr = !isPngOut && jpegContext.output.ultraHdr.enabled && rendered.gainmapPixelData() &&
                                             rendered.gainmapPixelBytes() > 0;
                     bool mfWriterAccepted = false;
                     // Padded raw edges: the merge and render ran on the whole

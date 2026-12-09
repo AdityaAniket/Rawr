@@ -37,7 +37,7 @@
 - Release (recommended): [latest release](https://github.com/utalpt/rawr/releases/latest), file
   `rawr17u-<version>.apk`. Installs as `x17u.rawr.camera` ("Rawr 17U"); versions are named after the Rawr
   version they build on, e.g. `0.5.1-17u.1`, and each one installs over the previous.
-- Watch Remote: the watch app is `rawr17u-remote-wear-<version>.apk` on the same release, installed on a Wear
+- Watch Remote (written by Steve): the watch app is `rawr17u-remote-wear-<version>.apk` on the same release, installed on a Wear
   OS watch paired with the phone (same version as the phone app).
 - Test build: [rawr-debug.apk](https://github.com/utalpt/rawr/releases/download/debug/rawr-debug.apk)
   ([release page](https://github.com/utalpt/rawr/releases/tag/debug)). Every push to `xiaomi-17u` rebuilds it;
@@ -112,7 +112,9 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   from the colours still clean in the Long instead of the noisier Short, with a merge ramp that follows the noise;
   the stack and the merge run in native code, frames are also aligned on the highlights, and the Renderer's denoise
   counts the frames stacked. In Anton's measurements on the 17U at ISO 797, the green's noise in the band where
-  the Long clips went from 546-1061 to 248-263 Long DN.
+  the Long clips went from 546-1061 to 248-263 Long DN. While a photo is taken the viewfinder keeps its brightness
+  (no flash or flicker), and the JPEG is exposed from the scene with less shadow lift, a lighter denoise and the
+  camera's capture sharpening (in testing); it is named RAWR_<time>_LOFIC_R.jpg.
 - **Long exposure up to 120 s** (Settings > Lenses > a lens > Advanced; 25 s before; asked for by dvrn.drmz): the 17U takes 30, 60 and 120 s
   in full. The countdown ends with the photo (the 17U reports a frame's start when it ends, so the countdown ran
   about 25 s past a 30 s photo), and the notification reads "Taking photos" while the exposure runs.
@@ -214,28 +216,43 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
 - Themes (Leica, Mono, Steel, Sage, Custom), button shapes, and a layout that stays upright in landscape.
 
 **Viewfinder and settings**
-- **New capture screen** (on by default; Settings > Display & Control > Layout > Previous brings back the
-  previous one, described in the next two items): the options chosen before the shot (format, flash, film,
+- **Studio capture screen** (on by default; Settings > Display & Control > Layout > Original brings back the
+  original one, described after Minimal): the options chosen before the shot (format, flash, film,
   multiframe, peaking in Photo; resolution, codec, fps, LOG, format, STAB in Video; LOOK is the key beside Fn, under it held sideways) in a row of keys above the
   picture; under it the exposure values, the lenses, the gallery, the shutter and **Fn**, which opens the other
   options in a row over the picture's foot. EDIT, at the end of the Fn row, arranges the screen:
   with it on, a tap on an option moves it between the two rows, a - hides any option, exposure value or lens (a +
   brings it back), a long press drags it along its row, and RESET puts the mode back as it came; Photo, Video and
   NIGHT each keep their own choice, also after Rawr is reopened; while EDIT is on, a card shows these gestures. On first
-  start a card over the live screen offers New or Previous and the colour. What a key
+  start a card over the live screen offers Studio, Minimal or Original and the colour. What a key
   opens appears over the picture's foot, one at a time: the value tapes, the lists (FORMAT, CODEC, a lens's
   variants) as a row of keys, the LOOK / FILM sheet and VIEW. Keys in relief or flat (Settings > Display & Control
-  > Layout, one page for both layouts: New or Previous, each one's buttons, and the colours both use); what is in
+  > Layout, one page for the three layouts: Studio, Minimal or Original, the buttons, and the colours all three use); what is in
   use takes the theme's accent (EMBER red by default, LEICA, MONO, STEEL, SAGE, AMBER, GREEN, BLUE or your own), also
   in the settings' icons and titles. Held sideways, the bottom layout kept or a panel beside the picture. The gallery
   button shows the newest photo or video, also in Video. **STAB** (Video) sets the gyro stabilisation.
+- **Minimal capture screen** (Settings > Display & Control > Layout > Minimal; the idea and drawing of iG0Lka_ru
+  (Telegram)): Studio with less around the picture. The exposure values in one slim line, the name beside the value;
+  the row above the picture in a drawer, opened from a handle above the picture (a tap or a pull down; a swipe down on
+  the picture's top third still opens the top sheet); no footer in photo (video keeps its time code row). Held
+  sideways the values keep their keys. In every layout, a row above the picture with all its options hidden takes no
+  room, and the controls under the picture spread over it.
+- **MEM** (Studio and Minimal, Photo; iG0Lka_ru's idea (Telegram), like a camera's custom modes): five saved sets of
+  photo settings - exposure mode with shutter, ISO and EV, white balance, AF or MF, the look and DNG / JPEG - from a MEM
+  key in the row above the picture (off by default: Fn > EDIT, the + on MEM, then EDIT again). The list shows all each place holds; a tap
+  applies it to the lens in use, a long press saves, renames (up to 8 letters, shown on the key) or deletes. Not in
+  Original: Original stays as close as possible to Ed's screen, so it keeps up with his updates; Studio and Minimal
+  are where this fork tries new things.
+- **Tap again for the next variant** (Settings > Viewfinder & controls, off by default; iG0Lka_ru's request, as
+  Oppo's camera does): a tap on the lens in use steps through its variants instead of opening the list (the double
+  tap option does it with two taps; one or the other).
 - **Full screen** (Settings > Display & Control, on by default): the status bar hidden on the capture screen.
-- **Clean viewfinder** (previous capture screen): no look chips over the picture. A **LOOK button** left of the shutter (the gallery
+- **Clean viewfinder** (Original capture screen): no look chips over the picture. A **LOOK button** left of the shutter (the gallery
   further out) shows the look in use, with a dot when its parameters were changed; a long press opens the Look
   settings. It opens a **look sheet** in the film sheet's format: the looks as swipeable cards, the parameters
   as tabs (TONE, COLOUR, OUTPUT; AgX RANGE, CURVE, LOOK and ADV) with RESET/UNDO; with Film on it opens the
   film sheet. PHOTO / VIDEO is a capsule.
-- **Previous capture screen, values under the picture and a panel beside it held sideways:** in portrait the exposure
+- **Original capture screen, values under the picture and a panel beside it held sideways:** in portrait the exposure
   values are labelled tiles under the picture, each opening its value tape in place of the lens row, and FILM, LOOK
   and WB open in the room of those tiles and the lens row; held sideways the controls stay under the picture
   with their labels turned (Settings > Viewfinder & controls > Keep the bottom layout in landscape, on by default;
@@ -266,7 +283,7 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   Photo mode. An offline recognizer (Vosk's small English model, Apache-2.0) runs on the phone, only while the
   viewfinder is open; nothing is recorded or sent. Only the exact word fires (look-alikes such as "cheers" do
   not), so the pronunciation matters: "Capture" and "Say cheese" are the more reliable ones. Written by Steve.
-- **Watch Remote** (Settings > Viewfinder & controls, off by default): the viewfinder on a paired Wear OS watch, which
+- **Watch Remote** (Settings > Display & Control, off by default): the viewfinder on a paired Wear OS watch, which
   takes photos, through **Rawr Remote**, the watch app (`rawr17u-remote-wear-<version>.apk` on the release,
   installed on the watch). Written by Steve.
 - **Settings by intent:** Photo, Look, RAW development, Video, Viewfinder & controls, Lenses, System, About, with a

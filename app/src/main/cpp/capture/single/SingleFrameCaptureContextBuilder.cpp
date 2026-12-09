@@ -68,7 +68,9 @@ develop::rendered::RenderedStillContext makeSingleFrameRenderContext(
     rendered.tonemapParams = tonemapParams;
     rendered.tonemapParams.aePostGain = aePostGain;
     if (jpeg) {
-        rendered.ultraHdrEnabled = jpeg->output.ultraHdr.enabled;
+        const bool isPng = jpeg->output.subsampling == encoding::jpeg::ChromaSubsampling::Png444 ||
+                           jpeg->output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16;
+        rendered.ultraHdrEnabled = !isPng && jpeg->output.ultraHdr.enabled;
         rendered.gainmapParams = jpeg->output.ultraHdr.toGainmapParams();
         // HDR gainmap input is camera RGB: same calibrated matrix the
         // tonemap/film path uses (never the AP1->sRGB default).
@@ -88,9 +90,12 @@ develop::rendered::RenderedStillContext makeSingleFrameRenderContext(
     // Film still state, snapshotted with the frame: enabled flag, full
     // look, and the sensor->linear-sRGB matrix the film input needs.
     rendered.filmEnabled = filmEnabled;
-    rendered.png16 = !filmEnabled && !(jpeg && jpeg->output.ultraHdr.enabled) &&
+    rendered.png16 = !filmEnabled &&
                      jpeg && jpeg->output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16 &&
                      jpeg->output.digitalZoom <= 1.001f;
+    if (rendered.png16 && rendered.tonemapParams.renderTransform == tonemap::RenderTransform::AgX) {
+        rendered.tonemapParams.outputSpace = {tonemap::color::Gamut::DisplayP3, tonemap::color::TransferFunction::SRgb};
+    }
     rendered.filmTiled =
         uint64_t(rendered.width) * rendered.height >= 12000000u && (!filmLook.grainEnabled || filmLook.grainModel != 2);
     rendered.filmLook = filmLook;

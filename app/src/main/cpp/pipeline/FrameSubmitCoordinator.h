@@ -333,6 +333,8 @@ class FrameSubmitCoordinator final {
     uint64_t lastRawContentStatsNs_ = 0;
     double lastRepeatingExposure_ = 0.0;  // exposure time x sensitivity of the last untagged frame
     float lastRepeatingGain_ = 1.0f;      // its preview post-gain
+    uint32_t loficHoldFrames_ = 0;        // Rawr 17U fork: frames left to hold the pre-shot brightness (LOFIC photo)
+    double loficPreviousExposure_ = 0.0;  // the previous frame's exposure x ISO while held
     std::string lastSubmitFailure_;
     uint64_t repeatedSubmitFailures_ = 0;
     RawCpuUploadPool cpuUpload_;
