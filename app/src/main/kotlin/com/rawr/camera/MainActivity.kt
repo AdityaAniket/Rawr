@@ -27,7 +27,7 @@ import com.rawr.camera.model.effectiveVideoFps
 import com.rawr.camera.settings.SettingsActivity
 import com.rawr.camera.ui.CaptureRoute
 import com.rawr.camera.ui.CaptureTheme
-import com.rawr.camera.ui.VideoControlState
+import com.rawr.camera.ui.controls.VideoControlState
 import com.rawr.camera.video.AvSyncProbe
 import com.rawr.camera.video.P010WriterProbe
 import com.rawr.camera.video.VideoCapabilityProbe

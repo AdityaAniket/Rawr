@@ -700,7 +700,7 @@ std::string serializeCameraProfile(const CameraProfile& profile) {
             if (r.photoPhaseFit) layout.flag("photoPhaseFit", true);
             if (r.colourOrder) layout.text("colourOrder", cfaOrderName(*r.colourOrder));
             layout.text("liveRemosaic", r.liveRemosaic == 0 ? "fast" : r.liveRemosaic == 3 ? "detail" : "standard");
-            layout.text("photoRemosaic", r.photoRemosaic == 3 ? "detail" : r.photoRemosaic == 2 ? "high" : "standard");
+            layout.text("photoRemosaic", r.photoRemosaic == 4 ? "detail+" : r.photoRemosaic == 1 ? "standard" : "detail");
             image.raw("sensorLayout", layout.str());
         }
         if (r.cropLeft || r.cropTop || r.cropRight || r.cropBottom) {
@@ -1190,9 +1190,11 @@ std::optional<LensRoute> readLens(const Json& l, std::string* error) {
             }
         }
         {
-            const std::string live = c->str("liveRemosaic", "standard"), photo = c->str("photoRemosaic", "high");
+            const std::string live = c->str("liveRemosaic", "standard"), photo = c->str("photoRemosaic", "detail");
             r.liveRemosaic = live == "fast" ? 0u : live == "detail" ? 3u : 1u;
-            r.photoRemosaic = photo == "standard" ? 1u : photo == "detail" ? 3u : 2u;
+            // Photos are Detail or Detail+; older files' "high" reads as Detail (Ed's #191). Rawr 17U fork: "standard"
+            // stays Standard, which 4x4 lenses (the 17 Ultra's 200 MP tele) run on the fast 4x4 path (StillCfaRemosaic.h).
+            r.photoRemosaic = photo == "detail+" ? 4u : photo == "standard" ? 1u : 3u;
         }
     }
     // Raw edges the HAL pads with non-image rows/columns, dropped before

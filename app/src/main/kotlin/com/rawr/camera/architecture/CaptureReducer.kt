@@ -91,6 +91,8 @@ object CaptureReducer {
             state.copy(captureLayout = action.layout)
         }
 
+        is SetCaptureGrid -> state.copy(grid = action.mode)
+
         is SetCaptureMode -> {
             if (action.mode == state.captureMode) {
                 state

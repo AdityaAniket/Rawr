@@ -41,6 +41,41 @@ internal class CaptureSettingsSync(
     private var started = false
     private var encoderPrewarmRetry: Job? = null
 
+    /** While true the preview shows the look at its defaults; saved settings are never touched. */
+    @Volatile private var comparing = false
+
+    /**
+     * Hold-to-compare: shows the preview with this look's own defaults (neutral tone, the AgX preset's values, the
+     * film preset's look) while held, then puts the edited values back. Only the live preview changes.
+     */
+    fun setLookCompare(active: Boolean) {
+        if (comparing == active) return
+        comparing = active
+        val settings = latestSettings()
+        runCatching {
+            if (active) {
+                LiveTonemapState.values.value?.let { live ->
+                    val contract = com.rawr.camera.model.TonemapControlContract
+                    previewCoordinator.setTonemapParameters(live.copy(
+                        renderExposure = 0f, blacks = contract.TONE_UI_NEUTRAL, shadows = contract.TONE_UI_NEUTRAL,
+                        contrast = contract.TONE_UI_NEUTRAL, midtones = contract.TONE_UI_NEUTRAL,
+                        highlights = contract.TONE_UI_NEUTRAL, whites = contract.TONE_UI_NEUTRAL,
+                        saturation = contract.SATURATION_NEUTRAL, vibrance = contract.VIBRANCE_NEUTRAL
+                    ))
+                }
+                if (settings.isAgxActive()) previewCoordinator.setAgxParameters(settings.activeAgxDefaults())
+                if (settings.filmSimEnabled && !settings.isVideo) {
+                    val base = settings.selectedFilmPreset()?.look
+                    if (base != null) previewCoordinator.setFilmSimLook(base.toFloatArray(), base.toIntArray())
+                }
+            } else {
+                LiveTonemapState.values.value?.let { previewCoordinator.setTonemapParameters(it) }
+                LiveTonemapState.agx.value?.let { previewCoordinator.setAgxParameters(it) }
+                previewCoordinator.setFilmSimLook(settings.filmSimLook.toFloatArray(), settings.filmSimLook.toIntArray())
+            }
+        }
+    }
+
     fun start() {
         check(!started)
         started = true
@@ -141,7 +176,7 @@ internal class CaptureSettingsSync(
             previewCoordinator.setViewfinderDivisor(it)
         }
         syncSetting({ it.filmSimLook }) { look ->
-            previewCoordinator.setFilmSimLook(look.toFloatArray(), look.toIntArray())
+            if (!comparing) previewCoordinator.setFilmSimLook(look.toFloatArray(), look.toIntArray())
         }
         syncSetting({ it.peakingSensitivityId }) { id ->
             com.rawr.camera.ui.PeakingLevelState.id = id
@@ -154,7 +189,7 @@ internal class CaptureSettingsSync(
             previewCoordinator.setFocusPeakingSensitivity(sensitivity)
         }
         syncStream(LiveTonemapState.values.filterNotNull()) { applyTonemapState(it) }
-        syncStream(LiveTonemapState.agx.filterNotNull()) { previewCoordinator.setAgxParameters(it) }
+        syncStream(LiveTonemapState.agx.filterNotNull()) { if (!comparing) previewCoordinator.setAgxParameters(it) }
         firstApplies = bindings.size
         bindings.forEach { collect -> scope.launch { collect() } }
     }
@@ -283,7 +318,7 @@ internal class CaptureSettingsSync(
 
     private fun applyTonemapState(tone: com.rawr.camera.model.ImageToneState) {
         runCatching {
-            previewCoordinator.setTonemapParameters(tone)
+            if (!comparing) previewCoordinator.setTonemapParameters(tone)
         }.onFailure {
             // A native hiccup must never cancel the LiveTonemapState collector,
             // or settings -> capture tone sync would die for the rest of the session.

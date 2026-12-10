@@ -217,7 +217,7 @@ data class CaptureUiState(
     val selfTimerRemainingMs: Long? = null,
     /** Monotonic run id; ticks from a stale run are ignored. */
     val selfTimerRunId: Long = 0L,
-    /** Mirrors settings experimentalMultiframeEnabled for the V2 shutter-row toggle. */
+    /** Mirrors settings experimentalMultiframeEnabled for the Multiframe element. */
     val experimentalMultiframeEnabled: Boolean = false,
     /** Settings multiframe merge is HDR+ Bracketed. */
     val hdrPlusBracketedSelected: Boolean = false,

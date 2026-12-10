@@ -1,5 +1,7 @@
 package com.rawr.camera.ui
 
+import com.rawr.camera.i18n.tr
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -114,7 +116,7 @@ internal fun LensButtonFace(
             modifier = Modifier.padding(horizontal = if (tight) 1.dp else 8.dp).uprightInLandscape(state.orientation)
         ) {
             Text(
-                top,
+                tr(top),
                 modifier = if (dock) Modifier.dockUnderline(selected) else Modifier,
                 color = when {
                     dock -> if (selected) DockLayout.AccentText else Color(0xFF9A9DA3)
@@ -130,7 +132,7 @@ internal fun LensButtonFace(
             )
             if (bottom.isNotEmpty()) {
                 Text(
-                    bottom,
+                    tr(bottom),
                     color = when {
                         dock -> if (selected) Color(0xFFC9CCD1) else Color(0xFF6F7278)
                         filled -> CaptureColors.OnAccentSoft

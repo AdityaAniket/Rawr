@@ -705,6 +705,10 @@ struct NativeCameraController::Impl final : CameraEventSink {
                    fullSizeSequence.failed();
         }) && !fullSizeSequence.failed();
     }
+    bool fullSizeSequenceRunning() const {
+        std::lock_guard<std::mutex> lock(mutex);
+        return fullSizeSequence.busy() && !fullSizeSequence.failed();
+    }
     bool hasFullSizeCapture() const {
         std::lock_guard<std::mutex> lock(mutex);
         return deviceSession.hasCaptureStream();
@@ -1318,6 +1322,8 @@ struct NativeCameraController::Impl final : CameraEventSink {
         control.capabilities.keepTemplateEntries = workarounds.keepTemplateEntries;
         control.capabilities.faceAfSteering = !control.capabilities.tapAfHoldsUntilNextTap;
         control.capabilities.dngOnly = photoOutputDngOnly(route);
+        control.capabilities.wideRaw = route.stream.width > 0 && route.stream.height > 0 &&
+                                       route.stream.width * 9u >= route.stream.height * 15u;
         control.capabilities.frameRate = route.frameRate;
         control.capabilities.minimalRequestDefaults = route.requestDefaults == RequestDefaults::Minimal;
         if (workarounds.noTapFocus) {
@@ -2984,6 +2990,7 @@ bool NativeCameraController::captureFullSize(uint64_t requestId, uint32_t count,
     return impl_->captureFullSize(requestId, count, retainFocus, moreExposures);
 }
 bool NativeCameraController::waitFullSizeIdle(int64_t timeoutMs) { return impl_->waitFullSizeIdle(timeoutMs); }
+bool NativeCameraController::fullSizeSequenceRunning() const { return impl_->fullSizeSequenceRunning(); }
 void NativeCameraController::releaseFullSizeFocus() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     // Releasing a software snapshot never changes AF mode or triggers a scan.

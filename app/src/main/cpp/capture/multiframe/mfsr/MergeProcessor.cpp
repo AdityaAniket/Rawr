@@ -1,4 +1,5 @@
 #include "capture/multiframe/mfsr/MergeProcessor.h"
+#include "develop/HotPixelMemory.h"
 
 #include <cmath>
 #include <stdexcept>
@@ -65,9 +66,11 @@ rawr::raw_gpu_pipeline::BurstRunResult MergeProcessor::run(
     }
     // Strength and tile size are fixed (Config defaults); the journaled tuning slots are reserved.
     coordinator.setRextureDetailRestore(tuning.rextureDetailRestore != 0);
-    // Rawr 17U fork: frames of half a second or longer (NIGHT, long exposures): hot pixels repaired before the merge.
-    const bool longFrames = burst.referenceMetadata.exposureTimeNs >= 500'000'000LL;
+    // Rawr 17U fork: frames of 1/8 s or longer (NIGHT, long manual exposures): hot pixels repaired before the merge.
+    // Was half a second; Tom (Dec 10) had coloured dots at 1/4 s and 1/5 s, ISO 800, on the 3.2x.
+    const bool longFrames = burst.referenceMetadata.exposureTimeNs >= 125'000'000LL;
     coordinator.setHotPixelConceal(longFrames);
+    coordinator.setRextureFullDetailStep(tuning.rextureDetailRestore == 2u);
     std::optional<std::uint32_t> firstLongFrame;
     const auto longCount = tuning.rextureLongFrameCount;
     if (tuning.mergeAlgorithm == kMergeAlgorithmRexture && longCount > 0u && longCount <= kMaxRextureLongFrames &&
@@ -94,8 +97,11 @@ rawr::raw_gpu_pipeline::BurstRunResult MergeProcessor::run(
         queueSubmit(bridge, VK_NULL_HANDLE);
         coordinator.setInitialWaitSemaphore(bridgeSem);
     }
-    LOGI("MULTIFRAME_QUEUE mode=%s lowpri=%d", useMfQueue ? "dualq" : "singleq",
-         context.multiframeQueueLowPriority() ? 1 : 0);
+    // Queued chunks need the preview on its own, higher-priority queue: it then runs at every chunk boundary.
+    const bool pipelinedChunks = useMfQueue && context.multiframeQueueLowPriority();
+    coordinator.setPipelinedChunks(pipelinedChunks);
+    LOGI("MULTIFRAME_QUEUE mode=%s lowpri=%d pipelined=%d", useMfQueue ? "dualq" : "singleq",
+         context.multiframeQueueLowPriority() ? 1 : 0, pipelinedChunks ? 1 : 0);
     // CPU alignment (trial): frames whose flow the CPU has finished skip the GPU alignment.
     struct ClearExternalFlow {
         rawr::raw_gpu_pipeline::AndroidBurstCoordinator& coordinator;
@@ -124,9 +130,16 @@ rawr::raw_gpu_pipeline::BurstRunResult MergeProcessor::run(
                         : rawr::raw_gpu_pipeline::AndroidBurstCoordinator::FrameLoad{},
         burst.snapshot != nullptr);
 
-    if (longFrames)
+    if (longFrames) {
         LOGI("MULTIFRAME_HOT_PIXELS concealed=%u frames=%zu exposureNs=%lld", coordinator.lastHotPixels(),
              burst.frames.size(), static_cast<long long>(burst.referenceMetadata.exposureTimeNs));
+        // Rawr 17U fork (Dec 10): kept for single frames, which can't tell a defect from a star (HotPixelMemory).
+        const auto& found = coordinator.lastHotSites();
+        if (!found.empty() && burst.referenceMetadata.cameraContext && !burst.frames.empty())
+            rawrcam::develop::HotPixelMemory::learn(burst.referenceMetadata.cameraContext->cameraId,
+                                                    burst.frames.front().raw.ref.width,
+                                                    burst.frames.front().raw.ref.height, found);
+    }
     if (cpuFlow) {
         const auto stats = cpuFlow->stats();
         LOGI("MULTIFRAME_CPU_ALIGN cpuFrames=%u gpuFrames=%u referenceMs=%.1f prepareMs=%.1f alignMs=%.1f waitMs=%.1f",

@@ -53,6 +53,9 @@ data class SetLensBarSize(val value: com.rawr.camera.settings.model.LensBarSize)
 
 data class SetCaptureLayout(val layout: CaptureControlLayout) : PresentationCaptureAction
 
+/** Ed's capture elements UI (#188): the grid element and the quick-controls drawer cycle the grid. */
+data class SetCaptureGrid(val mode: com.rawr.camera.model.GridMode) : PresentationCaptureAction
+
 data class SetCaptureMode(val mode: CaptureMode) : PresentationCaptureAction
 
 data object CycleVideoResolution : PresentationCaptureAction

@@ -1,6 +1,5 @@
 package com.rawr.camera.settings.model
 
-import com.rawr.camera.model.CaptureControlLayout
 import com.rawr.camera.model.ControlSurfaceStyle
 import com.rawr.camera.model.GridMode
 import com.rawr.camera.model.ImageToneState
@@ -207,8 +206,10 @@ enum class RawrNightLook(val label: String, val nativeId: Int) {
 }
 
 /**
- * Slowest shutter rawr AE will use. ISO takes over the rest of the light; the engine starts
- * raising ISO at 1/30 s (or this, if faster). Auto: 1/15 s for photo, the frame time for video.
+ * Slowest shutter rawr AE will use, as a slider: position 0 is Auto (1/15 s for photo, the frame time for video),
+ * then every whole denominator from 1/125 s (position 1) to 1/5 s (the viewfinder's shutter cap), so 1/17 or 1/6
+ * can be picked exactly. ISO takes over the rest of the light; the engine starts raising ISO at 1/30 s (or this,
+ * if faster). Settings store the limit in nanoseconds, 0 = Auto.
  */
 /**
  * How the lens bar lays its buttons out. Auto keeps every lens on one row while they fit and falls back to
@@ -234,7 +235,49 @@ enum class RawrMaxShutter(val label: String, val ns: Long) {
     S30("1/30", 33_333_333L),
     S15("1/15", 66_666_667L),
     S8("1/8", 125_000_000L),
-    S5("1/5", 200_000_000L)
+    S5("1/5", 200_000_000L);
+
+    companion object {
+        /** Rawr 17U fork: the step nearest a saved slowest shutter (Ed's slider, #188, stores any 1/125..1/5). */
+        fun nearest(ns: Long): RawrMaxShutter = if (ns <= 0L) Auto else entries.drop(1).minBy { kotlin.math.abs(it.ns - ns) }
+    }
+}
+
+object RawrShutterLimit {
+    const val AUTO_NS = 0L
+    private const val FASTEST = 125
+    private const val SLOWEST = 5
+
+    /** Slider positions 1..[MAX_POSITION] run fast to slow. */
+    const val MAX_POSITION = FASTEST - SLOWEST + 1
+
+    fun denominatorAt(position: Int): Int = FASTEST - (position - 1).coerceIn(0, MAX_POSITION - 1)
+
+    fun nsAt(position: Int): Long =
+        if (position <= 0) AUTO_NS else Math.round(1_000_000_000.0 / denominatorAt(position))
+
+    /** The position nearest [ns], so a value saved by an older build still lands on the slider. */
+    fun positionOf(ns: Long): Int =
+        if (ns <= 0L) 0 else FASTEST - Math.round(1_000_000_000.0 / ns).toInt().coerceIn(SLOWEST, FASTEST) + 1
+
+    /** The slider position of 1/[denominator], or null outside 1/125..1/5. */
+    fun positionOfDenominator(denominator: Int): Int? =
+        if (denominator in SLOWEST..FASTEST) FASTEST - denominator + 1 else null
+
+    fun label(position: Int): String = if (position <= 0) "Auto" else "1/${denominatorAt(position)}"
+
+    /** Pre-slider choices were stored by name. */
+    fun fromLegacyName(name: String?): Long? = when (name) {
+        "Auto" -> AUTO_NS
+        "S125" -> nsAt(positionOfDenominator(125)!!)
+        "S60" -> nsAt(positionOfDenominator(60)!!)
+        "S30" -> nsAt(positionOfDenominator(30)!!)
+        "S15" -> nsAt(positionOfDenominator(15)!!)
+        "S8" -> nsAt(positionOfDenominator(8)!!)
+        // 1/4 became 1/5 (the viewfinder's shutter cap).
+        "S5", "S4" -> nsAt(positionOfDenominator(5)!!)
+        else -> null
+    }
 }
 
 /** Auto shutter/ISO trade (EV): faster shutters raise ISO; lower ISO lets the shutter run longer first. */
@@ -276,7 +319,8 @@ enum class RawrMetering(val label: String, val nativeId: Int) {
 data class RawrAeSettings(
     val enabled: Boolean = true,
     val nightLook: RawrNightLook = RawrNightLook.Natural,
-    val maxShutter: RawrMaxShutter = RawrMaxShutter.Auto,
+    /** Slowest shutter in nanoseconds; 0 = Auto. See [RawrShutterLimit]. */
+    val maxShutterNs: Long = RawrShutterLimit.AUTO_NS,
     val balance: RawrBalance = RawrBalance.Balanced,
     val digitalGain: RawrDigitalGain = RawrDigitalGain.Ev2,
     val speed: RawrAeSpeed = RawrAeSpeed.Normal,
@@ -542,6 +586,12 @@ enum class MultiframeCpuAlign(val nativeId: Int, val label: String) {
     Off(2, "Off")
 }
 
+/** Rexture only (with Rexturation): how strongly its detail step is applied. Full (default) is the step at full strength, the look before the grain change; Even keeps a fine, even grain and leaves faint texture a little softer. */
+enum class MultiframeRextureGrain(val nativeId: Int, val label: String) {
+    Even(0, "Even"),
+    Full(1, "Full texture")
+}
+
 enum class MultiframeNumericParameter {
     MaxFrames,
     BracketEv,
@@ -787,6 +837,10 @@ data class SettingsValues(
     val lensProfiles: List<LensProfile>? = null,
     /** Lens in use when the app last switched lenses; null = the profile's first lens. Shared by photo and video. */
     val lastLensId: String? = null,
+    /** Preferred variant per physical lens group, keyed by [com.rawr.camera.model.PhysicalLensGroup.preferenceKey]. */
+    val lensVariants: Map<String, String> = emptyMap(),
+    /** What the user placed in each capture-screen slot and drawer. */
+    val controlArrangement: com.rawr.camera.model.ControlArrangement = com.rawr.camera.model.ControlArrangement.Default,
     val antiFlicker: AntiFlicker = AntiFlicker.Auto,
     val exposureStep: ExposureStep = ExposureStep.Third,
     val highlightProtection: HighlightProtection = HighlightProtection.High,
@@ -802,7 +856,8 @@ data class SettingsValues(
     val maxPostGainId: String = "gain.200",
     val autoMinFpsId: String = "fps.12",
     val controlSurfaceStyle: ControlSurfaceStyle = ControlSurfaceStyle.Basic,
-    val captureControlLayout: CaptureControlLayout = CaptureControlLayout.Compact,
+    /** Classic (this fork's screen before the dock): Ed's Classic or Compact controls; gone from his own app since #188. */
+    val captureControlLayout: com.rawr.camera.model.CaptureControlLayout = com.rawr.camera.model.CaptureControlLayout.Compact,
     val jpegEnabled: Boolean = true,
     val dngEnabled: Boolean = true,
     val dngCompressionId: String = "dng.linear16",
@@ -876,11 +931,13 @@ data class SettingsValues(
     // Chroma-only profiled wavelet on the merged image, fed the burst-fitted
     // noise / frame count. Independent of Image > Denoise (single frame only). Off by default.
     val multiframeChromaDenoise: Boolean = false,
-    // Rexture only: render the JPEG from the merged RGB (no re-mosaic, no demosaic setting). The DNG is unaffected. On by
-    // default: with site chroma it is as clean and sharp as re-mosaic + AMaZE and ~210 ms faster per 12 MP capture.
-    val multiframeRextureNativeRgb: Boolean = true,
+    // Rexture only: render the JPEG from the merged RGB (no re-mosaic, no demosaic setting). The DNG is unaffected. Off by
+    // default (the Demosaic setting renders the JPEG); on, it is as clean and sharp as re-mosaic + AMaZE and ~210 ms faster
+    // per 12 MP capture.
+    val multiframeRextureNativeRgb: Boolean = false,
     /** Rexturation (Rexture's detail fit, native rx_fit pass; on by default): merged image, so it is in the DNG and the JPEG. */
     val multiframeRextureDetailRestore: Boolean = true,
+    val multiframeRextureGrain: MultiframeRextureGrain = MultiframeRextureGrain.Full,
     val multiframeRextureLongFrame: Boolean = false,
     val multiframeCpuAlign: MultiframeCpuAlign = MultiframeCpuAlign.Auto,
     val multiframeTuning: MultiframeTuning = MultiframeTuning(),

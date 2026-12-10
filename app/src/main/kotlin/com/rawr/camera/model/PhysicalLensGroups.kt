@@ -62,3 +62,7 @@ internal fun physicalLensGroups(lenses: List<LensCapability>): List<PhysicalLens
         val title = labels.singleOrNull() ?: if (variants.size == 1) variants.first().displayName else "Lens variants"
         PhysicalLensGroup(id, title, variants)
     }
+
+/** Every lens on its own, in rail order: the rail shows each variant as its own button instead of one per camera. */
+internal fun List<PhysicalLensGroup>.separated(): List<PhysicalLensGroup> =
+    flatMap { group -> if (group.lenses.size <= 1) listOf(group) else group.lenses.map { PhysicalLensGroup("lens:${it.id}", it.displayName, listOf(it)) } }

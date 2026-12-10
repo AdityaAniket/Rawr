@@ -31,6 +31,7 @@ internal fun LookHubSettings(state: SettingsUiState, dispatch: SettingsDispatch)
             ToggleSubmenuRow(
                 title = "Film Simulation",
                 checked = v.filmSimEnabled,
+                value = if (v.filmSimEnabled) com.rawr.camera.settings.model.FilmStocks.films.getOrElse(v.filmSimLook.film) { "" } else "Off",
                 testTag = SettingsTestTags.row("LookHub", "film_simulation"),
                 onOpen = { dispatch.invoke(OpenSection(SettingsSection.FilmSim)) },
                 onCheckedChange = { dispatch.invoke(SetFilmSimEnabled(it)) }

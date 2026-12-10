@@ -1,7 +1,9 @@
 package com.rawr.camera.ui
 
 import android.content.Context
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -58,28 +60,45 @@ object DockLayout {
 
     // Rawr 17U fork, three capture screens (Paulo, Dec 8; idea from iG0Lka_ru on Rawr Discussion (Telegram)): Studio (the dock as
     // it is), Minimal (the dock with the values in one slim line, the row above the picture in a drawer pulled down
-    // from its handle, and a footer without the values the line already shows) and Original (the screen before the
-    // dock). Studio and Minimal are the dock (on); Original is off.
+    // from its handle, and a footer without the values the line already shows) and Classic (the screen before the
+    // dock). Studio and Minimal are the dock (on); Classic and Original (Ed's own screen) are off.
     private val minimalState = mutableStateOf(false)
     val minimal: Boolean get() = state.value && minimalState.value
 
     /**
-     * The controls layout the capture screen uses. Studio and Minimal are built on Compact: Original's own choice
-     * (Classic or Compact, Settings > Layout under Original) only applies to Original. Before, Classic kept from Original
+     * The controls layout the capture screen uses. Studio and Minimal are built on Compact: Classic's own choice
+     * (Classic or Compact, Settings > Layout under Classic) only applies to Classic. Before, Classic kept from Original
      * left Studio and Minimal showing the Original screen (iG0Lka_ru on Telegram, Dec 8, with a video).
      */
     fun effectiveLayout(chosen: com.rawr.camera.model.CaptureControlLayout): com.rawr.camera.model.CaptureControlLayout =
         if (state.value) com.rawr.camera.model.CaptureControlLayout.Compact else chosen
 
-    /** 0 Studio, 1 Minimal, 2 Original. */
-    val style: Int get() = if (!state.value) 2 else if (minimalState.value) 1 else 0
+    // Ed's capture elements UI (#188, Dec 9) is Original; the screen called Original before it (Ed's Classic/Compact
+    // controls with this fork's additions) is Classic (Paulo, Dec 9). Those who had it keep it on updating.
+    private val edUiState = mutableStateOf(false)
+    /** Original: Ed's own capture screen (CaptureLayout.kt), as he ships it. */
+    val edUi: Boolean get() = !state.value && edUiState.value
 
-    val styleName: String get() = when (style) { 0 -> "Studio"; 1 -> "Minimal"; else -> "Original" }
+    /** 0 Studio, 1 Minimal, 2 Classic, 3 Original. */
+    val style: Int get() = if (state.value) (if (minimalState.value) 1 else 0) else if (edUiState.value) 3 else 2
+
+    /** Tests: a capture screen chosen without preferences (0 Studio, 1 Minimal, 2 Classic, 3 Original), first start done. */
+    internal fun useForTests(style: Int) {
+        state.value = style < 2
+        minimalState.value = style == 1
+        edUiState.value = style == 3
+        setupState.value = true
+        topOpen = false
+    }
+
+    val styleName: String get() = when (style) { 0 -> "Studio"; 1 -> "Minimal"; 2 -> "Classic"; else -> "Original" }
 
     fun setStyle(context: Context, value: Int) {
         minimalState.value = value == 1
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("minimal", value == 1).apply()
-        set(context, value != 2)
+        edUiState.value = value == 3
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean("minimal", value == 1).putBoolean("ed_ui", value == 3).apply()
+        set(context, value < 2)
         topOpen = false
     }
 
@@ -106,7 +125,9 @@ object DockLayout {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         state.value = prefs.getBoolean(KEY, true)
         minimalState.value = prefs.getBoolean("minimal", false)
+        edUiState.value = prefs.getBoolean("ed_ui", false)
         reliefState.value = prefs.getBoolean("relief", true)
+        backingState.value = prefs.getFloat("backing", BACKING_DEFAULT)
         fullState.value = prefs.getBoolean("fullscreen", true)
         setupState.value = prefs.getBoolean("setup_done", false)
         prefs.getStringSet("pins_photo", null)?.let { photoPins.value = it.toSet() }
@@ -208,6 +229,9 @@ object DockLayout {
     private fun hiddenIn(mode: String): Set<String> = hiddenState.value[mode] ?: DefaultHidden[mode] ?: emptySet()
 
     // Off until shown with EDIT's "+", whatever was saved before they came (MEM, Paulo, Dec 8).
+    /** Where the rows, columns and lists over the screen are (root pixels) while shown, for the EDIT card. */
+    val occupied = androidx.compose.runtime.mutableStateMapOf<String, androidx.compose.ui.geometry.Rect>()
+
     private val OptIn = setOf("mem")
     private val shownState = mutableStateOf<Map<String, Set<String>>>(emptyMap())
 
@@ -295,6 +319,21 @@ object DockLayout {
         reliefState.value = value
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("relief", value).apply()
     }
+
+    // Rawr 17U fork (iG0Lka_ru on Telegram, Dec 10: the controls under the picture too dark over it): how dark the
+    // backing behind the controls is where the picture runs under them (16:9 video, 3:2 and 16:9 photos), 0 to 1;
+    // 0.55 as it was. Studio and Minimal (Classic has none there).
+    const val BACKING_DEFAULT = .55f
+    private val backingState = mutableStateOf(BACKING_DEFAULT)
+    val backing: Float get() = backingState.value
+
+    fun setBacking(context: Context, value: Float) {
+        backingState.value = value.coerceIn(0f, 1f)
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putFloat("backing", backingState.value).apply()
+    }
+
+    /** A backing that was [base] at the default, scaled to the chosen darkness. */
+    fun backingAlpha(base: Float): Float = (base * backing / BACKING_DEFAULT).coerceIn(0f, 1f)
 
     // Rawr 17U fork: the accent (marks, dots, the Fn disc, the text of what is in use) is the theme's, shared with
     // the previous layout (Settings > Layout > Colours); the tone of its own it had is gone.

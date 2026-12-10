@@ -1,5 +1,7 @@
 package com.rawr.camera.ui
 
+import com.rawr.camera.i18n.tr
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +25,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -78,6 +82,7 @@ internal fun CaptureTopBar(
     // the Fn row. EDIT (in the Fn row) makes a tap on any cell move it between the two.
     fun part(id: String): Boolean = !dockSplit || (dockPart == 1) == DockLayout.isPinned(dockVideo, id)
     val dockContext = androidx.compose.ui.platform.LocalContext.current
+    val memHelp = LocalControlHelp.current
     // The row's cells, gathered first and laid out after in the order set with EDIT (DockEditable).
     val nightOn by com.rawr.camera.night.NightSettings.modeOn.collectAsState()
     val dockMode = DockLayout.modeKey(dockVideo, nightOn)
@@ -120,7 +125,9 @@ internal fun CaptureTopBar(
             .background(background, if (turned) androidx.compose.foundation.shape.RoundedCornerShape(12.dp) else androidx.compose.ui.graphics.RectangleShape)
             .height(CaptureDimens.TopBarHeight)
             // Dock layout: this bar is the options row under the values, cells with hairlines (DockFace).
-            .then(if (DockLayout.on) Modifier.dockRow() else Modifier),
+            .then(if (DockLayout.on) Modifier.dockRow() else Modifier)
+            // Where the row above the picture and the Fn row are, for the EDIT card (EditHint).
+            .then(if (dockPart != 0) Modifier.occupies(if (dockPart == 1) "top" else "fn") else Modifier),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (state.captureMode == CaptureMode.Video) {
@@ -176,7 +183,7 @@ internal fun CaptureTopBar(
                     contentPadding = PaddingValues(0.dp)
                 ) {
                     if (DockLayout.on) DockFace("LOG", if (state.videoLogEnabled) "ON" else "OFF", state.videoLogEnabled, !videoLocked, o)
-                    else Text("LOG", fontFamily = CaptureMono, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                    else Text(tr("LOG"), fontFamily = CaptureMono, fontSize = 11.sp, fontWeight = FontWeight.Bold,
                         color = if (state.videoLogEnabled) CaptureColors.Accent else CaptureColors.Muted,
                         modifier = Modifier.uprightInLandscape(o))
                 }
@@ -256,11 +263,11 @@ internal fun CaptureTopBar(
                         },
                         false, !dngOnly, o
                     ) else Text(
-                        when (format) {
+                        tr(when (format) {
                             com.rawr.camera.model.CaptureOutputFormat.Dng -> "DNG"
                             com.rawr.camera.model.CaptureOutputFormat.DngAndJpeg -> "DNG +\nJPEG"
                             com.rawr.camera.model.CaptureOutputFormat.Jpeg -> "JPEG"
-                        },
+                        }),
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         lineHeight = 13.sp,
                         color = CaptureColors.Accent,
@@ -315,8 +322,37 @@ internal fun CaptureTopBar(
                 androidx.compose.runtime.remember { MemSlots.load(dockContext) }
                 val memValue = MemSlots.keyValue(state)
                 // Lit like the other keys that are on (MULTI-F REXTURE): a saved place is in use (Paulo, Dec 8).
-                DockToggleCell("MEM", memValue, memValue != "—" || MemSlots.open, o, onLongClick = { MemSlots.toggle() }) {
+                DockToggleCell("MEM", memValue, memValue != "—" || MemSlots.open, o, onLongClick = {
+                    // A long press goes BACK to the settings before the first place (iG0Lka_ru asked, Dec 9).
+                    val back = MemSlots.back(dockContext, state, dispatch, MemSlots.profiles, MemSlots.selectProfile)
+                    memHelp?.show(if (back != null) "MEM: back to the settings before" else "MEM: nothing to go back to")
+                }) {
                     MemSlots.toggle()
+                }
+            }
+            // Rawr 17U fork: the DCP key (DockDcp): the lens's profile; a tap lists the profiles in the tray, a long press
+            // opens Settings > Lens, where they are added.
+            if (dockSplit) cell("dcp") {
+                val dcp = DockDcp.current
+                val profiles = dcp?.profiles.orEmpty()
+                val selected = profiles.firstOrNull { it.file == dcp?.selectedFile }
+                DockToggleCell("DCP", if (profiles.isEmpty()) "—" else DockDcp.shortName(selected?.name), selected != null, o,
+                    onLongClick = {
+                        dockContext.startActivity(com.rawr.camera.settings.SettingsActivity.openIntent(
+                            dockContext, com.rawr.camera.settings.model.SettingsSection.Lens))
+                    }
+                ) {
+                    if (dcp == null || profiles.isEmpty()) {
+                        memHelp?.show("DCP: no profiles for this lens (Settings > Lens)")
+                    } else {
+                        DockTray.toggle(DockTray.Spec("dcp_${dcp.lensId}", "DCP PROFILE",
+                            listOf(DockTray.Item("DEFAULT", "CAMERA", dcp.selectedFile == null, "dock_dcp_default") {
+                                DockDcp.select(null)
+                            }) + profiles.map { profile ->
+                                DockTray.Item(DockDcp.shortName(profile.name), DockDcp.restOfName(profile.name),
+                                    profile.file == dcp.selectedFile, "dock_dcp_${profile.file}") { DockDcp.select(profile.file) }
+                            }))
+                    }
                 }
             }
             // Rawr 17U fork: the S/I priority switch, when Settings > Photo > Capture > S/I Toggle puts it here.
@@ -343,6 +379,54 @@ internal fun CaptureTopBar(
                     )
             ) {
                 TopBarGlyph(Icons.Outlined.Thermostat, "WB", 22.dp, o)
+            }
+        }
+        // Rawr 17U fork, Classic: the DCP key, in place of the shortcut beside the lenses that cut the Front key (Paulo,
+        // Dec 10). It shows the lens's profile; a tap lists the profiles, a long press opens Settings > Lens.
+        if (!DockLayout.on && DockDcp.classicKey) DockDcp.current?.takeIf { it.profiles.isNotEmpty() }?.let { dcp ->
+            cell("dcp") {
+                var expanded by androidx.compose.runtime.remember(dcp.lensId) { androidx.compose.runtime.mutableStateOf(false) }
+                val selected = dcp.profiles.firstOrNull { it.file == dcp.selectedFile }
+                val tint = if (selected != null) CaptureColors.Accent else CaptureColors.Muted
+                Box {
+                    Column(
+                        Modifier.uprightInLandscape(o)
+                            .testTag(CaptureTestTags.DCP_PROFILE)
+                            .semantics { contentDescription = "DCP profile: ${selected?.name ?: "Default"}. Tap to choose." }
+                            .captureCombinedClickable(
+                                shape = CapturePalette.shape(),
+                                onLongClickLabel = "DCP settings",
+                                onLongClick = {
+                                    haptics.longPress()
+                                    dockContext.startActivity(com.rawr.camera.settings.SettingsActivity.openIntent(
+                                        dockContext, com.rawr.camera.settings.model.SettingsSection.Lens))
+                                }
+                            ) { haptics.selection(); expanded = true }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("DCP", color = tint, fontFamily = CaptureMono, fontSize = 12.sp, lineHeight = 14.sp,
+                            fontWeight = FontWeight.Bold, maxLines = 1)
+                        // Video's top bar has more keys, so a longer name gets a smaller size ("ADOBE" showed "ADOB").
+                        val profileName = DockDcp.shortName(selected?.name)
+                        Text(profileName, color = tint, fontFamily = CaptureMono,
+                            fontSize = if (profileName.length > 4) 7.sp else 8.sp,
+                            lineHeight = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
+                    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                        (listOf(null to "Camera default") + dcp.profiles.map { it.file to it.name }).forEach { (file, name) ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(tr(name), color = if (file == dcp.selectedFile) CaptureColors.Accent
+                                        else MaterialTheme.colorScheme.onSurface,
+                                        fontFamily = CaptureMono, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                                },
+                                modifier = Modifier.testTag(CaptureTestTags.dcpOption(file)),
+                                onClick = { expanded = false; haptics.selection(); DockDcp.select(file) }
+                            )
+                        }
+                    }
+                }
             }
         }
         if (dockSplit) {
@@ -375,7 +459,10 @@ internal fun CaptureTopBar(
                     haptics.selection()
                     onOpenSettings()
                 },
-                modifier = Modifier.testTag(CaptureTestTags.TOPBAR_SETTINGS)
+                // Rawr 17U fork: wider than the round button, so the name under the gear (CONFIG, SETUP) is not
+                // cut by its circle (Paulo, Dec 10).
+                modifier = Modifier.then(if (DockLayout.on) Modifier else Modifier.width(52.dp))
+                    .testTag(CaptureTestTags.TOPBAR_SETTINGS)
                     .semantics { contentDescription = "Open Settings" },
                 colors = IconButtonDefaults.iconButtonColors(contentColor = CaptureColors.Muted.copy(alpha = .82f))
             ) {
@@ -544,12 +631,12 @@ private fun AspectTopBarChoice(
                                 columnGroups.forEach { group ->
                                     val items = options.filter { it.group == group }
                                     if (items.isEmpty()) return@forEach
-                                    Text(group, color = CaptureColors.Muted, fontSize = 10.sp,
+                                    Text(tr(group), color = CaptureColors.Muted, fontSize = 10.sp,
                                         modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 4.dp))
                                     items.forEach { option ->
                                         val selected = option.id == aspect.id
                                         Text(
-                                            option.label,
+                                            tr(option.label),
                                             color = if (selected) CaptureColors.Accent else androidx.compose.ui.graphics.Color.White,
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                                             fontSize = 12.sp,
@@ -576,7 +663,7 @@ private fun AspectTopBarChoice(
                 val items = options.filter { it.group == group }
                 if (items.isEmpty()) return@forEach
                 Text(
-                    group,
+                    tr(group),
                     color = CaptureColors.Muted,
                     fontSize = 11.sp,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
@@ -586,7 +673,7 @@ private fun AspectTopBarChoice(
                     DropdownMenuItem(
                         text = {
                             Text(
-                                option.label,
+                                tr(option.label),
                                 color = if (selected) CaptureColors.Accent else androidx.compose.ui.graphics.Color.Unspecified,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
                             )
@@ -636,7 +723,7 @@ private fun VideoTopBarChoice(
                 modifier = Modifier.size(20.dp)
             )
             Text(
-                label,
+                tr(label),
                 color = if (enabled) CaptureColors.Accent else CaptureColors.Muted,
                 fontFamily = CaptureMono,
                 fontSize = 8.sp,
@@ -693,7 +780,7 @@ private fun SelfTimerTopBarChoice(
                 modifier = Modifier.size(20.dp)
             )
             Text(
-                label,
+                tr(label),
                 color = if (armed) CaptureColors.Accent else CaptureColors.Muted,
                 fontFamily = CaptureMono,
                 fontSize = 8.sp,
@@ -748,7 +835,7 @@ private fun TopBarGlyph(
         Column(Modifier.uprightInLandscape(orientation), horizontalAlignment = Alignment.CenterHorizontally) {
         Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
         Text(
-            label,
+            tr(label),
             color = androidx.compose.material3.LocalContentColor.current,
             fontFamily = CaptureMono,
             fontSize = 8.sp,
@@ -806,7 +893,7 @@ private fun VideoFormatChoice(
     ) {
         if (DockLayout.on) DockFace("CODEC", format.label,
             format != com.rawr.camera.video.VideoCodecSettings.Format.Hevc, !videoLocked, o)
-        else Text(format.label, fontFamily = CaptureMono, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+        else Text(tr(format.label), fontFamily = CaptureMono, fontSize = 11.sp, fontWeight = FontWeight.Bold,
             color = when {
                 videoLocked -> CaptureColors.Muted
                 format == com.rawr.camera.video.VideoCodecSettings.Format.Hevc -> CaptureColors.Muted
@@ -836,7 +923,7 @@ private fun VideoFormatChoice(
                         formats.forEach { option ->
                             val selected = option == format
                             Text(
-                                option.label,
+                                tr(option.label),
                                 color = if (selected) CaptureColors.Accent else androidx.compose.ui.graphics.Color.White,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                                 fontSize = 12.sp,
@@ -857,7 +944,7 @@ private fun VideoFormatChoice(
                 DropdownMenuItem(
                     text = {
                         Text(
-                            option.label,
+                            tr(option.label),
                             color = if (selected) CaptureColors.Accent else androidx.compose.ui.graphics.Color.Unspecified,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
                         )
@@ -891,6 +978,13 @@ private fun FlashTopBarButton(state: CaptureUiState, o: com.rawr.camera.model.Or
         else -> FlashIcons.Bolt
     }
     val label = if (video) (if (torch) "TORCH" else "OFF") else mode.label
+    // Rawr 17U fork, Studio and Minimal: a long press on FLASH (photo) goes straight to TORCH and back (Utpal, Dec 9).
+    if (DockLayout.on && !video) {
+        DockToggleCell("FLASH", label, active, o, onLongClick = { com.rawr.camera.flash.FlashSettings.toggleStillTorch() }) {
+            com.rawr.camera.flash.FlashSettings.cycle()
+        }
+        return
+    }
     IconToggleButton(
         checked = active,
         onCheckedChange = {
@@ -930,7 +1024,7 @@ private fun DockFace(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
-            label,
+            tr(label),
             color = if (active) androidx.compose.ui.graphics.Color(0xFFC9CCD1) else DockLayout.Label,
             fontFamily = CaptureMono,
             fontSize = 7.5.sp,
@@ -942,7 +1036,7 @@ private fun DockFace(
         )
         Text(
             // Turned (landscape) the text runs along the cell's height: two words go on two lines, long ones get smaller.
-            if (turned) value.replace(' ', '\n') else value,
+            if (turned) tr(value).replace(' ', '\n') else tr(value),
             color = when {
                 !enabled -> androidx.compose.ui.graphics.Color(0xFF5A5C61)
                 active -> DockLayout.AccentText

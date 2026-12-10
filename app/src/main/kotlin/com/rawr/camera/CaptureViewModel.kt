@@ -576,6 +576,10 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
 
     /** Rail edits go through settings; CaptureSettingsSync projects them onto the preview and stills. */
     fun onQuickEvent(event: CaptureQuickEvent) {
+        if (event is CaptureQuickEvent.CompareLook) {
+            settingsSync.setLookCompare(event.active)
+            return
+        }
         if (latestSettings.isVideo && videoSelectionLocked()) return
         // Camera control memory lives in native, not in settings.
         when (event) {
@@ -593,12 +597,28 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         settingsEditor.update { c ->
             val video = c.isVideo
             when (event) {
+                is CaptureQuickEvent.PreferLensVariant -> {
+                    val capabilities = controller.state.value.capabilities
+                    val group = com.rawr.camera.model.physicalLensGroups(capabilities.lenses)
+                        .firstOrNull { group -> group.lenses.any { it.id == event.lensId } }
+                    if (group == null || capabilities.cameraProfileId.isBlank()) c
+                    else c.copy(lensVariants = c.lensVariants +
+                        (group.preferenceKey(capabilities.cameraProfileId) to event.lensId))
+                }
                 is CaptureQuickEvent.SelectDcp -> if (controller.state.value.selectedLensId != event.lensId) c else
                     c.copy(lensProfiles = c.effectiveLensProfiles(DeviceLensDefaults.lenses).map { lens ->
                         if (lens.name == event.lensId) lens.image { selectDcp(event.file) } else lens
                     })
+                is CaptureQuickEvent.SetArrangement -> c.copy(controlArrangement = event.arrangement)
+                is CaptureQuickEvent.SetLevelMeter -> c.copy(levelMeterEnabled = event.enabled)
                 CaptureQuickEvent.ToggleRawrAe -> c.copy(rawrAe = c.rawrAe.copy(enabled = !c.rawrAe.enabled))
                 is CaptureQuickEvent.SetMetering -> c.copy(rawrAe = c.rawrAe.copy(metering = event.metering))
+                is CaptureQuickEvent.SetRawrAe -> c.copy(rawrAe = event.value)
+                is CaptureQuickEvent.SetAntiFlicker -> c.copy(antiFlicker = event.value)
+                is CaptureQuickEvent.SetAutoMinFps -> c.copy(autoMinFpsId = event.id)
+                is CaptureQuickEvent.SetMaxPostGain -> c.copy(maxPostGainId = event.id)
+                is CaptureQuickEvent.SetHighlightProtection -> c.copy(highlightProtection = event.value)
+                is CaptureQuickEvent.SetAePriorityDisabled -> c.copy(aePriorityDisabled = event.disabled)
                 is CaptureQuickEvent.SetHighlightMode -> {
                     val enabled = event.mode != HighlightQuickMode.Off
                     val method = when (event.mode) {
@@ -623,7 +643,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
                     else c.copy(multiframeTuningByLens = c.multiframeTuningByLens + (lens to c.multiframeTuningFor(lens)))
                 } ?: c
                 CaptureQuickEvent.ToggleOwnLook -> c.withOwnLookForActiveLens(!c.activeLensHasOwnLook)
-                is CaptureQuickEvent.SetMaxShutter -> c.copy(rawrAe = c.rawrAe.copy(maxShutter = event.value))
+                is CaptureQuickEvent.SetMaxShutter -> c.copy(rawrAe = c.rawrAe.copy(maxShutterNs = event.value.ns))
                 is CaptureQuickEvent.SetSharpening ->
                     c.copy(photoCaptureSharpeningEnabled = event.enabled, photoCaptureSharpeningLevel = event.level)
                 is CaptureQuickEvent.ResetCameraControls, CaptureQuickEvent.UndoCameraControlsReset -> c
@@ -636,6 +656,16 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
                     if (video) c.copy(videoDenoiseEnabled = !c.videoDenoiseEnabled)
                     else c.copy(photoDenoise = c.photoDenoise.withMaster(
                         c.photoDenoise !is com.rawr.camera.settings.model.DenoiseConfig.Wavelet))
+                // Same fields the Settings reducers write; photo also leaves the hidden Local tone mode.
+                is CaptureQuickEvent.SetDynamicRange ->
+                    if (video) c.copy(videoAutoKeyExposure = event.level)
+                    else c.copy(autoKeyExposure = event.level, photoToneMapping = com.rawr.camera.settings.model.PhotoToneMapping.Adaptive)
+                is CaptureQuickEvent.CompareLook -> c
+                is CaptureQuickEvent.SetCaptureSharpening ->
+                    if (video) c else c.copy(
+                        photoCaptureSharpeningEnabled = event.level != null,
+                        photoCaptureSharpeningLevel = event.level ?: c.photoCaptureSharpeningLevel
+                    )
             }
         }
     }

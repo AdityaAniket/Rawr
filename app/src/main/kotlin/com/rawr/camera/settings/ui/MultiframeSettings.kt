@@ -1,5 +1,6 @@
 package com.rawr.camera.settings.ui
 
+import com.rawr.camera.i18n.tr
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -39,7 +40,7 @@ internal fun MultiframeSettings(state: SettingsUiState, dispatch: SettingsDispat
                     "Switch lenses on the capture screen to set up another one."
             ) {
                 SettingsSwitchRow(
-                    title = "Own settings for $lensId",
+                    title = "${tr("Own settings for")} $lensId",
                     checked = ownTuning,
                     enabled = enabled
                 ) { dispatch.invoke(SetMultiframeLensOverride(it)) }
@@ -73,6 +74,30 @@ internal fun MultiframeSettings(state: SettingsUiState, dispatch: SettingsDispat
             title = "Output",
             description = "Double-tap any parameter label to restore its default."
         ) {
+            // Maximum Frames first (Ed's #188); HDR+ Bracketed sets its own frame counts in its group below.
+            if (!bracketed) {
+                MultiframeSlider(spec(MultiframeNumericParameter.MaxFrames), tuning, enabled, dispatch)
+                MultiframeFramePresetsRow(tuning.maxFrames, lensFrameLimit, enabled, dispatch)
+                if (tuning.maxFrames > 30) {
+                    val burstLabel = String.format(Locale.US, "%.1f", tuning.maxFrames / 30f)
+                    Text(
+                        "~$burstLabel s ZSL burst window at 30 fps — hold steady or use OIS/tripod for best alignment.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = SettingsRowHorizontalPadding, vertical = 4.dp)
+                    )
+                }
+                if (lensFrameLimit in 1 until tuning.maxFrames) {
+                    androidx.compose.material3.Text(
+                        if (lensFrameLimit == 1) "Limited to 1 frame by this lens profile (single photo)."
+                        else "Limited to $lensFrameLimit frames by this lens profile.",
+                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                        color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = SettingsRowHorizontalPadding, vertical = SettingsSliderVerticalPadding)
+                    )
+                }
+                SettingDivider()
+            }
             // Needs the burst noise fit, which both merges run; JPEG only: the merged DNG is written before rendering.
             SettingsSwitchRow(
                 title = "Chroma Denoise",
@@ -98,6 +123,21 @@ internal fun MultiframeSettings(state: SettingsUiState, dispatch: SettingsDispat
                     testTag = SettingsTestTags.row("Multiframe", "rexturation")
                 ) { dispatch.invoke(SetMultiframeRextureDetailRestore(it)) }
                 SettingDivider()
+                DropdownChoiceRow(
+                    title = "Rexturation Grain",
+                    selected = state.values.multiframeRextureGrain,
+                    values = MultiframeRextureGrain.entries,
+                    label = { it.label },
+                    enabled = enabled && state.values.multiframeRextureDetailRestore,
+                    optionText = {
+                        when (it) {
+                            MultiframeRextureGrain.Even -> "Keeps a fine, even grain; faint texture is a little softer"
+                            MultiframeRextureGrain.Full -> "Rexturation at full strength, as before the grain change: more texture and more grain"
+                        }
+                    },
+                    testTag = SettingsTestTags.row("Multiframe", "rexturation_grain")
+                ) { dispatch.invoke(SetMultiframeRextureGrain(it)) }
+                SettingDivider()
                 SettingsSwitchRow(
                     title = "Long Frames",
                     checked = state.values.multiframeRextureLongFrame,
@@ -121,30 +161,6 @@ internal fun MultiframeSettings(state: SettingsUiState, dispatch: SettingsDispat
                     },
                     testTag = SettingsTestTags.row("Multiframe", "cpu_align")
                 ) { dispatch.invoke(SetMultiframeCpuAlign(it)) }
-            }
-            // HDR+ Bracketed sets its own frame counts in its group below.
-            if (!bracketed) {
-                SettingDivider()
-                MultiframeSlider(spec(MultiframeNumericParameter.MaxFrames), tuning, enabled, dispatch)
-                MultiframeFramePresetsRow(tuning.maxFrames, lensFrameLimit, enabled, dispatch)
-                if (tuning.maxFrames > 30) {
-                    val burstLabel = String.format(Locale.US, "%.1f", tuning.maxFrames / 30f)
-                    Text(
-                        "~$burstLabel s ZSL burst window at 30 fps — hold steady or use OIS/tripod for best alignment.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = SettingsRowHorizontalPadding, vertical = 4.dp)
-                    )
-                }
-                if (lensFrameLimit in 1 until tuning.maxFrames) {
-                    androidx.compose.material3.Text(
-                        if (lensFrameLimit == 1) "Limited to 1 frame by this lens profile (single photo)."
-                        else "Limited to $lensFrameLimit frames by this lens profile.",
-                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                        color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = SettingsRowHorizontalPadding, vertical = SettingsSliderVerticalPadding)
-                    )
-                }
             }
         }
         if (bracketed) {

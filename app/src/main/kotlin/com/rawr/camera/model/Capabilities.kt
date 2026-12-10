@@ -85,6 +85,8 @@ data class CameraCapabilities(
     val manualWhiteBalanceSupported: Boolean = false,
     /** The lens saves DNG only (200 MP): the output format is shown and captured as DNG. */
     val dngOnly: Boolean = false,
+    /** Rawr 17U fork: the lens streams a 16:9 RAW (Front DAG), so its Full photo is framed like a 16:9 one. */
+    val wideRaw: Boolean = false,
     /**
      * Rawr 17U fork: the highest video frame rate the lens's sensor mode runs (the 17 Ultra tele's DCG / ISZ: 30);
      * 0 = no limit. The fps button shows and cycles only the rates up to it; the chosen rate comes back on other lenses.

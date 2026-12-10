@@ -194,7 +194,7 @@ internal fun CompactExposureButton(
             .then(
                 if (isEv && zeroEvId != null && zeroEvIndex != null && !isManualMeter) {
                     Modifier.pointerInput(capability, zeroEvId) {
-                        detectTapGestures(
+                        detectTapsNoDoubleTapWait(
                             onTap = {
                                 if (!dragging && CapturePalette.tapSliderBar) {
                                     haptics.selection()
@@ -220,7 +220,7 @@ internal fun CompactExposureButton(
                     }
                 } else if (!isEv && interactive) {
                     Modifier.pointerInput(parameter, capability.candidates.size) {
-                        detectTapGestures(
+                        detectTapsNoDoubleTapWait(
                             onTap = {
                                 if (!dragging && CapturePalette.tapSliderBar) {
                                     haptics.selection()

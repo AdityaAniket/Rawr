@@ -1,5 +1,7 @@
 package com.rawr.camera.ui
 
+import com.rawr.camera.i18n.tr
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -76,7 +78,7 @@ internal fun DockTrayView(modifier: Modifier = Modifier) {
             .testTag("dock_tray")
             .padding(6.dp)
     ) {
-        Text(spec.title, color = DockLayout.Label, fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold,
+        Text(tr(spec.title), color = DockLayout.Label, fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold,
             fontSize = 8.5.sp, lineHeight = 10.sp, letterSpacing = .8.sp, maxLines = 1,
             modifier = Modifier.padding(start = 5.dp, bottom = 5.dp))
         val scrolls = spec.items.size > 7
@@ -95,11 +97,11 @@ internal fun DockTrayView(modifier: Modifier = Modifier) {
                     contentAlignment = Alignment.Center
                 ) {
                     Column(Modifier.uprightWhenKept(), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(item.value, color = if (item.selected) DockLayout.AccentText else DockLayout.Idle,
+                        Text(tr(item.value), color = if (item.selected) DockLayout.AccentText else DockLayout.Idle,
                             fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold,
                             fontSize = if (item.value.length > 5) 11.sp else 13.sp, lineHeight = 15.sp,
                             maxLines = 1, softWrap = false)
-                        if (item.label.isNotEmpty()) Text(item.label, color = DockLayout.Label, fontFamily = CaptureMono,
+                        if (item.label.isNotEmpty()) Text(tr(item.label), color = DockLayout.Label, fontFamily = CaptureMono,
                             fontWeight = FontWeight.SemiBold, fontSize = 8.5.sp, lineHeight = 10.sp, letterSpacing = .5.sp,
                             maxLines = 1, softWrap = false)
                     }
@@ -107,4 +109,23 @@ internal fun DockTrayView(modifier: Modifier = Modifier) {
             }
         }
     }
+}
+
+/**
+ * Rawr 17U fork, Studio and Minimal: the DCP key in the Fn row (Paulo, Dec 9). The "DCP · profile" shortcut beside the
+ * lenses cut the front camera's key there; the key shows the lens's profile and a tap lists its profiles in the tray.
+ * The capture layout keeps [current] on the lens in use and [select] on the quick event (ClassicCaptureLayout).
+ */
+internal object DockDcp {
+    var current by mutableStateOf<com.rawr.camera.model.DcpQuickState?>(null)
+    var select: (String?) -> Unit = {}
+    /** Classic: Settings > Display & Control > DCP Quick Select is on (the DCP key in the top bar). */
+    var classicKey by mutableStateOf(false)
+
+    /** The key's value: the profile's first word, at most 8 letters ("DEFAULT" for the camera's own). */
+    fun shortName(name: String?): String =
+        name?.trim()?.substringBefore(' ')?.uppercase()?.take(8)?.ifEmpty { null } ?: "DEFAULT"
+
+    /** Under it in the tray: the rest of the name, at most 9 letters. */
+    fun restOfName(name: String): String = name.trim().substringAfter(' ', "").uppercase().take(9)
 }

@@ -126,6 +126,15 @@ warming from 35 to 42 C; shots 2-5 of each block):
 The app now waits for the sensor (one 200 MP frame every ~133 ms). Merge, demosaic, render and Ultra HDR
 (about 7.5-8 s) are unchanged, so the end-to-end gain is small.
 
+## Who does the remosaic
+
+| Lens | Full-size RAW | Remosaic |
+|---|---|---|
+| 1x 50MP, 0.6x 50MP | 8192x6144 | The camera: the still asks for `xiaomi.remosaic.enabled` 1 and the DNG arrives already Bayer. Rawr's Photo remosaic (Detail / Detail+) is not used. |
+| Tele 50MP | 8160x6144 | The camera (`current_mode` 1): the DNG arrives already Bayer. |
+| 1x 50>25 | 8192x6144 | The camera, then Rawr bins the Bayer frame 2x2 to 25 MP. |
+| Tele 200>50, 200>25, 200 SF | 16320x12288 RAW10, 4x4 blocks | Rawr. The 17U's HAL has no remosaic for this RAW (no REMOSAIC_REPROCESSING capability), so Rawr turns the 4x4 blocks into Bayer itself with the fork's fast 4x4 remosaic ("standard" in the lens profile): on the GPU while reducing to 50 or 25 MP, and on the CPU for the full 200 MP single frame (about 0.8-0.9 s on the 17U). |
+
 ## Known limits
 
 - 50 MP *streaming* (full-size as the viewfinder stream, no capture stream) has no working AF on

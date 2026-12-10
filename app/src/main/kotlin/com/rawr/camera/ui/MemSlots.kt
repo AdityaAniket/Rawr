@@ -1,5 +1,7 @@
 package com.rawr.camera.ui
 
+import com.rawr.camera.i18n.tr
+
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -62,7 +64,9 @@ import org.json.JSONObject
  * Rawr 17U fork: MEM, saved sets of photo settings (an idea of iG0Lka_ru (Telegram), Dec 8: like a camera's custom
  * modes). The MEM key (row above the picture, off until shown with EDIT's "+") opens a list of 5 places; each line
  * shows all it holds. A tap applies one to the lens in use, a long press on an empty one saves the settings in use, on a
- * used one opens Save here / Rename / Delete. A place holds the exposure mode with shutter, ISO and EV, the white
+ * used one opens Save here / Rename / Delete. BACK (also a long press on the MEM key; iG0Lka_ru, Dec 9) returns to
+ * the settings in use before the first place was applied; RESET (Paulo, Dec 9) sets auto exposure at EV 0, auto white
+ * balance and AF, leaving the look and the file as they are. A place holds the exposure mode with shutter, ISO and EV, the white
  * balance, the focus mode (with the MF position), the look and DNG/JPEG; never the lens. Photo only.
  */
 internal object MemSlots {
@@ -139,6 +143,11 @@ internal object MemSlots {
     var open by mutableStateOf(false)
     /** The looks as the capture screen last had them (CaptureLayout), for the MEM key's value. */
     var profiles by mutableStateOf(RenderProfileQuickState())
+    /** How the capture screen picks a look (CaptureLayout), for BACK from the MEM key. */
+    var selectProfile: (RenderProfileSelection) -> Unit = {}
+    /** The settings in use before the first place was applied, for BACK. */
+    var before by mutableStateOf<Slot?>(null)
+        private set
     private var loaded = false
 
     fun load(context: Context) {
@@ -146,6 +155,35 @@ internal object MemSlots {
         loaded = true
         val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         slots = List(COUNT) { i -> p.getString("slot_$i", null)?.let(Slot::fromJson) }
+        before = p.getString("before", null)?.let(Slot::fromJson)
+    }
+
+    private fun storeBefore(context: Context, slot: Slot?) {
+        before = slot
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
+            if (slot == null) remove("before") else putString("before", slot.toJson())
+        }.apply()
+    }
+
+    /** Called before a place is applied: keeps what is in use, once, until BACK or RESET. */
+    fun rememberBefore(context: Context, state: CaptureUiState, profiles: RenderProfileQuickState) {
+        if (before == null) storeBefore(context, capture(state, profiles, ""))
+    }
+
+    fun back(context: Context, state: CaptureUiState, dispatch: CaptureDispatch, profiles: RenderProfileQuickState,
+             onSelectProfile: (RenderProfileSelection) -> Unit): Slot? {
+        val slot = before ?: return null
+        apply(slot, state, dispatch, profiles, onSelectProfile)
+        storeBefore(context, null)
+        return slot
+    }
+
+    fun reset(context: Context, state: CaptureUiState, dispatch: CaptureDispatch) {
+        if (state.exposureControl.mode != ExposureMode.Auto) dispatch(SetExposureMode(ExposureMode.Auto))
+        nearest(state.capabilities.ev, "ev:0", false)?.let { dispatch(SetExposureCandidate(ExposureParameter.Ev, it)) }
+        if (state.whiteBalanceMode != WhiteBalanceMode.Auto) dispatch(SetWhiteBalanceMode(WhiteBalanceMode.Auto))
+        if (state.focus.mode != FocusMode.Af) dispatch(SetFocusMode(FocusMode.Af))
+        storeBefore(context, null)
     }
 
     private fun store(context: Context, i: Int, slot: Slot?) {
@@ -297,10 +335,28 @@ internal fun MemTrayView(
             .padding(6.dp)
     ) {
         Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, bottom = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("MEM", color = DockLayout.Label, fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold,
+            Text(tr("MEM"), color = DockLayout.Label, fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold,
                 fontSize = 8.5.sp, letterSpacing = .8.sp, maxLines = 1)
-            Text("TAP APPLIES · HOLD SAVES", color = DockLayout.Label, fontFamily = CaptureMono, fontSize = 8.sp,
+            Text(tr("TAP APPLIES · HOLD SAVES"), color = DockLayout.Label, fontFamily = CaptureMono, fontSize = 8.sp,
                 letterSpacing = .5.sp, maxLines = 1)
+        }
+        Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            MemSlots.before?.let { b ->
+                MemAction("↩ BACK", b.exposureLine, "mem_back", Modifier.weight(1f)) {
+                    haptics.selection()
+                    MemSlots.back(context, latest.value, dispatch, profiles, onSelectProfile)?.let { s ->
+                        scope.launch { delay(500); MemSlots.reapplyExposure(s, latest.value, dispatch) }
+                    }
+                    help?.show("MEM: back to the settings before")
+                    MemSlots.open = false
+                }
+            }
+            MemAction("⟲ RESET", "AUTO · EV 0 · AWB · AF", "mem_reset", Modifier.weight(1f)) {
+                haptics.selection()
+                MemSlots.reset(context, latest.value, dispatch)
+                help?.show("MEM: auto exposure, EV 0, auto white balance, AF")
+                MemSlots.open = false
+            }
         }
         MemSlots.slots.forEachIndexed { i, slot ->
             val current = inUse == i
@@ -326,6 +382,7 @@ internal fun MemTrayView(
                             return@captureCombinedClickable
                         }
                         haptics.selection()
+                        if (inUse == null) MemSlots.rememberBefore(context, latest.value, profiles)
                         MemSlots.apply(slot, latest.value, dispatch, profiles, onSelectProfile)
                         scope.launch { delay(500); MemSlots.reapplyExposure(slot, latest.value, dispatch) }
                         help?.show("MEM ${i + 1}: " + summary(slot))
@@ -335,20 +392,20 @@ internal fun MemTrayView(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val numberColor = if (current) DockLayout.AccentText else DockLayout.Idle
-                Text((i + 1).toString() + (slot?.name?.takeIf { it.isNotBlank() }?.let { " $it" } ?: ""),
+                Text(tr((i + 1).toString() + (slot?.name?.takeIf { it.isNotBlank() }?.let { " $it" } ?: "")),
                     color = numberColor, fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
                     maxLines = 1, softWrap = false, modifier = Modifier.width(if (slot?.name.isNullOrBlank()) 22.dp else 92.dp))
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
                     if (slot == null) {
-                        Text("EMPTY", color = Color(0xFF666666), fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold,
+                        Text(tr("EMPTY"), color = Color(0xFF666666), fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold,
                             fontSize = 11.sp, maxLines = 1)
-                        Text("HOLD TO SAVE", color = DockLayout.Label, fontFamily = CaptureMono, fontSize = 9.sp, maxLines = 1)
+                        Text(tr("HOLD TO SAVE"), color = DockLayout.Label, fontFamily = CaptureMono, fontSize = 9.sp, maxLines = 1)
                     } else {
-                        Text(slot.exposureLine, color = if (current) DockLayout.AccentText else DockLayout.Idle,
+                        Text(tr(slot.exposureLine), color = if (current) DockLayout.AccentText else DockLayout.Idle,
                             fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
-                        Text(slot.restLine, color = DockLayout.Label, fontFamily = CaptureMono, fontSize = 9.sp, maxLines = 1,
+                        Text(tr(slot.restLine), color = DockLayout.Label, fontFamily = CaptureMono, fontSize = 9.sp, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
                     }
                 }
@@ -359,22 +416,22 @@ internal fun MemTrayView(
     menuFor?.let { i ->
         AlertDialog(
             onDismissRequest = { menuFor = null },
-            title = { Text("MEM ${i + 1}" + (MemSlots.slots[i]?.name?.takeIf { it.isNotBlank() }?.let { " $it" } ?: "")) },
+            title = { Text(tr("MEM ${i + 1}" + (MemSlots.slots[i]?.name?.takeIf { it.isNotBlank() }?.let { " $it" } ?: ""))) },
             text = {
                 Column {
                     TextButton(onClick = {
                         MemSlots.save(context, i, latest.value, profiles)
                         MemSlots.slots[i]?.let { help?.show("MEM ${i + 1} saved: " + summary(it)) }
                         menuFor = null
-                    }) { Text("Save here") }
-                    TextButton(onClick = { renameFor = i; menuFor = null }) { Text("Rename") }
+                    }) { Text(tr("Save here")) }
+                    TextButton(onClick = { renameFor = i; menuFor = null }) { Text(tr("Rename")) }
                     TextButton(onClick = { MemSlots.delete(context, i); menuFor = null }) {
-                        Text("Delete", color = Color(0xFFFF7A5C))
+                        Text(tr("Delete"), color = Color(0xFFFF7A5C))
                     }
                 }
             },
             confirmButton = {},
-            dismissButton = { TextButton(onClick = { menuFor = null }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { menuFor = null }) { Text(tr("Cancel")) } }
         )
     }
 
@@ -382,19 +439,35 @@ internal fun MemTrayView(
         var text by remember(i) { mutableStateOf(MemSlots.slots[i]?.name.orEmpty()) }
         AlertDialog(
             onDismissRequest = { renameFor = null },
-            title = { Text("Name MEM ${i + 1}") },
+            title = { Text(tr("Name MEM ${i + 1}")) },
             text = {
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it.take(MemSlots.NAME_MAX) },
                     singleLine = true,
-                    placeholder = { Text("Up to ${MemSlots.NAME_MAX} letters") },
+                    placeholder = { Text(tr("Up to ${MemSlots.NAME_MAX} letters")) },
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
                     modifier = Modifier.testTag("mem_rename_field")
                 )
             },
-            confirmButton = { TextButton(onClick = { MemSlots.rename(context, i, text); renameFor = null }) { Text("Save") } },
-            dismissButton = { TextButton(onClick = { renameFor = null }) { Text("Cancel") } }
+            confirmButton = { TextButton(onClick = { MemSlots.rename(context, i, text); renameFor = null }) { Text(tr("Save")) } },
+            dismissButton = { TextButton(onClick = { renameFor = null }) { Text(tr("Cancel")) } }
         )
+    }
+}
+
+@Composable
+private fun MemAction(title: String, detail: String, tag: String, modifier: Modifier, onClick: () -> Unit) {
+    Column(
+        modifier
+            .background(Color(0xFF1D1D20), RoundedCornerShape(8.dp))
+            .testTag(tag)
+            .captureCombinedClickable(shape = RoundedCornerShape(8.dp), onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+    ) {
+        Text(tr(title), color = DockLayout.Idle, fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold, fontSize = 11.sp,
+            maxLines = 1)
+        Text(tr(detail), color = DockLayout.Label, fontFamily = CaptureMono, fontSize = 9.sp, maxLines = 1,
+            overflow = TextOverflow.Ellipsis)
     }
 }

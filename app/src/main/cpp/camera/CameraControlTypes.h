@@ -178,6 +178,9 @@ struct CameraControlCapabilities {
     // Stills save DNG only: a JPEG develop of a 200 MP full-size still
     // doesn't fit in memory.
     bool dngOnly = false;
+    // Rawr 17U fork: the lens streams a wide RAW (16:9, e.g. the 17U's Front DAG at 4096x2304), so its Full photo is
+    // wide too and the capture screen frames it like a 16:9 photo (full width) instead of inside the 3:4 box.
+    bool wideRaw = false;
     // The lens's session never delivered a frame and recovery gave up; the
     // camera is stopped until a lens or profile switch.
     bool lensUnavailable = false;

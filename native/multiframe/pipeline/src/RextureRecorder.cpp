@@ -475,6 +475,9 @@ void RextureRecorder::recordBurstClear(VkCommandBuffer c) const {
                          nullptr);
 }
 
+// guide positions per robustness workgroup side; OT in rx_robust.comp
+constexpr std::uint32_t kRobustTile = 32;
+
 void RextureRecorder::recordRobustness(VkCommandBuffer c, bool debug, std::uint32_t slot, float gain, bool allowShadow) const {
     const auto& er = arena_.image(slot == 1 ? "rx_er_b" : "rx_er");
     const RobustPc p{config_.noiseAlpha, config_.noiseBeta, debug ? 1 : 0, gain};
@@ -487,7 +490,7 @@ void RextureRecorder::recordRobustness(VkCommandBuffer c, bool debug, std::uint3
                        ib(4, arena_.image("rx_alt_var")), ib(5, er), ib(6, arena_.image("rx_support")),
                        ib(7, dbgPre), ib(8, dbgScale), ib(9, arena_.image("rx_mot"))},
                       {}},
-                     &p, sizeof(p), divUp(er.extent.width, 16), divUp(er.extent.height, 16));
+                     &p, sizeof(p), divUp(er.extent.width, kRobustTile), divUp(er.extent.height, kRobustTile));
     computeWriteBarrier(c);
     if (mark_) mark_("robust");
 }
@@ -682,6 +685,9 @@ void RextureRecorder::recordFit(VkCommandBuffer c, std::int32_t op, VkImageView 
     p.alpha = config_.noiseAlpha;
     p.beta = config_.noiseBeta;
     p.gain = gain;
+    p.grainFloor = config_.fullDetailStep ? 1.0f : rexture_fit::kStepGrainFloor;
+    p.grainLo = rexture_fit::kStepGrainLo;
+    p.grainHi = rexture_fit::kStepGrainHi;
     const auto& weight = arena_.image(slot == 1 ? "rx_fit_w_b" : "rx_fit_w");
     const Extent2D grid = op == 3 ? weight.extent : out.extent;
     ImageBinding raw{0, rawU16, VK_IMAGE_LAYOUT_GENERAL};

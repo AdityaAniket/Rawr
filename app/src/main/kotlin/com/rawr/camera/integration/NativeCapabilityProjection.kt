@@ -172,6 +172,7 @@ internal object NativeCapabilityProjection {
                 supportedWhiteBalanceModes = supportedWbModes,
                 manualWhiteBalanceSupported = s.manualWhiteBalanceSupported,
                 dngOnly = s.dngOnly,
+                wideRaw = s.wideRaw,
                 videoFpsMax = s.videoFpsMax,
                 lensUnavailable = s.lensUnavailable,
                 profileError = s.profileError

@@ -103,7 +103,7 @@ internal fun CompactFocusButton(state: CaptureUiState, dispatch: CaptureDispatch
         modifier = modifier
             .then(if (ladder == null) Modifier.graphicsLayer(alpha = .45f) else Modifier)
             .pointerInput(state.capabilities.tapAfSupported) {
-                detectTapGestures(
+                detectTapsNoDoubleTapWait(
                     onTap = {
                         if (!dragging && ladder != null && CapturePalette.tapSliderBar) {
                             haptics.selection()
@@ -117,7 +117,7 @@ internal fun CompactFocusButton(state: CaptureUiState, dispatch: CaptureDispatch
                         }
                     },
                     onLongPress = {
-                        if (dragging) return@detectTapGestures
+                        if (dragging) return@detectTapsNoDoubleTapWait
                         haptics.longPress()
                         if (latestMode == FocusMode.Af && state.capabilities.tapAfSupported) {
                             dispatch(SetFocusMode(FocusMode.AfLock))

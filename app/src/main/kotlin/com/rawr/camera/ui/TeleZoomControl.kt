@@ -95,7 +95,7 @@ internal fun CompactTeleZoomButton(state: CaptureUiState, dispatch: CaptureDispa
         modifier = modifier
             .onGloballyPositioned { TeleZoomSheetState.cellBounds = it.boundsInRoot() }
             .pointerInput(Unit) {
-                detectTapGestures(
+                detectTapsNoDoubleTapWait(
                     onTap = {
                         if (!dragging) {
                             haptics.selection()

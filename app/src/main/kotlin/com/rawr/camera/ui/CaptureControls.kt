@@ -132,7 +132,7 @@ internal fun CaptureControls(
                 // (gone with the controls in a clean recording).
                 .background(
                     if (!overlay) CaptureColors.Surface
-                    else if (DockLayout.rowActive) Color.Black.copy(alpha = .55f * selectorsAlpha)
+                    else if (DockLayout.rowActive) Color.Black.copy(alpha = DockLayout.backingAlpha(.55f) * selectorsAlpha)
                     else Color.Transparent
                 )
                 // U6: the panel beside the picture is narrow; its rows keep 4 dp from its sides.

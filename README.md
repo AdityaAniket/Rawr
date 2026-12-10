@@ -6,7 +6,7 @@
 
 > **Rawr 17U - unofficial modified version of Rawr.**
 > Based on Rawr 0.5.2 by adityawarmanfw (GPL-3.0-only, see `NOTICE` and `LICENSE`), synced with its main
-> branch up to #183 (its Prototype capture layout, #179 and #182, not taken):
+> branch up to #194 (its capture elements UI, #188 and #193, is the Original layout):
 > [github.com/adityawarmanfw/rawr](https://github.com/adityawarmanfw/rawr)
 >
 > Modified by Paulo Gonçalves ([@utalpt](https://github.com/utalpt)), November 2026. Not affiliated with
@@ -34,6 +34,7 @@
 
 ## Download (Xiaomi 17 Ultra)
 
+- New to Rawr 17U? Start with the [user guide](docs/guide/README.md): installing, the first photo, and the app part by part.
 - Release (recommended): [latest release](https://github.com/utalpt/rawr/releases/latest), file
   `rawr17u-<version>.apk`. Installs as `x17u.rawr.camera` ("Rawr 17U"); versions are named after the Rawr
   version they build on, e.g. `0.5.1-17u.1`, and each one installs over the previous.
@@ -54,7 +55,7 @@
 
 Everything the fork adds, kept here also once Ed has taken it into Rawr: those items say *(Already in
 Rawr: Ed's #N)*, with the pull request it came in. Entry by entry, with how each was checked:
-[CHANGELOG.md](CHANGELOG.md). Synced with Ed's main up to #183 (6 Dec 2026; Ed's Prototype capture layout, #179 and #182, not taken). Where each feature lives in the code,
+[CHANGELOG.md](CHANGELOG.md). Synced with Ed's main up to #194 (10 Dec 2026; his capture elements UI, #188 and #193, is the Original layout). Where each feature lives in the code,
 its commits and whether it is generic or 17U-only: [Porting notes](#porting-notes-for-ed-and-other-forks).
 
 **Photo: 50 and 200 MP**
@@ -95,6 +96,9 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   Rawr: Ed's #150.)*
 - **1x 50>25:** the main camera's 50 MP photo resampled to 25 MP (5792x4344) before it is stored and merged,
   like the tele's 200>25: faster merges and half-size DNGs (photo output **Half (25 MP)** in the lens editor).
+- **1x 50MP Q and Tele 50MP Q** (experimental): the main camera's and the tele's 50 MP quad RAW (sensor modes 11
+  and 2) remosaiced by Rawr (Ed's Detail+ with his per-position correction, #191, #164, #166) instead of the camera,
+  next to 1x 50MP and Tele 50MP, to compare; in Auto WB the photo takes the viewfinder's white balance.
 - **LOFIC on the main camera** (needs Anton Tretiakov's X17U LOFIC RAW root module; from his specification, demo
   app and feedback; tested on xiaomi.eu builds 309 and 312 only - on other builds, HyperOS 4 among them, it may not
   work): a **1x LOFIC** lens (Settings > Photo > Capture > LOFIC Lens, off by default) whose photo merges
@@ -113,8 +117,9 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   the stack and the merge run in native code, frames are also aligned on the highlights, and the Renderer's denoise
   counts the frames stacked. In Anton's measurements on the 17U at ISO 797, the green's noise in the band where
   the Long clips went from 546-1061 to 248-263 Long DN. While a photo is taken the viewfinder keeps its brightness
-  (no flash or flicker), and the JPEG is exposed from the scene with less shadow lift, a lighter denoise and the
-  camera's capture sharpening (in testing); it is named RAWR_<time>_LOFIC_R.jpg.
+  (no flash or flicker), and the camera's exposure stepping on this lens is smoothed over about a second. The JPEG
+  is exposed as the camera metered the shot plus 1.1 EV, with less shadow lift, a lighter denoise and the camera's
+  capture sharpening (in testing); it is named RAWR_<time>_LOFIC_R.jpg.
 - **Long exposure up to 120 s** (Settings > Lenses > a lens > Advanced; 25 s before; asked for by dvrn.drmz): the 17U takes 30, 60 and 120 s
   in full. The countdown ends with the photo (the 17U reports a frame's start when it ends, so the countdown ran
   about 25 s past a 30 s photo), and the notification reads "Taking photos" while the exposure runs.
@@ -127,14 +132,18 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   scene comes out a little brighter than the viewfinder, more when the viewfinder's exposure was at its limit. The
   shutter is a stop square during a run and the screen dims; ASTRO moves to the 1x with focus at infinity. Checked
   on the 17U: 4 frames of 8 s at ISO 640 in a dark room.
-- **Hot pixels in long exposures** (in testing): bursts of frames of 0.5 s or longer look for pixels far brighter
-  than all their same-colour neighbours in both the first and the last frame (a star moves between them, a hot
-  pixel doesn't) and replace them in every frame before the merge; the 17U's camera reports none. On the 17U:
-  5293 found in a 4 x 8 s shot at ISO 640, about 80% fewer coloured dots in the JPEG. Two hot pixels side by side
-  are found too (39 repaired instead of 20 in a dark 8 x 3 s shot at ISO 100).
+- **Hot pixels** (in testing; Tom's report on Telegram): bursts of frames of 1/8 s or longer (Rexture, HDR+, HDR+
+  Bracketed) compare their first, middle and last frame for pixels far brighter than all their same-colour
+  neighbours (a star moves between them, a hot pixel doesn't; one lit in two of the three counts, so flickering ones
+  too), check the reference frame alone as well, and replace them in every frame before the merge; the 17U's camera
+  reports none. Single photos of 1/8 s or longer get the hot pixels the bursts found on that camera plus their own
+  (one pixel far above every neighbour, or two touching ones), in the JPEG only. On the 17U: 5293 found in a 4 x 8 s
+  shot at ISO 640, about 80% fewer coloured dots in the JPEG; in a dark room at 1/4 s, ISO 800, no visible dots left
+  in a single photo, Rexture and HDR+, two faint ones in HDR+ Bracketed, a charger's LEDs untouched.
 - **Flash and torch** (in testing; from apos-fandango's Rawr X14U): a button beside the timer. Photo: OFF / AUTO /
   ON / TORCH (AUTO and ON meter with a pre-flash and fire on a single-frame photo; TORCH keeps the merge); Video:
-  the torch. The LED also lights a tap to focus. Long exposures and flash photos wait for their own frame from the
+  the torch. In Studio and Minimal a long press on FLASH goes straight to TORCH and back (Utpal's request, Telegram).
+  The LED also lights a tap to focus. Long exposures and flash photos wait for their own frame from the
   press (also from apos-fandango).
 
 **Lenses and controls**
@@ -216,18 +225,19 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
 - Themes (Leica, Mono, Steel, Sage, Custom), button shapes, and a layout that stays upright in landscape.
 
 **Viewfinder and settings**
-- **Studio capture screen** (on by default; Settings > Display & Control > Layout > Original brings back the
-  original one, described after Minimal): the options chosen before the shot (format, flash, film,
+- **Studio capture screen** (on by default; Settings > Display & Control > Layout > Classic brings back the
+  previous one, described after Minimal): the options chosen before the shot (format, flash, film,
   multiframe, peaking in Photo; resolution, codec, fps, LOG, format, STAB in Video; LOOK is the key beside Fn, under it held sideways) in a row of keys above the
   picture; under it the exposure values, the lenses, the gallery, the shutter and **Fn**, which opens the other
-  options in a row over the picture's foot. EDIT, at the end of the Fn row, arranges the screen:
+  options in a row over the picture's foot, with a **DCP** key for the lens's profile (a tap lists them, a long press
+  opens Settings > Lens). EDIT, at the end of the Fn row, arranges the screen:
   with it on, a tap on an option moves it between the two rows, a - hides any option, exposure value or lens (a +
   brings it back), a long press drags it along its row, and RESET puts the mode back as it came; Photo, Video and
   NIGHT each keep their own choice, also after Rawr is reopened; while EDIT is on, a card shows these gestures. On first
-  start a card over the live screen offers Studio, Minimal or Original and the colour. What a key
+  start a card over the live screen offers Studio, Minimal, Classic or Original and the colour. What a key
   opens appears over the picture's foot, one at a time: the value tapes, the lists (FORMAT, CODEC, a lens's
   variants) as a row of keys, the LOOK / FILM sheet and VIEW. Keys in relief or flat (Settings > Display & Control
-  > Layout, one page for the three layouts: Studio, Minimal or Original, the buttons, and the colours all three use); what is in
+  > Layout, one page for the four layouts: Studio, Minimal, Classic or Original, the buttons, and the colours); what is in
   use takes the theme's accent (EMBER red by default, LEICA, MONO, STEEL, SAGE, AMBER, GREEN, BLUE or your own), also
   in the settings' icons and titles. Held sideways, the bottom layout kept or a panel beside the picture. The gallery
   button shows the newest photo or video, also in Video. **STAB** (Video) sets the gyro stabilisation.
@@ -237,29 +247,44 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   the picture's top third still opens the top sheet); no footer in photo (video keeps its time code row). Held
   sideways the values keep their keys. In every layout, a row above the picture with all its options hidden takes no
   room, and the controls under the picture spread over it.
+- **Backing over the picture** (Studio and Minimal; iG0Lka_ru's request (Telegram)): Settings > Display & Control >
+  Layout > Controls over the picture > Backing, 0-100% (55% by default): how dark the backing behind the values, the
+  lenses and the shutter is where the picture runs under them (16:9 video, 3:2 and 16:9 photos); 0% is fully
+  transparent.
+- **Classic and Original** (Settings > Display & Control > Layout): Classic is the screen this fork called Original
+  until 0.5.2-17u.29 (Ed's earlier controls with the fork's additions, described below); whoever used it stays on it
+  after updating, and its DCP shortcut is now a **DCP** key in the top bar (a tap lists the profiles, a long press
+  opens Settings > Lens). Original is Ed's capture elements UI as he ships it (his #188, #193 and #194, not a fork
+  addition), with the fork's gyro stabilisation and Do Not Disturb while recording behind it; NIGHT and the flash
+  are not there.
+- **Settings:** a row with a switch that also opens a page has a divider between its name and the switch, and
+  Multiframe and Film Simulation say what is inside (iG0Lka_ru's request (Telegram)); a double tap on a slider or on
+  its value puts the default back.
 - **MEM** (Studio and Minimal, Photo; iG0Lka_ru's idea (Telegram), like a camera's custom modes): five saved sets of
   photo settings - exposure mode with shutter, ISO and EV, white balance, AF or MF, the look and DNG / JPEG - from a MEM
   key in the row above the picture (off by default: Fn > EDIT, the + on MEM, then EDIT again). The list shows all each place holds; a tap
-  applies it to the lens in use, a long press saves, renames (up to 8 letters, shown on the key) or deletes. Not in
-  Original: Original stays as close as possible to Ed's screen, so it keeps up with his updates; Studio and Minimal
+  applies it to the lens in use, a long press saves, renames (up to 8 letters, shown on the key) or deletes. BACK (also a
+  long press on the key) returns to the settings before the first place; RESET sets auto exposure, EV 0, auto white
+  balance and AF. Not in
+  Classic or Original: Original stays Ed's screen as he ships it, so it keeps up with his updates; Studio and Minimal
   are where this fork tries new things.
 - **Tap again for the next variant** (Settings > Viewfinder & controls, off by default; iG0Lka_ru's request, as
   Oppo's camera does): a tap on the lens in use steps through its variants instead of opening the list (the double
   tap option does it with two taps; one or the other).
 - **Full screen** (Settings > Display & Control, on by default): the status bar hidden on the capture screen.
-- **Clean viewfinder** (Original capture screen): no look chips over the picture. A **LOOK button** left of the shutter (the gallery
+- **Clean viewfinder** (Classic capture screen): no look chips over the picture. A **LOOK button** left of the shutter (the gallery
   further out) shows the look in use, with a dot when its parameters were changed; a long press opens the Look
   settings. It opens a **look sheet** in the film sheet's format: the looks as swipeable cards, the parameters
   as tabs (TONE, COLOUR, OUTPUT; AgX RANGE, CURVE, LOOK and ADV) with RESET/UNDO; with Film on it opens the
   film sheet. PHOTO / VIDEO is a capsule.
-- **Original capture screen, values under the picture and a panel beside it held sideways:** in portrait the exposure
+- **Classic capture screen (Original until .29), values under the picture and a panel beside it held sideways:** in portrait the exposure
   values are labelled tiles under the picture, each opening its value tape in place of the lens row, and FILM, LOOK
   and WB open in the room of those tiles and the lens row; held sideways the controls stay under the picture
   with their labels turned (Settings > Viewfinder & controls > Keep the bottom layout in landscape, on by default;
   asked for by KavasCr on Telegram), or, with that off, form one panel beside the picture, laid out upright for either side, with the sheets over the picture, a camera switch on the lens row and,
   in Open Gate video, a large time code with the recording time left; the controls stay while recording Open Gate;
   the video codec at a tap in the top bar, from a list (HEVC, HDR10, DV, APV, RAW; a long press opens Settings > Video > Codec); an optional double tap on the lens in use for its next
-  variant; a zoom chip counted from the 1x like the stock camera; three surfaces (Settings > Layout > Previous > Surfaces: Matte dark, Matte, Glass). `debug.rawr.ui_values_below
+  variant; a zoom chip counted from the 1x like the stock camera; three surfaces (Settings > Layout > Classic > Surfaces: Matte dark, Matte, Glass). `debug.rawr.ui_values_below
   0` brings back the previous layout.
 - **Scopes:** translucent, borderless cards with the mode in the corner (LUMA, RGB, PARADE, VECTOR), lines at
   0/50/100% and clipping in red, and an **RGB PARADE** waveform mode; they hide while a film card is held. While
@@ -307,7 +332,9 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   Vete71ROK on Telegram), following the phone or chosen in Settings >
   System > Language, with **Export / Import language file** (JSON, English as
   the key) to correct a translation or add a language without a new build. The list of texts is generated
-  from the sources at build time. The newer texts (136 since the first translations) are translated too.
+  from the sources at build time. The capture screen's keys, trays and newer texts, which were missing, are
+  translated with AI in all ten; the credits say what each person did, in each language; the list is in
+  alphabetical order.
 
 **Video**
 - **Shutter as a speed** (asked for by itzdfplayer on Telegram): the video shutter reads 1/48 at 24 fps for 180°;
@@ -439,7 +466,7 @@ Credits are in the commits and in the code comments.
 | LOFIC exposure at the shutter, gyroscope shutter limit, merged viewfinder | `lofic/LoficSaver.kt` (autoExposure), `lofic/LoficMotion.kt`, `cpp/imaging/LoficViewfinderMerge.h`, `native/raw_ingress/shaders/raw10_unpack.comp` (mergeLofic), `pipeline/RawCpuUploadPool.cpp` (gpuUnpack), `FrameSubmitCoordinator.cpp` (loficView) | de0fa778 | 17U; needs the same module |
 | LOFIC multi-frame (consecutive pairs, stacked) | `cpp/imaging/LoficStack.h`, `cpp/imaging/LoficGrab` (follow), `jni/LoficJni.cpp` (stack*), `lofic/LoficSaver.kt` (Burst, moreFrames) | e9a448c4 | 17U; needs the same module |
 | Digital zoom | `cpp/camera/DigitalZoom.h`, `encoding/jpeg/JpegAspectCrop.h` (zoomCrop, resizePlanes), `JpegCaptureWriter.cpp`, `native/video_pipeline` (videoZoomRect), `settings/model/DigitalZoomSettings.kt`, `ui/CaptureViewfinder.kt`, `ui/FocusControls.kt` | c180a45b | Generic (checked on the 17U only) |
-| Capture screen: values under the picture, panel beside it held sideways, recording clock, camera switch, codec shortcut, surfaces | `ui/CaptureLayout.kt` (ValuesBelowPicture, turnedPanel), `ui/CaptureControls.kt` (RecordingClock), `ui/LensGroups.kt` (CameraSideSwitch), `ui/CaptureTopBar.kt`, `ui/VideoTimingMonitor.kt`, `ui/CaptureTokens.kt` (CaptureFlat), `settings/model/LensDoubleTapSettings.kt` | 6eca3142, 96a073fc | Generic (checked on the 17U only) |
+| Capture screen: values under the picture, panel beside it held sideways, recording clock, camera switch, codec shortcut, surfaces | `ui/ClassicCaptureLayout.kt` (ValuesBelowPicture, turnedPanel), `ui/CaptureControls.kt` (RecordingClock), `ui/LensGroups.kt` (CameraSideSwitch), `ui/CaptureTopBar.kt`, `ui/VideoTimingMonitor.kt`, `ui/CaptureTokens.kt` (CaptureFlat), `settings/model/LensDoubleTapSettings.kt` | 6eca3142, 96a073fc | Generic (checked on the 17U only) |
 | Dynamic Range Local (Steve) | `ProcessingRecipe.h`, `StillRenderSequence.cpp`, `RendererEngine.cpp` | a36bfa3e | Generic |
 | S/I Toggle | `model/PriorityToggle.kt`, `PriorityToggleActions.kt`, `CaptureCompactControls.kt` | f98e3548 | Generic |
 | HDR+ Bracketed (Ed's merge, reworked by Steve) | `capture/multiframe/Bracket*`, `MultiframeCaptureCoordinator` | 1e6a6194 | Generic; `-Prawr.hdrb=false` leaves it out |
@@ -451,7 +478,7 @@ Credits are in the commits and in the code comments.
 | 4K60 10-bit fast path | `cpp/video/VideoFastPath`, `shaders/video_fast_yuv.comp`, `VideoRecorder.cpp` | 70181e75 | Generic shaders; tuned on the 17U |
 | Gyro stabilisation, Level horizon | `geometry/Stabilizer.h`, `jni/StabilizerJni.cpp`, `video/StabilizerSensor.kt` | 507f4e87, d6251961 | Generic (apos-fandango's gyro integrator) |
 | Linear DNG export (Renderer) | `convert/DngConverter.cpp` (writeLinearDng), `jni/RendererJni.cpp` (linearDng), `renderer/RendererExportCoordinator.kt` (exportLinearDng) | caa82332 | Generic |
-| Clean recording view, DND while recording | `CaptureLayout.kt` (and the recording rate of the scopes) | 36752802 | Generic |
+| Clean recording view, DND while recording | `ClassicCaptureLayout.kt` (and the recording rate of the scopes) | 36752802 | Generic |
 | Top sheet | `ui/ViewfinderQuickRail.kt`, `CaptureViewfinder.kt` | 1f66f6e1 | Generic |
 | Film sheet, hold to compare, ALL PARAMS | `ui/FilmStockSheet.kt`, `ui/FilmStrip.kt`, `CaptureFilmEvent.kt` | 06d22725, 6eceae7e, afc69cc5 | Generic |
 | Look from a photo (recipe in JPEGs) | `settings/preferences/PhotoRecipe.kt`, `settings/ui/LookFiles.kt`, `JpegExif.cpp` | cdaba1c7 | Generic |
@@ -462,7 +489,7 @@ Credits are in the commits and in the code comments.
 | Lens bar grouping and size | `ui/LensGroups.kt`, `DisplaySettings.kt` | 89e6c7d9 | Generic |
 | Manual ISO standard numbers; shutter marked speeds | `integration/NativeCapabilityProjection.kt` | bb261bd7, b0f51138 | Generic |
 | NIGHT mode | `night/NightPlanner.kt`, `night/NightSettings.kt`, `ui/NightPanel.kt`, `NativeCaptureScreenController` (startNight / stopNight), `StillCaptureCoordinator` (nightFrames), `SessionStillCapture.cpp` (stopLongExposureBurst) | d96a45db (apos-fandango 552a3dde and later) | Generic |
-| Hot pixels in long exposures | `merge_rexture/shaders/rx_hot_detect.comp`, `rx_hot_conceal.comp`, `AndroidBurstCoordinator.cpp` (runRexture), `MergeProcessor.cpp` | 734923a5 | Generic (Rexture merges) |
+| Hot pixels (from 1/8 s) | `merge_rexture/shaders/rx_hot_detect.comp`, `rx_hot_conceal.comp`, `AndroidBurstCoordinator.cpp` (concealHotPixels; Rexture, HDR+, HDR+ Bracketed), `MergeProcessor.cpp`, `develop/HotPixelMemory.cpp`, `develop/HotPixelConceal.cpp` (findIsolatedHotPixels), `capture/single/SingleFrameCaptureDevelop.cpp` | 734923a5, 1612bf1c, fd226784, 14f81de2, cdbb1376, e94a5c5a, 858a54f4 | Generic (bursts and single photos) |
 | Flash and torch | `CameraRequestControls.cpp`, `NativeCameraController.cpp`, `FlashSettings.kt`, `FlashTopBarButton` in `CaptureTopBar.kt` | 9a15b6cd (apos-fandango 88a36648 and later) | Generic where the camera has a flash unit |
 | Focus peaking ALWAYS, PEAK LVL | `integration/OverlayTriggerManager.kt`, `RawDevelopRecorder.cpp` (focusDetailScale), `ui/ViewfinderQuickRail.kt` | a224913b (apos-fandango 13ca6b92), aabfb47e | Generic |
 | Codec list, diagnostics journals | `video/VideoCodecSettings.kt`, `CaptureTopBar.kt`; `storage/ArtifactDiagnosticExporter.kt`, `video/NativeVideoRecorder.kt` | 2068a36e, 7d50647d | Generic |

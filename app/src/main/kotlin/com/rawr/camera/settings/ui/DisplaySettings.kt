@@ -48,7 +48,9 @@ internal fun DisplayControlsSettings(state: SettingsUiState, dispatch: SettingsD
             SettingsSwitchRow(
                 title = "DCP Quick Select",
                 checked = state.values.showDcpQuickSelect,
-                supportingText = "Show the DCP profile shortcut beside the lens selector on the capture screen.",
+                supportingText = "Classic: a DCP key in the top bar with the lens's profile (a tap lists the profiles, a long press " +
+                    "opens Settings > Lens). Studio and Minimal have a DCP " +
+                    "key in the Fn row instead (Fn > EDIT moves or hides it); Original places a DCP element.",
                 testTag = SettingsTestTags.row("DisplayControls", "dcp_quick_select")
             ) { dispatch.invoke(SetShowDcpQuickSelect(it)) }
             SettingDivider()
@@ -255,7 +257,7 @@ internal fun DisplayControlsSettings(state: SettingsUiState, dispatch: SettingsD
             // the previous one's buttons, and the colours both use.
             SettingsRow(
                 "Layout",
-                "Studio, Minimal or Original capture screen, its buttons and the colours",
+                "Studio, Minimal, Classic or Original capture screen, its buttons and the colours",
                 testTag = SettingsTestTags.row("DisplayControls", "control_style"),
                 onClick = {
                     dispatch.invoke(OpenSection(SettingsSection.ControlStyle))
@@ -289,12 +291,14 @@ internal fun ControlStyleSettings(state: SettingsUiState, dispatch: SettingsDisp
             title = "Layout",
             description = "Studio: options in a row above the picture, values and lenses below, Fn for the rest. " +
                 "Minimal: the same with the values in one slim line and the options row in a drawer above the picture. " +
-                "Original: Rawr's capture screen before these."
+                "Classic: Rawr's capture screen before these. " +
+                "Original: Ed's own capture screen (#188); hold the buttons around the shutter to arrange it."
         ) {
             listOf(
                 Triple(0, "Studio", "layout_studio"),
                 Triple(1, "Minimal", "layout_minimal"),
-                Triple(2, "Original", "layout_original")
+                Triple(2, "Classic", "layout_classic"),
+                Triple(3, "Original", "layout_original")
             ).forEachIndexed { i, (value, name, tag) ->
                 if (i > 0) SettingDivider()
                 SettingsSelectionRow(
@@ -332,14 +336,31 @@ internal fun ControlStyleSettings(state: SettingsUiState, dispatch: SettingsDisp
                     }
                 )
             }
+            // Rawr 17U fork (iG0Lka_ru on Telegram, Dec 10): how dark the controls' backing is over the picture.
+            SettingsGroup(title = "Controls over the picture") {
+                StandaloneNumericSliderRow(
+                    identity = "dock_backing",
+                    label = "Backing",
+                    supportingText = "How dark the backing behind the controls is where the picture runs under them " +
+                        "(16:9 video, 3:2 and 16:9 photos). 0% is fully transparent.",
+                    minimum = 0f,
+                    maximum = 100f,
+                    step = 5f,
+                    decimals = 0,
+                    value = dock.backing * 100f,
+                    defaultValue = com.rawr.camera.ui.DockLayout.BACKING_DEFAULT * 100f,
+                    unit = "%",
+                    onValueChange = { dock.setBacking(layoutContext, it / 100f) }
+                )
+            }
         }
-        if (!dock.on) ClassicLayoutGroups(state, dispatch)
+        if (dock.style == 2) ClassicLayoutGroups(state, dispatch)
         ExposureMemoryGroup()
         ThemeGroups()
     }
 }
 
-/** The previous capture screen's own choices (Settings > Layout > Original). */
+/** The previous capture screen's own choices (Settings > Layout > Classic). */
 @Composable
 private fun ClassicLayoutGroups(state: SettingsUiState, dispatch: SettingsDispatch) {
     val haptics = LocalSettingsHaptics.current
@@ -447,7 +468,7 @@ private fun ThemeGroups() {
     val haptics = LocalSettingsHaptics.current
         SettingsGroup(
             title = "Colours",
-            description = "Both layouts. EMBER is the default; the others change the accent (the new layout's marks, dots and Fn). Editing any colour below makes it CUSTOM."
+            description = "Studio, Minimal and Classic. EMBER is the default; the others change the accent (the marks, dots and Fn). Editing any colour below makes it CUSTOM."
         ) {
             com.rawr.camera.ui.ThemePreset.entries.forEachIndexed { index, preset ->
                 if (index > 0) SettingDivider()
@@ -462,7 +483,7 @@ private fun ThemeGroups() {
                 )
             }
         }
-        SettingsGroup(title = "Custom colours", description = "Tap a colour to enter its hex value (RRGGBB). The new layout uses the accent; the others are the previous layout's.") {
+        SettingsGroup(title = "Custom colours", description = "Tap a colour to enter its hex value (RRGGBB). Studio and Minimal use the accent; the others are Classic's.") {
             com.rawr.camera.ui.ThemeColor.entries.forEachIndexed { index, color ->
                 if (index > 0) SettingDivider()
                 ThemeColorRow(color)

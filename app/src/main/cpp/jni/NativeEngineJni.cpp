@@ -123,8 +123,8 @@ rawrcam::capture::multiframe::MultiframeTuning multiframeTuning(JNIEnv* env, jfl
     if (count >= 30) {
         jfloat detail = 1.0f;
         env->GetFloatArrayRegion(values, 29, 1, &detail);
-        if (!(detail == 0.0f || detail == 1.0f)) return {};
-        out.rextureDetailRestore = detail > 0.5f ? 1u : 0u;
+        if (!(detail == 0.0f || detail == 1.0f || detail == 2.0f)) return {};
+        out.rextureDetailRestore = static_cast<std::uint32_t>(detail);
     }
     if (count >= 32) {
         std::array<jfloat, 2> under{0.0f, -3.0f};
@@ -921,7 +921,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_rawr_camera_integration_NativePrevie
     jfloat defringeStrength, jfloat defringeEdgeThreshold, jfloat defringeLumaFloor, jintArray denoiseModes,
     jfloatArray denoiseStrengths, jstring captureRecipe, jfloatArray captureTone, jfloatArray captureFilmValues,
     jintArray captureFilmEnums, jboolean captureFilmEnabled, jboolean ultraHdrEnabled, jint ultraHdrGainmapQuality,
-    jint dngCompression, jobject gps, jfloatArray level, jfloatArray ambient) {
+    jint dngCompression, jobject gps, jfloatArray level, jfloatArray ambient, jlong pressedAtNs) {
     const std::string deviceMake = jString(env, make);
     const std::string deviceModel = jString(env, model);
     const DenoiseIntent denoise = parseDenoiseSpec(env, denoiseModes, denoiseStrengths);
@@ -958,6 +958,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_rawr_camera_integration_NativePrevie
     jpeg.output.level = base.level;
     jpeg.output.ambient = base.ambient;
     jpeg.output.processingRecipe = base.processingRecipe;  // Rawr 17U fork: the recipe in the JPEG too.
+    jpeg.output.pressedAtBoottimeNs = static_cast<int64_t>(pressedAtNs);
     auto baseMode = rawrcam::capture::multiframe::MultiframeBaseFrameMode::Sharpest;
     if (baseFrameMode == 0) baseMode = rawrcam::capture::multiframe::MultiframeBaseFrameMode::Middle;
     return static_cast<jlong>(rawrcam::session::startPreparedMultiframeCapture(

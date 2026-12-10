@@ -427,26 +427,40 @@ Java_com_rawr_camera_renderer_RendererNative_render(JNIEnv* e, jobject, jlong id
                     constexpr float kMultiBiasEv = -1.0f;
                     keyOffsetEv += o.meterSceneKeyEv + kMultiBiasEv;
                 }
-                const float keyed = std::exp2(std::log2(rawrcam::color::autoKeyPolicy(
-                                                  rawrcam::color::AutoKeyMode::Natural).targetLuma) +
-                                              keyOffsetEv - s->measuredKey->key->keyEv);
-                // The brightest part (P99.5, the window) may land at most 2 EV over white, the local
-                // tone mapping's highlight protection (2 EV, the editor's limit): a LOFIC DNG at +3 EV
-                // keyed to the room put the window 3.9 EV over white, 12% of the JPEG at 255 though
-                // the DNG held it (d1). The room is left darker and the shadow lift brings it up;
-                // at 1.5 EV the window held (0.3% at 255) but the room came out at median 44 (d2).
-                // A multi-lens DNG has no local tone mapping to hold highlights: its brightest part stays
-                // at most 0.3 EV over white, and nothing goes to the render exposure.
-                const float kBrightMaxEv = o.meterSceneKey ? 0.3f : 2.0f;
-                const float brightCap = std::exp2(kBrightMaxEv - s->measuredKey->key->brightEv);
-                // A multi-lens DNG may also come down (the phone's exposure runs brighter than the camera's photos in
-                // dim rooms, ~1.6 EV): from 1/8 to 8x.
-                // The bright cap only holds the gain back from raising highlights; it never takes the picture under
-                // 1x: a lamp clipped in the RAW (multi13: P99.5 at +4 EV) cannot be recovered by darkening, it left the
-                // room at median 10. The key alone may bring it down.
-                const float wanted = o.meterSceneKey ? (keyed < 1.0f ? keyed : std::min(keyed, std::max(1.0f, brightCap)))
-                                                     : std::max(1.0f, std::min(keyed, brightCap));
-                tone.aePostGain = std::clamp(wanted, o.meterSceneKey ? 0.125f : 1.0f,
+                // Rawr 17U fork, LOFIC DNG (Paulo, Dec 8, lofickey1-2, loficjpg5-8): with the 3 EV shadow lift the scene
+                // key needed -2.5 EV to match the camera's photo indoors; with the lift at 1.5 EV (loficjpg5 on) the key
+                // itself matched outdoors (keyed 2.33 against the 1.73 that gave median 86 for the camera's 95) and the
+                // AE's own exposure (BaselineExposure, base) left a room 1.5 EV dark (median 21 against 62; keyed 32).
+                // A LOFIC DNG takes the key, held by the bright cap, down to 1/8; adb shell setprop
+                // debug.rawr.lofic_key_ev <EV> shifts it (default 0).
+                // Rawr 17U fork (Paulo, Dec 9, loficjpg9-rua): keyed, the JPEG came out ~0.7 EV under the camera's photo
+                // in daylight (the sun held the bright cap down) and ~1 EV over it in a room: the key pulls every scene to
+                // the middle. The LOFIC JPEG now takes the exposure the camera metered for the shot (base, the DNG's
+                // BaselineExposure) plus 1.1 EV for the camera's own brighter look (+1.5 left it 0.2-0.5 EV over the camera's photo both in a room and in the sun, Dec 9; the room was 1.5 EV under it with
+                // base alone), with no bright cap: the local tone mapping's highlight roll-off keeps what the camera's
+                // photo burns. Only the JPEG: the DNG is left as it is. Props for the test: debug.rawr.lofic_anchor
+                // (1 metered, the default; 0 the key as before), debug.rawr.lofic_anchor_ev (offset, default 1.5),
+                // debug.rawr.lofic_key_ev (shifts either, default 0).
+                auto propFloat = [](const char* name, float fallback, float lo, float hi) {
+                    char value[PROP_VALUE_MAX] = {};
+                    if (__system_property_get(name, value) > 0) {
+                        char* end = nullptr;
+                        const float parsed = std::strtof(value, &end);
+                        if (end != value && std::isfinite(parsed)) return std::clamp(parsed, lo, hi);
+                    }
+                    return fallback;
+                };
+                float loficBiasEv = 0.0f;
+                bool loficMetered = false;
+                float loficAnchorEv = 0.0f;
+                if (s->source.loficMerge()) {
+                    loficBiasEv = propFloat("debug.rawr.lofic_key_ev", 0.0f, -4.0f, 4.0f);
+                    loficMetered = propFloat("debug.rawr.lofic_anchor", 1.0f, 0.0f, 1.0f) >= 0.5f;
+                    loficAnchorEv = propFloat("debug.rawr.lofic_anchor_ev", 1.1f, -4.0f, 4.0f);
+                    __android_log_print(ANDROID_LOG_INFO, "RawrRenderer",
+                                        "LOFIC_DNG_KEY base=%.2f biasEv=%.2f metered=%d anchorEv=%.2f",
+                                        double(base), double(loficBiasEv), int(loficMetered), double(loficAnchorEv));
+                }
                                              o.meterSceneKey ? 8.0f : kMaxGain);  // multi-lens: 3 EV at most
                 // Past the gain limit the rest goes to the render exposure (after
                 // the shadow lift in tonemap.comp), at most 3 EV; with local tone

@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstdint>
+#include <chrono>
 #include <functional>
 #include <utility>
 #include <mutex>
@@ -54,6 +55,9 @@ struct BurstStageTimings {
     // submissions (frame loads, pairing, noise fit setup, ...).
     std::uint32_t chunkCount = 0;
     double chunkWallMs = 0.0, chunkRecordMs = 0.0, chunkSubmitMs = 0.0, chunkWaitMs = 0.0, chunkGpuMs = 0.0;
+    // Part of the host time: the merge thread blocked on frame loads (journal-backed bursts: file read + upload, or
+    // waiting for the prefetched next companion). 0 when every frame was resident.
+    double frameLoadWaitMs = 0.0;
     [[nodiscard]] double alignmentTotalMs() const noexcept {
         return referencePrepareMs + companionPrepareMs + alignmentMs;
     }
@@ -170,8 +174,16 @@ class AndroidBurstCoordinator final {
     // frame before the Rexture merge (rx_hot_detect / rx_hot_conceal). Sites repaired in the last run: lastHotPixels().
     void setHotPixelConceal(bool on) noexcept { hotPixelConceal_ = on; }
     [[nodiscard]] std::uint32_t lastHotPixels() const noexcept { return lastHotPixels_; }
+    // Their sites in the last run, [x0, y0, x1, y1, ...] (empty when none were looked for).
+    [[nodiscard]] const std::vector<std::int32_t>& lastHotSites() const noexcept { return lastHotSites_; }
+    // Rexturation's step at full strength (raw_merge_rexture_gpu::Config::fullDetailStep) for the next run(); off by default.
+    void setRextureFullDetailStep(bool on) noexcept { rextureFullDetailStep_ = on; }
     // Rexture moving-texture restore (raw_merge_rexture_gpu::Config::movingRestore) for the next run(); on by default.
     void setRextureMovingRestore(bool on) noexcept { rextureMovingRestore_ = on; }
+    // Rexture companions: submit each chunk while the previous one still runs, so the GPU does not idle between them (on
+    // Adreno 840 the synchronous submit / wait cost ~140 ms of a 30-frame 12 MP merge, and the GPU clocked lower). Only
+    // where the merge queue has a lower priority than the preview's, so the preview still runs at every chunk boundary.
+    void setPipelinedChunks(bool on) noexcept { pipelinedChunks_ = on; }
     // Captures provide the start of their tagged suffix. Replay can opt in for every brighter companion.
     void setRextureShadowWeighting(bool on, std::optional<std::uint32_t> firstLongFrame = {}) noexcept {
         rextureShadowWeighting_ = on;
@@ -189,8 +201,19 @@ class AndroidBurstCoordinator final {
     Submit submit_{};
     StageSink stageSink_{};
     VkCommandPool commandPool_ = VK_NULL_HANDLE;
-    VkCommandBuffer command_ = VK_NULL_HANDLE;
-    VkFence fence_ = VK_NULL_HANDLE;
+    VkCommandBuffer command_ = VK_NULL_HANDLE;   // the slot being recorded (commands_[slot_])
+    VkFence fence_ = VK_NULL_HANDLE;             // its fence
+    // Two submission slots: a queued chunk (queueChunk) runs in one while the next is recorded in the other.
+    VkCommandBuffer commands_[2]{};
+    VkFence fences_[2]{};
+    struct QueuedChunk {
+        bool busy = false;
+        std::function<void(double)> done;   // GPU ms (wall from submission when timestamps are unsupported)
+        std::chrono::steady_clock::time_point submitted{};
+    };
+    QueuedChunk queued_[2]{};
+    std::uint32_t slot_ = 0, queryBase_ = 0;
+    bool pipelinedChunks_ = false;
     VkSemaphore initialWait_ = VK_NULL_HANDLE;
     // Last merge selection seen (survives reset: self-tuning warmup heuristic, so warmAll builds the arena the next burst
     // will use).
@@ -222,6 +245,14 @@ class AndroidBurstCoordinator final {
     ChunkTiming executeChunk(std::uint32_t chunkCode, std::uint32_t frameIndex, std::uint32_t queryCount,
                              const std::function<void()>& record);
     void recordTimestamp(std::uint32_t query);
+    // Records and submits a chunk without waiting; done(gpu ms) runs once its fence has been seen (by a later queueChunk,
+    // executeChunk or finishQueuedChunks). Two timestamps (0, 1).
+    void queueChunk(std::uint32_t chunkCode, std::uint32_t frameIndex, const std::function<void()>& record,
+                    std::function<void(double)> done);
+    // Waits for the queued chunks in submission order; runs their completions unless discarding (error / teardown paths).
+    void finishQueuedChunks(bool runCompletions);
+    void finishQueuedSlot(std::uint32_t slot, bool runCompletion);
+    void waitAllSubmissions() noexcept;   // teardown: every in-flight submission, completions dropped
     bool estimateNoiseFromBurst(const std::vector<BurstFrame>& frames, std::uint32_t ref, const FrameLoad& frameLoad,
                                 BurstStageTimings& timings);
     RextureObserver rextureObserver_{};
@@ -229,10 +260,12 @@ class AndroidBurstCoordinator final {
     ExternalFlowFetch externalFlowFetch_{};
     bool rextureDebug_ = false, arenaRextureDebug_ = false;
     bool rextureDetailRestore_ = false;
+    bool rextureFullDetailStep_ = false;
     bool rextureMovingRestore_ = true;
     bool rextureShadowWeighting_ = false;
     std::optional<std::uint32_t> rextureFirstLongFrame_;
     bool arenaRextureDetail_ = false;
+    void concealHotPixels(const std::vector<BurstFrame>& frames, std::uint32_t referenceIndex);
     BurstRunResult runRexture(const std::vector<BurstFrame>& frames, std::uint32_t referenceIndex,
                               const FrameConsumed& frameConsumed, const FrameLoad& frameLoad, bool livePreview);
     BurstRunResult runHdrPlusFrequency(const std::vector<BurstFrame>& frames, std::uint32_t referenceIndex,
@@ -264,6 +297,7 @@ class AndroidBurstCoordinator final {
     HostBuffer hotList_{};  // Rawr 17U fork: rx_hot_detect's list (count, then sites)
     bool hotPixelConceal_ = false;
     std::uint32_t lastHotPixels_ = 0;
+    std::vector<std::int32_t> lastHotSites_;
     HostBuffer effectiveFrames_{};
     HostBuffer externalFlow_{};  // two flow grids (one per pair slot), host -> GPU
     void ensureHostBuffer(HostBuffer& buffer, VkDeviceSize bytes);

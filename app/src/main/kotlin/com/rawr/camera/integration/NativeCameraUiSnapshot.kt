@@ -96,6 +96,7 @@ internal data class NativeCameraUiSnapshot(
     val fullSizeBurstsToSingle: Long = 0L,
     /** Full-size (200 MP) lens: stills save DNG only, whatever the output format. */
     val dngOnly: Boolean = false,
+    val wideRaw: Boolean = false,
     /** Rawr 17U fork: the highest video frame rate the lens's sensor mode runs; 0 = no limit. */
     val videoFpsMax: Int = 0,
     /** The lens never delivered a frame and recovery gave up; switch lens to retry. */
@@ -209,6 +210,7 @@ internal data class NativeCameraUiSnapshot(
                 fullSizeBinnedStills = j.optLong("fullSizeBinnedStills", 0L),
                 fullSizeBurstsToSingle = j.optLong("fullSizeBurstsToSingle", 0L),
                 dngOnly = j.optBoolean("dngOnly", false),
+                wideRaw = j.optBoolean("wideRaw", false),
                 videoFpsMax = j.optInt("videoFpsMax", 0).coerceAtLeast(0),
                 lensUnavailable = j.optBoolean("lensUnavailable", false),
                 profileError = j.optString("profileError", ""),

@@ -1,5 +1,7 @@
 package com.rawr.camera.ui
 
+import com.rawr.camera.i18n.tr
+
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -79,9 +81,9 @@ internal fun FrontPipButton(locked: Boolean, frontMain: Boolean = false, modifie
             verticalArrangement = Arrangement.Center,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp).uprightWhenKept()
         ) {
-            Text("FRONT", color = contentColor, fontFamily = CaptureMono, fontWeight = FontWeight.Bold,
+            Text(tr("FRONT"), color = contentColor, fontFamily = CaptureMono, fontWeight = FontWeight.Bold,
                 fontSize = 8.sp, lineHeight = 9.sp, letterSpacing = .3.sp, maxLines = 1)
-            Text(if (rawVideo) "-" else mode.label, color = contentColor, fontFamily = CaptureMono,
+            Text(tr(if (rawVideo) "-" else mode.label), color = contentColor, fontFamily = CaptureMono,
                 fontWeight = FontWeight.Bold, fontSize = 12.sp, lineHeight = 14.sp, maxLines = 1)
         }
     }

@@ -197,6 +197,10 @@ class CameraDeviceSession final {
     ANativeWindow* captureWindow_ = nullptr;
     bool captureConfigured_ = false;
     std::vector<CameraKeySetting> stillKeys_;
+    // Rawr 17U fork: the still asks for its own sensor mode and hands over a quad (2x2) frame that Rawr remosaics
+    // (1x 50MP Q, Tele 50MP Q). The camera's AWB measures that frame as if it were Bayer and lands yellow, so in Auto
+    // WB the still takes the viewfinder's AWB gains and transform (the viewfinder streams plain Bayer).
+    bool stillHoldsViewfinderWb_ = false;
     std::string stillKeysCameraId_;
     std::string stillGate_;  // the recipe's vendor gate: its preset adds per-still keys and result probes
     ANativeWindow* monitorWindow_ = nullptr;  // Rawr 17U fork: RAW video monitor (see setMonitorWindow)
