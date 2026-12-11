@@ -1,5 +1,7 @@
 #include <android/asset_manager_jni.h>
 #include <android/log.h>
+#include <cstdlib>
+#include <sys/system_properties.h>
 #include <fcntl.h>
 #include <jni.h>
 #include <sys/mman.h>
@@ -461,6 +463,30 @@ Java_com_rawr_camera_renderer_RendererNative_render(JNIEnv* e, jobject, jlong id
                                         "LOFIC_DNG_KEY base=%.2f biasEv=%.2f metered=%d anchorEv=%.2f",
                                         double(base), double(loficBiasEv), int(loficMetered), double(loficAnchorEv));
                 }
+                const float keyed = std::exp2(std::log2(rawrcam::color::autoKeyPolicy(
+                                                  rawrcam::color::AutoKeyMode::Natural).targetLuma) +
+                                              keyOffsetEv - s->measuredKey->key->keyEv);
+                // The brightest part (P99.5, the window) may land at most 2 EV over white, the local
+                // tone mapping's highlight protection (2 EV, the editor's limit): a LOFIC DNG at +3 EV
+                // keyed to the room put the window 3.9 EV over white, 12% of the JPEG at 255 though
+                // the DNG held it (d1). The room is left darker and the shadow lift brings it up;
+                // at 1.5 EV the window held (0.3% at 255) but the room came out at median 44 (d2).
+                // A multi-lens DNG has no local tone mapping to hold highlights: its brightest part stays
+                // at most 0.3 EV over white, and nothing goes to the render exposure.
+                const float kBrightMaxEv = o.meterSceneKey ? 0.3f : 2.0f;
+                const float brightCap = std::exp2(kBrightMaxEv - s->measuredKey->key->brightEv);
+                // A multi-lens DNG may also come down (the phone's exposure runs brighter than the camera's photos in
+                // dim rooms, ~1.6 EV): from 1/8 to 8x.
+                // The bright cap only holds the gain back from raising highlights; it never takes the picture under
+                // 1x: a lamp clipped in the RAW (multi13: P99.5 at +4 EV) cannot be recovered by darkening, it left the
+                // room at median 10. The key alone may bring it down.
+                // A LOFIC DNG's base may be under 1x (a sunlit wall: 0.78): it may come down, to 1/8 as the multi-lens DNG.
+                const bool loficDown = s->source.loficMerge();
+                const float wanted = o.meterSceneKey ? (keyed < 1.0f ? keyed : std::min(keyed, std::max(1.0f, brightCap)))
+                                     : loficDown ? (loficMetered ? base * std::exp2(loficAnchorEv + loficBiasEv)
+                                                                 : std::min(keyed * std::exp2(loficBiasEv), brightCap))
+                                                 : std::max(1.0f, std::min(keyed, brightCap));
+                tone.aePostGain = std::clamp(wanted, (o.meterSceneKey || loficDown) ? 0.125f : 1.0f,
                                              o.meterSceneKey ? 8.0f : kMaxGain);  // multi-lens: 3 EV at most
                 // Past the gain limit the rest goes to the render exposure (after
                 // the shadow lift in tonemap.comp), at most 3 EV; with local tone
