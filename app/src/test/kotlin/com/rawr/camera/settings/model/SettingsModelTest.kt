@@ -98,7 +98,7 @@ class SettingsModelTest {
         // Output.
         assertEquals("dng.linear16", v.dngCompressionId)
         assertEquals(98f, v.imageTone.jpegQuality)
-        assertEquals("jpeg.422", v.imageTone.jpegChromaSubsamplingId)
+        assertEquals("png.444_16", v.imageTone.jpegChromaSubsamplingId)
         assertTrue(v.ultraHdrEnabled)
         // Engine and develop.
         assertTrue(v.experimentalZeroCopyEnabled)
@@ -131,7 +131,7 @@ class SettingsModelTest {
         assertEquals("dng.uncompressed", controller.state.value.values.dngCompressionId)
         assertEquals("dng.uncompressed", persisted?.dngCompressionId)
         controller.dispatch(SetChoice(ChoiceSelectorKind.DngCompression, "dng.lossless"))
-        assertEquals("dng.linear16", controller.state.value.values.dngCompressionId)
+        assertEquals("dng.lossless", controller.state.value.values.dngCompressionId)
     }
 
     @Test fun invalidDngCompressionChoiceIsRejectedWithoutMutatingPreference() {
@@ -216,7 +216,7 @@ class SettingsModelTest {
             controller.state.value.values.imageTone.outputColorSpaceId
         )
         assertEquals("transfer.srgb", controller.state.value.values.imageTone.transferFunctionId)
-        assertEquals("jpeg.422", controller.state.value.values.imageTone.jpegChromaSubsamplingId)
+        assertEquals("png.444_16", controller.state.value.values.imageTone.jpegChromaSubsamplingId)
         assertEquals(98f, controller.state.value.values.imageTone.jpegQuality)
     }
 
