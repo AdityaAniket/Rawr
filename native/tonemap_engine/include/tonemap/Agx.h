@@ -409,7 +409,7 @@ struct AgxMatrices {
 };
 
 // darktable _create_matrices() with base = pipe = linear Rec2020.
-inline AgxMatrices compileAgxMatrices(const AgxPrimaries& q) {
+inline AgxMatrices compileAgxMatrices(const AgxPrimaries& q, color::Gamut outputGamut = color::Gamut::SRgbRec709) {
     using namespace agx_detail;
     const BaseProfile base = rec2020Profile();
     const M3 xyzToBase = inverse(base.toXyz);
@@ -437,7 +437,7 @@ inline AgxMatrices compileAgxMatrices(const AgxPrimaries& q) {
     out.ap1ToBase = color::linearGamutMatrix(color::Gamut::AcesCgAp1, color::Gamut::Rec2020);
     out.baseToRendering = toMat3(baseToRendering);
     out.renderingToSrgb =
-        toMat3(mul(toM3(color::linearGamutMatrix(color::Gamut::Rec2020, color::Gamut::SRgbRec709)), renderingToBase));
+        toMat3(mul(toM3(color::linearGamutMatrix(color::Gamut::Rec2020, outputGamut)), renderingToBase));
     out.renderingLuma = {float(renderingToXyz[1][0]), float(renderingToXyz[1][1]), float(renderingToXyz[1][2])};
     return out;
 }
@@ -570,14 +570,15 @@ static_assert(sizeof(AgxGpuBlock) == 320, "AgX GPU block must match agx.glsl");
 
 // inputToBase maps the caller's linear input to linear Rec2020; the engine
 // passes AP1 -> Rec2020.
-inline AgxGpuBlock packAgxGpuBlock(const AgxParams& params, const color::Mat3& inputToBase, float outputScale = 1.0f) {
+inline AgxGpuBlock packAgxGpuBlock(const AgxParams& params, const color::Mat3& inputToBase, float outputScale = 1.0f,
+                                   color::Gamut outputGamut = color::Gamut::SRgbRec709) {
     const auto columnMajor = [](float (&out)[16], const color::Mat3& rowMajor) {
         for (int row = 0; row < 3; ++row)
             for (int col = 0; col < 3; ++col) out[col * 4 + row] = rowMajor[row * 3 + col];
         out[15] = 1.0f;
     };
     const AgxCurve t = compileAgxCurve(params);
-    const AgxMatrices m = compileAgxMatrices(params.primaries);
+    const AgxMatrices m = compileAgxMatrices(params.primaries, outputGamut);
     AgxGpuBlock b{};
     columnMajor(b.inputToBase, inputToBase);
     columnMajor(b.baseToRendering, m.baseToRendering);
