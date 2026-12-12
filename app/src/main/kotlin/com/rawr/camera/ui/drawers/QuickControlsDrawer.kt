@@ -6,6 +6,7 @@ import com.rawr.camera.model.ControlSlot
 import androidx.compose.foundation.background
 import com.rawr.camera.ui.TrayFontScaleCap
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -29,6 +30,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.dp
@@ -67,6 +70,7 @@ internal fun PanelShell(
     /** Null for a floating palette; a drawer squares the edge it comes in from and swipes back out that way. */
     edge: DrawerEdge? = null,
     closeTag: String = CaptureTestTags.panelItem("close_${tag.substringAfterLast('_')}"),
+    handle: (@Composable () -> Unit)? = null,
     titleContent: @Composable () -> Unit = { CaptureText(title, size = 15, modifier = Modifier.padding(start = 2.dp)) },
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -78,6 +82,7 @@ internal fun PanelShell(
             .pointerInput(Unit) { detectTapGestures(onTap = {}) }
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
+        handle?.invoke()
         Row(
             Modifier.fillMaxWidth().then(
                 if (edge != null) Modifier.verticalSwipe(down = edge == DrawerEdge.Bottom, onSwipe = onClose) else Modifier
@@ -119,7 +124,9 @@ internal class DrawerContext(
     /** The slot picked in the Customize page, if any. */
     val editSlot: ControlSlot?,
     val onEditSlot: (ControlSlot?) -> Unit,
-    val onClose: () -> Unit
+    val onClose: () -> Unit,
+    /** Undo and redo for the look's controls, kept while the drawer is closed. */
+    val lookHistory: LookHistory
 ) {
     /** Look and Customize are locked while recording, so a drawer with nothing else in it has nothing to offer. */
     fun usable(pages: List<DrawerPage>): Boolean =
@@ -131,6 +138,45 @@ private const val CustomizeBuildDelayMs = 300L
 
 /** Height of the bottom drawer, and of the Look page wherever it sits: the shutter controls it covers. */
 internal val LookPageHeight = DrawerBaseHeight
+
+/** The shell around a drawer's page: its padding, the handle, the tab row and the page dots. */
+internal val BottomDrawerChrome = 16.dp + 20.dp + 48.dp + 18.dp
+
+/**
+ * The bottom drawer is taller than the controls it covers: tall enough for the Look page's deepest look with its
+ * actions row (and a little more), which also lifts every cell off the screen's bottom edge and shows more rows of
+ * the scrolling pages.
+ */
+internal val BottomDrawerHeight = BottomDrawerChrome + LookPageFullContentHeight + 24.dp
+
+
+/** The user can drag the bottom drawer between the height of the controls it covers and most of the screen. */
+internal val BottomDrawerMinHeight = LookPageHeight
+
+/** What the drag handle of a resizable drawer tells the screen. */
+internal class DrawerResize(val onDrag: (Dp) -> Unit, val onEnd: () -> Unit, val onReset: () -> Unit)
+
+/** The grip at the top of the bottom drawer: drag it up for a taller drawer and down for a shorter one. */
+@Composable
+private fun DrawerHandle(resize: DrawerResize) {
+    val density = LocalDensity.current
+    // The gesture outlives recompositions, so it reaches the screen's callbacks through this.
+    val latest by androidx.compose.runtime.rememberUpdatedState(resize)
+    Box(
+        Modifier.fillMaxWidth().height(20.dp).testTag(CaptureTestTags.BOTTOM_DRAWER_HANDLE)
+            .pointerInput(Unit) { detectTapGestures(onDoubleTap = { latest.onReset() }) }
+            .pointerInput(Unit) {
+                detectVerticalDragGestures(
+                    onDragEnd = { latest.onEnd() }, onDragCancel = { latest.onEnd() },
+                    onVerticalDrag = { change, dy -> change.consume(); latest.onDrag(with(density) { dy.toDp() }) }
+                )
+            }
+            .semantics { contentDescription = "Drawer height. Drag to resize, double tap to reset." },
+        contentAlignment = Alignment.Center
+    ) {
+        Box(Modifier.size(width = 40.dp, height = 4.dp).background(MutedLabelColor, RoundedCornerShape(2.dp)))
+    }
+}
 
 /** The tab strip of a drawer: one tab per page; [activePage] is the index of the page showing. */
 @Composable
@@ -188,7 +234,9 @@ internal fun CaptureDrawer(
      * Where the drawer keeps the height of its tallest page between openings. With it known the drawer opens on the page
      * showing and builds the others once it has slid in; the first opening builds them all to measure them.
      */
-    heights: MutableMap<String, Int>? = null
+    heights: MutableMap<String, Int>? = null,
+    /** The bottom drawer's drag handle, when the screen lets the user resize it. */
+    resize: DrawerResize? = null
 ) {
     if (pages == listOf(DrawerPage.Look)) {
         LookPage(context, embedded = false, modifier = modifier.then(if (edge == DrawerEdge.Top) Modifier.height(LookPageHeight) else Modifier))
@@ -218,6 +266,7 @@ internal fun CaptureDrawer(
         if (maxHeight.isSpecified) modifier.heightIn(max = maxHeight + customizeExtra * grow) else modifier,
         edge = edge,
         closeTag = CaptureTestTags.panelItem(if (edge == DrawerEdge.Top) "close_drawer" else "close_bottom_drawer"),
+        handle = if (edge == DrawerEdge.Bottom && resize != null) { { DrawerHandle(resize) } } else null,
         titleContent = {
             DrawerTabs(
                 pages = pages,
@@ -279,10 +328,10 @@ internal fun CaptureDrawer(
                     )
                 }
             } else if (page == DrawerPage.Look) {
-                // The Look editor scrolls inside itself, so it gets a fixed height instead of a scroll.
+                // The Look editor does not scroll, so it gets the height all its rows need (the top drawer grows to it).
                 LookPage(
                     context, embedded = true,
-                    modifier = Modifier.fillMaxWidth().then(if (fixedHeight) Modifier.fillMaxHeight() else Modifier.height(LookPageHeight - 64.dp))
+                    modifier = Modifier.fillMaxWidth().then(if (fixedHeight) Modifier.fillMaxHeight() else Modifier.height(LookPageFullContentHeight))
                         .onSizeChanged { noteHeight(it.height) }
                 )
             } else {
@@ -328,7 +377,8 @@ private fun LookPage(context: DrawerContext, embedded: Boolean, modifier: Modifi
         onCompare = context.onCompareLook,
         onClose = context.onClose,
         embedded = embedded,
-        modifier = modifier
+        modifier = modifier,
+        history = context.lookHistory
     )
 }
 
@@ -591,6 +641,11 @@ internal fun WhiteBalancePalette(
             Modifier.fillMaxWidth().heightIn(max = 262.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            // Arms the next viewfinder tap to neutralise that area and switch to Manual, then closes the palette.
+            QuickTile(
+                "wb_pick", if (state.whiteBalancePickArmed) "Pick: tap the view" else "Pick neutral", Modifier.fillMaxWidth(),
+                active = state.whiteBalancePickArmed, enabled = state.capabilities.manualWhiteBalanceSupported
+            ) { dispatch(ToggleWhiteBalancePick) }
             for (row in whiteBalanceChoices(state.capabilities.supportedWhiteBalanceModes).chunked(2)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     row.forEach { mode ->
@@ -610,6 +665,49 @@ internal fun WhiteBalancePalette(
     }
 }
 
+/** The aspect ratios of the current capture mode, grouped; a choice applies and closes the palette. */
+@Composable
+internal fun AspectPalette(
+    state: CaptureUiState,
+    dispatch: CaptureDispatch,
+    onClose: () -> Unit,
+    modifier: Modifier
+) {
+    val video = state.captureMode == CaptureMode.Video
+    class Choice(val id: String, val label: String, val group: String, val apply: () -> Unit)
+    val choices =
+        if (video) com.rawr.camera.video.VideoAspect.entries.map { a ->
+            Choice(a.id, a.shortLabel, a.group) { dispatch(com.rawr.camera.architecture.SetVideoAspect(a)) }
+        } else com.rawr.camera.model.PhotoAspect.entries.map { a ->
+            Choice(a.id, a.shortLabel, a.group) { dispatch(com.rawr.camera.architecture.SetPhotoAspect(a)) }
+        }
+    val groups = if (video) com.rawr.camera.video.VideoAspect.groups else com.rawr.camera.model.PhotoAspect.groups
+    val selected = if (video) state.videoAspect.id else state.photoAspect.id
+    PanelShell(if (video) "Video aspect ratio" else "Photo aspect ratio", CaptureTestTags.ASPECT_PANEL, onClose, modifier) {
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = 262.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            for (group in groups) {
+                val items = choices.filter { it.group == group }
+                if (items.isEmpty()) continue
+                CaptureText(group, MutedLabelColor, size = 11, modifier = Modifier.padding(start = 2.dp, top = 2.dp))
+                for (row in items.chunked(3)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        row.forEach { choice ->
+                            QuickTile("aspect_${choice.id}", choice.label, Modifier.weight(1f), active = choice.id == selected) {
+                                choice.apply()
+                                onClose()
+                            }
+                        }
+                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun MonitoringPalette(
     state: CaptureUiState,
@@ -619,19 +717,23 @@ internal fun MonitoringPalette(
 ) {
     PanelShell("Monitoring", CaptureTestTags.MONITOR_PANEL, onClose, modifier) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            // Scope and its style are one control: Off / Luma / RGB, so the style is never detached from the waveform.
+            // Scope and its style are one control: Off / Luma / RGB / Parade, so the style is never detached from the waveform.
             val waveformOn = ScopeType.Waveform in state.activeScopes
             SegmentedRow(
-                "waveform", "Waveform", listOf("Off", "Luma", "RGB"),
-                if (!waveformOn) 0 else if (state.waveformMode == WaveformMode.Luma) 1 else 2, true
+                "waveform", "Waveform", listOf("Off", "Luma", "RGB", "Parade"),
+                if (!waveformOn) 0 else when (state.waveformMode) {
+                    WaveformMode.Luma -> 1
+                    WaveformMode.RgbOverlay -> 2
+                    WaveformMode.RgbParade -> 3
+                }, true
             ) { choice ->
                 if ((choice != 0) != waveformOn) dispatch(ToggleScope(ScopeType.Waveform))
-                val wanted = if (choice == 2) WaveformMode.RgbOverlay else WaveformMode.Luma
-                // Rawr 17U fork: the toggle cycles Luma -> RGB -> Parade here, so step as many times as it takes.
-                if (choice != 0 && !(choice == 2 && state.waveformMode == WaveformMode.RgbParade)) {
-                    val order = listOf(WaveformMode.Luma, WaveformMode.RgbOverlay, WaveformMode.RgbParade)
-                    repeat((order.indexOf(wanted) - order.indexOf(state.waveformMode) + 3) % 3) { dispatch(ToggleWaveformMode) }
+                val wanted = when (choice) {
+                    2 -> WaveformMode.RgbOverlay
+                    3 -> WaveformMode.RgbParade
+                    else -> WaveformMode.Luma
                 }
+                if (choice != 0 && wanted != state.waveformMode) dispatch(SetWaveformMode(wanted))
             }
             SegmentedRow(
                 "vectorscope", "Vectorscope", listOf("Off", "On"),

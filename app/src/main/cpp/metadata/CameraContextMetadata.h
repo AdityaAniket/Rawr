@@ -124,6 +124,8 @@ struct CameraContextMetadata {
     std::shared_ptr<const color::DcpProfile> dcpProfile;
     bool hasFlashInfoAvailable = false;
     bool flashInfoAvailable = false;
+    // FLASH_INFO_STRENGTH_MAXIMUM_LEVEL (0 / 1 = the torch has a single brightness).
+    std::int32_t flashStrengthMaxLevel = 0;
     // SENSOR_INFO_TIMESTAMP_SOURCE: REALTIME stamps frames in CLOCK_BOOTTIME,
     // UNKNOWN in CLOCK_MONOTONIC.
     bool sensorTimestampRealtime = false;

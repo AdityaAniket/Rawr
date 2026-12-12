@@ -210,9 +210,8 @@ class StillCaptureCoordinator(
                     )
                 }
             }
-            // Flash (from apos-fandango's rawr-xiaomi14u): a flash shot is one fresh frame; frames with and without flash
-            // can't merge.
-            .let { v -> if (nightFrames == null && com.rawr.camera.flash.FlashSettings.stillFlash) v.copy(experimentalMultiframeEnabled = false) else v }
+            // Flash (from apos-fandango's rawr-xiaomi14u): with multiframe on, native takes a burst of flash-lit frames
+            // and merges them (Ed's #202, prepareFlashBurst).
         input.frozenAssetId = current.selectedUserLutProfileId
         val filmDescription =
             if (current.filmSimEnabled) current.filmSimLook.describeFilm() else null
@@ -241,6 +240,7 @@ class StillCaptureCoordinator(
         if (BuildConfig.DEBUG) Log.i(TAG, "CAPTURE_TIMING stage=acquire event=end token=${input.requestedAtNs} frames=$multiframeFrames " +
             "wallMs=${(android.os.SystemClock.elapsedRealtimeNanos() - acquireStartedNs) / 1e6}")
         val multiframe = multiframeFrames >= 2
+        Log.i(TAG, "CAPTURE_MULTIFRAME enabled=${current.experimentalMultiframeEnabled} frames=$multiframeFrames")
         // File names count every merged frame, including HDR+ Bracketed's post-shutter dark frames.
         // A burst longer than requested already holds the long frames' slots (skipped).
         val postShutterFrames =

@@ -208,6 +208,7 @@ struct CameraControlState {
     uint8_t flashMode = 0;
     // Auto / On run the camera's flash AE only from the press to the still (Dec 5 test: with it on the repeating
     // request the 0.5x and 3x viewfinders hunted).
+    int32_t flashTorchLevel = 0;
     bool flashSequence = false;
     FocusControlMode focusMode = FocusControlMode::Continuous;
     bool tapAfActive = false;

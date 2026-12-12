@@ -8,6 +8,9 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
 import com.rawr.camera.architecture.CaptureQuickEvent
 import com.rawr.camera.architecture.ToggleScope
 import com.rawr.camera.fixtures.CaptureFixtures
@@ -49,6 +52,7 @@ import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import com.rawr.camera.ui.controls.DrawerBaseHeight
+import com.rawr.camera.ui.drawers.BottomDrawerHeight
 import com.rawr.camera.ui.controls.VideoControlState
 
 @RunWith(RobolectricTestRunner::class)
@@ -88,6 +92,18 @@ class CaptureLayoutTest {
 
     private var systemFontScale by mutableStateOf(1f)
 
+    /** Two looks, as a phone with no imported ones has: the first row of the Look drawer and strip shows both. */
+    private val renderProfiles = com.rawr.camera.model.RenderProfileQuickState(
+        options = listOf(
+            com.rawr.camera.model.RenderProfileQuickOption(
+                com.rawr.camera.model.RenderProfileSelection.BuiltIn(com.rawr.camera.settings.model.ColorRenderProfile.RawrBase), "RAWR NTRL"
+            ),
+            com.rawr.camera.model.RenderProfileQuickOption(
+                com.rawr.camera.model.RenderProfileSelection.BuiltIn(com.rawr.camera.settings.model.ColorRenderProfile.SRgb), "SRGB"
+            )
+        )
+    )
+
     private fun showCapture() {
         compose.setContent {
           androidx.compose.runtime.CompositionLocalProvider(
@@ -100,6 +116,7 @@ class CaptureLayoutTest {
                 CaptureScreen(
                     state, controller::dispatch,
                     videoControls = videoControls,
+                    renderProfiles = renderProfiles,
                     quick = quickState.copy(lensVariants = preferredVariants),
                     onQuickEvent = { event ->
                         when (event) {
@@ -361,6 +378,9 @@ class CaptureLayoutTest {
         item("waveform_rgb").performClick()
         assertTrue(ScopeType.Waveform in scopes())
         assertEquals(com.rawr.camera.model.WaveformMode.RgbOverlay, controller.state.value.waveformMode)
+        item("waveform_parade").performClick()
+        assertTrue(ScopeType.Waveform in scopes())
+        assertEquals(com.rawr.camera.model.WaveformMode.RgbParade, controller.state.value.waveformMode)
         item("waveform_luma").performClick()
         assertTrue(ScopeType.Waveform in scopes())
         assertEquals(com.rawr.camera.model.WaveformMode.Luma, controller.state.value.waveformMode)
@@ -378,7 +398,7 @@ class CaptureLayoutTest {
         compose.waitForIdle()
         val look = compose.onNodeWithTag(CaptureTestTags.LOOK_DRAWER)
         look.assertIsDisplayed()
-        assertEquals(DrawerBaseHeight.value, look.fetchSemanticsNode().boundsInRoot.height / compose.density.density, 1f)
+        assertEquals(BottomDrawerHeight.value, look.fetchSemanticsNode().boundsInRoot.height / compose.density.density, 1f)
         // Sections for the plain profile are Light / Colour / Output; the quick-controls scrim is not used.
         compose.onNodeWithTag(CaptureTestTags.panelItem("look_section_light")).assertIsDisplayed()
         compose.onNodeWithTag(CaptureTestTags.panelItem("look_section_colour")).assertIsDisplayed()
@@ -413,6 +433,15 @@ class CaptureLayoutTest {
         assertEquals(0, controller.state.value.vibrance)
     }
 
+    /** Hold until the cell arms, then drag sideways and let go. */
+    private fun androidx.compose.ui.test.TouchInjectionScope.holdAndDrag(dx: Float) {
+        down(center)
+        advanceEventTime(250)
+        moveBy(Offset(dx / 2, 0f))
+        moveBy(Offset(dx / 2, 0f))
+        up()
+    }
+
     @Test fun draggingACellScrubsItRelatively() {
         showCapture()
         compose.onNodeWithTag(CaptureTestTags.VIEWFINDER).performTouchInput { swipeUp() }
@@ -422,14 +451,149 @@ class CaptureLayoutTest {
         item("look_section_colour").performClick()
         compose.waitForIdle()
         val start = controller.state.value.contrast
-        item("look_param_contrast").performTouchInput { swipeRight() }
+        item("look_param_contrast").performTouchInput { holdAndDrag(150f) }
         compose.waitForIdle()
         assertTrue(controller.state.value.contrast > start)
         for (i in 1..2) {
-            item("look_param_contrast").performTouchInput { swipeLeft() }
+            item("look_param_contrast").performTouchInput { holdAndDrag(-150f) }
             compose.waitForIdle()
             }
         assertTrue(controller.state.value.contrast < start)
+    }
+
+    @Test fun theLookDrawerIsFlatSoEveryCellKeepsItsFullHeight() {
+        showCapture()
+        compose.onNodeWithTag(CaptureTestTags.VIEWFINDER).performTouchInput { swipeUp() }
+        compose.mainClock.advanceTimeBy(400)
+        compose.waitForIdle()
+        fun item(id: String) = compose.onNodeWithTag(CaptureTestTags.panelItem(id))
+        item("look_section_colour").performClick()
+        compose.waitForIdle()
+        val cell = item("look_param_contrast").fetchSemanticsNode().boundsInRoot
+        assertTrue(cell.height / compose.density.density >= 51.5f, "cell squeezed to ${cell.height / compose.density.density} dp")
+    }
+
+    @Test fun aSidewaysSwipeOnACellScrollsTheRowInsteadOfScrubbing() {
+        showCapture()
+        compose.onNodeWithTag(CaptureTestTags.VIEWFINDER).performTouchInput { swipeUp() }
+        compose.mainClock.advanceTimeBy(400)
+        compose.waitForIdle()
+        fun item(id: String) = compose.onNodeWithTag(CaptureTestTags.panelItem(id))
+        // Light has four cells, which is wider than this screen. (positionInRoot: boundsInRoot is clipped.)
+        val start = controller.state.value.renderExposureTenths
+        val before = item("look_param_renderExposure").fetchSemanticsNode().positionInRoot.x
+        item("look_param_renderExposure").performTouchInput { swipeLeft(startX = centerX, endX = centerX - 60f) }
+        compose.waitForIdle()
+        assertEquals(start, controller.state.value.renderExposureTenths)
+        val after = item("look_param_renderExposure").fetchSemanticsNode().positionInRoot.x
+        assertTrue(after < before, "the row did not scroll: $before -> $after")
+    }
+
+    @Test fun sidewaysSwipesOnTheLookPageStayOnItsRowsAndDoNotFlipTheDrawerPages() {
+        // Look, Exposure and Image share the bottom drawer, as they do by default.
+        quickState = quickState.copy(
+            arrangement = ControlArrangement.Default.copy(
+                bottomDrawer = listOf(DrawerPage.Look, DrawerPage.Exposure, DrawerPage.Image)
+            )
+        )
+        showCapture()
+        compose.onNodeWithTag(CaptureTestTags.VIEWFINDER).performTouchInput { swipeUp() }
+        compose.mainClock.advanceTimeBy(400)
+        compose.waitForIdle()
+        fun item(id: String) = compose.onNodeWithTag(CaptureTestTags.panelItem(id))
+        item("look_param_renderExposure").assertIsDisplayed()
+        // As long and quick as a thumb's: short test swipes never flip a page.
+        item("look_param_renderExposure").performTouchInput { swipeLeft(startX = centerX, endX = centerX - 300f, durationMillis = 120) }
+        compose.waitForIdle()
+        item("look_pick_0").performTouchInput { swipeLeft(startX = centerX, endX = centerX - 300f, durationMillis = 120) }
+        compose.waitForIdle()
+        // Still on the Look page; the tab changes pages.
+        item("look_section_light").assertIsDisplayed()
+        item("page_exposure").performClick()
+        compose.waitForIdle()
+        item("mode_auto").assertIsDisplayed()
+    }
+
+    @Test fun undoAndRedoStepThroughTheLooksChanges() {
+        showCapture()
+        compose.onNodeWithTag(CaptureTestTags.VIEWFINDER).performTouchInput { swipeUp() }
+        compose.mainClock.advanceTimeBy(400)
+        compose.waitForIdle()
+        fun item(id: String) = compose.onNodeWithTag(CaptureTestTags.panelItem(id))
+        // Always there, dimmed until it has something to do.
+        item("look_undo").assertIsNotEnabled()
+        item("look_redo").assertIsNotEnabled()
+        item("look_section_colour").performClick()
+        compose.waitForIdle()
+        item("look_param_contrast").performSemanticsAction(SemanticsActions.SetProgress) { it(30f) }
+        item("look_param_saturation").performSemanticsAction(SemanticsActions.SetProgress) { it(15f) }
+        compose.waitForIdle()
+        item("look_undo").performClick()
+        compose.waitForIdle()
+        assertEquals(0, controller.state.value.saturation)
+        assertEquals(30, controller.state.value.contrast)
+        item("look_undo").performClick()
+        compose.waitForIdle()
+        assertEquals(0, controller.state.value.contrast)
+        item("look_undo").assertIsNotEnabled()
+        item("look_redo").performClick()
+        compose.waitForIdle()
+        assertEquals(30, controller.state.value.contrast)
+        // Reset all is one step.
+        item("look_reset_all").performClick()
+        compose.waitForIdle()
+        assertEquals(0, controller.state.value.contrast)
+        item("look_undo").performClick()
+        compose.waitForIdle()
+        assertEquals(30, controller.state.value.contrast)
+    }
+
+    @Test fun theBottomDrawerHeightIsDraggedFromItsHandleAndKept() {
+        quickState = quickState.copy(
+            arrangement = ControlArrangement.Default.copy(bottomDrawer = listOf(DrawerPage.Look, DrawerPage.Exposure, DrawerPage.Image))
+        )
+        showCapture()
+        compose.onNodeWithTag(CaptureTestTags.VIEWFINDER).performTouchInput { swipeUp() }
+        compose.mainClock.advanceTimeBy(400)
+        compose.waitForIdle()
+        fun height() = compose.onNodeWithTag(CaptureTestTags.BOTTOM_DRAWER).fetchSemanticsNode().boundsInRoot.height / compose.density.density
+        assertEquals(BottomDrawerHeight.value, height(), 1f)
+        compose.onNodeWithTag(CaptureTestTags.BOTTOM_DRAWER_HANDLE).performTouchInput { swipeUp(startY = centerY, endY = centerY - 80f, durationMillis = 300) }
+        compose.waitForIdle()
+        assertTrue(height() > BottomDrawerHeight.value + 40f, "height ${height()}")
+        assertTrue(quickState.arrangement.bottomDrawerHeight > BottomDrawerHeight.value.toInt() + 40)
+        // Dragged down it stops at the height of the controls it covers, and a double tap puts the default back.
+        compose.onNodeWithTag(CaptureTestTags.BOTTOM_DRAWER_HANDLE).performTouchInput { swipeDown(startY = centerY, endY = centerY + 600f, durationMillis = 300) }
+        compose.waitForIdle()
+        assertEquals(DrawerBaseHeight.value, height(), 1f)
+        compose.onNodeWithTag(CaptureTestTags.BOTTOM_DRAWER_HANDLE).performTouchInput { doubleClick() }
+        compose.waitForIdle()
+        assertEquals(BottomDrawerHeight.value, height(), 1f)
+        assertEquals(0, quickState.arrangement.bottomDrawerHeight)
+    }
+
+    @Test fun theLookPageInTheTopDrawerShowsItsActionsToo() {
+        quickState = quickState.copy(
+            arrangement = ControlArrangement.Default.copy(
+                topDrawer = listOf(DrawerPage.Look, DrawerPage.Tools),
+                bottomDrawer = listOf(DrawerPage.Exposure, DrawerPage.Image)
+            )
+        )
+        showCapture()
+        compose.onNodeWithTag(CaptureTestTags.TOP_DRAWER_OPEN).performClick()
+        compose.mainClock.advanceTimeBy(400)
+        compose.waitForIdle()
+        fun item(id: String) = compose.onNodeWithTag(CaptureTestTags.panelItem(id))
+        item("look_section_light").assertIsDisplayed()
+        item("look_undo").assertIsDisplayed()
+        item("look_redo").assertIsDisplayed()
+        item("look_param_contrast").assertDoesNotExist()
+        item("look_section_colour").performClick()
+        compose.waitForIdle()
+        item("look_param_contrast").performSemanticsAction(SemanticsActions.SetProgress) { it(30f) }
+        compose.waitForIdle()
+        item("look_reset_all").assertIsDisplayed()
+        item("look_compare").assertIsDisplayed()
     }
 
     @Test fun holdingBeforeComparesAndReleasingRestores() {
@@ -482,15 +646,20 @@ class CaptureLayoutTest {
         compose.onNodeWithTag(CaptureTestTags.LOOK_DRAWER).assertDoesNotExist()
     }
 
-    @Test fun theLookTitleOpensTheLookChooser() {
+    @Test fun everyLookSitsBesideTheActiveOneAndPickingKeepsTheControls() {
         showCapture()
         compose.onNodeWithTag(CaptureTestTags.VIEWFINDER).performTouchInput { swipeUp() }
         compose.mainClock.advanceTimeBy(400)
         compose.waitForIdle()
-        compose.onNodeWithTag(CaptureTestTags.panelItem("look_title")).performClick()
-        compose.onNodeWithTag(CaptureTestTags.panelItem("look_pick_0")).assertIsDisplayed()
-        compose.onNodeWithTag(CaptureTestTags.panelItem("look_pick_0")).performClick()
-        compose.onNodeWithTag(CaptureTestTags.panelItem("look_section_light")).assertIsDisplayed()
+        fun item(id: String) = compose.onNodeWithTag(CaptureTestTags.panelItem(id))
+        // No chooser to open: the looks are the first row.
+        item("look_pick_0").assertIsDisplayed()
+        item("look_pick_1").assertIsDisplayed()
+        item("look_section_light").assertIsDisplayed()
+        item("look_pick_1").performClick()
+        compose.waitForIdle()
+        item("look_pick_0").assertIsDisplayed()
+        item("look_section_light").assertIsDisplayed()
     }
 
     @Test fun exposureModeRowPicksAnyModeDirectly() {
@@ -694,6 +863,25 @@ class CaptureLayoutTest {
         compose.onNodeWithTag(CaptureTestTags.element(CaptureElement.Grid)).assertDoesNotExist()
         compose.onNodeWithTag(CaptureTestTags.element(CaptureElement.VideoFps)).assertIsDisplayed()
         compose.onNodeWithTag(CaptureTestTags.EXPOSURE_MODE_BUTTON).assertIsDisplayed()
+    }
+
+    @Test fun theLensRailStaysCentredWhenOneSideOfTheCameraRowIsEmpty() {
+        fun railOffCentre(): Float {
+            val rail = compose.onNodeWithTag(CaptureTestTags.LENS_RAIL).fetchSemanticsNode().boundsInRoot
+            val screen = compose.onRoot().fetchSemanticsNode().boundsInRoot
+            return rail.center.x - screen.center.x
+        }
+        quickState = quickState.copy(
+            arrangement = ControlArrangement.Default.assign(CaptureMode.Photo, ControlSlot.CameraRowEnd, null)
+        )
+        showCapture()
+        assertEquals(0f, railOffCentre(), 2f)
+        // The other side empty too: the rail takes the whole row, still centred.
+        quickState = quickState.copy(
+            arrangement = quickState.arrangement.assign(CaptureMode.Photo, ControlSlot.CameraRowStart, null)
+        )
+        compose.waitForIdle()
+        assertEquals(0f, railOffCentre(), 2f)
     }
 
     @Test fun customizeTabPicksAnElementForASlotAndSwapsDuplicates() {
@@ -970,6 +1158,41 @@ class CaptureLayoutTest {
         sinkRow(CaptureTestTags.LENS_RAIL)
         assertEquals(false, quickState.arrangement.lensesOnViewfinder)
         assertTrue(bounds(CaptureTestTags.LENS_RAIL).top >= bounds(CaptureTestTags.VIEWFINDER).bottom - 1f)
+    }
+
+    @Test fun theLookStripSitsAboveTheFloatingRowsAndOpensItsParams() {
+        quickState = quickState.copy(
+            arrangement = ControlArrangement.Default.copy(lookStrip = true, lensesOnViewfinder = true)
+        )
+        showCapture()
+        fun bounds(tag: String) = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithTag(CaptureTestTags.LOOK_STRIP).assertIsDisplayed()
+        assertTrue(bounds(CaptureTestTags.LOOK_STRIP).bottom <= bounds(CaptureTestTags.LENS_RAIL).top + 1f)
+        // The first row already has the looks side by side; the controls are not there until PARAMS.
+        compose.onNodeWithTag(CaptureTestTags.panelItem("look_strip_pick_0")).assertIsDisplayed()
+        compose.onNodeWithTag(CaptureTestTags.panelItem("look_strip_pick_1")).assertIsDisplayed()
+        compose.onNodeWithTag(CaptureTestTags.panelItem("look_strip_section_light")).assertDoesNotExist()
+        compose.onNodeWithTag(CaptureTestTags.panelItem("look_strip_params")).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(CaptureTestTags.panelItem("look_strip_section_light")).assertIsDisplayed()
+        val cells = compose.onAllNodes(
+            SemanticsMatcher("is a look scrub cell") { node ->
+                node.config.getOrNull(SemanticsProperties.TestTag)?.startsWith(CaptureTestTags.panelItem("look_param_")) == true
+            },
+        ).fetchSemanticsNodes()
+        assertTrue(cells.isNotEmpty(), "no scrub cells after PARAMS")
+        compose.onNodeWithTag(CaptureTestTags.panelItem("look_strip_params")).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(CaptureTestTags.panelItem("look_strip_section_light")).assertDoesNotExist()
+        compose.onNodeWithTag(CaptureTestTags.panelItem("look_strip_pick_0")).assertIsDisplayed()
+    }
+
+    @Test fun theLookStripIsOffUnlessTheCustomizeSwitchIsOnAndMinimalHidesIt() {
+        showCapture()
+        compose.onNodeWithTag(CaptureTestTags.LOOK_STRIP).assertDoesNotExist()
+        quickState = quickState.copy(arrangement = ControlArrangement.Default.copy(lookStrip = true, minimal = true))
+        compose.waitForIdle()
+        compose.onNodeWithTag(CaptureTestTags.LOOK_STRIP).assertDoesNotExist()
     }
 
     @Test fun theGalleryDrawerArrowsAndMonitorStripCanBeMovedOrHidden() {

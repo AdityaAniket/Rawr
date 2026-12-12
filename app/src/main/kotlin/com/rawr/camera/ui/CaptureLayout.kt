@@ -39,6 +39,7 @@ import com.rawr.camera.architecture.SelectLens
 import com.rawr.camera.architecture.SetExposureMode
 import com.rawr.camera.architecture.ToggleMonitorPanel
 import com.rawr.camera.architecture.ToggleWhiteBalancePanel
+import com.rawr.camera.architecture.ToggleAspectPanel
 import com.rawr.camera.model.ViewfinderQuickState
 import com.rawr.camera.model.CaptureMode
 import com.rawr.camera.model.CaptureUiState
@@ -67,7 +68,13 @@ import androidx.compose.ui.zIndex
 import androidx.compose.foundation.border
 import com.rawr.camera.ui.drawers.CaptureDrawer
 import com.rawr.camera.ui.drawers.DrawerContext
+import com.rawr.camera.ui.drawers.BottomDrawerHeight
+import com.rawr.camera.ui.drawers.BottomDrawerMinHeight
+import com.rawr.camera.ui.drawers.DrawerResize
+import com.rawr.camera.ui.drawers.LookHistory
 import com.rawr.camera.ui.drawers.LookPageHeight
+import com.rawr.camera.ui.drawers.LookStrip
+import com.rawr.camera.ui.drawers.LookStripHeight
 import com.rawr.camera.ui.controls.controlTrayHeight
 import com.rawr.camera.ui.controls.DrawerBaseHeight
 import com.rawr.camera.ui.controls.RulerPanel
@@ -110,7 +117,10 @@ internal fun PhysicalCaptureLayout(
     val isVideo = state.captureMode == CaptureMode.Video
     // Recording, or starting/stopping it, locks whatever would bounce the session.
     val videoLocked = isVideo && (videoControls.busy || videoControls.recording)
-    val videoBleed = isVideo && state.videoResolution != VideoResolutionMode.OPEN_GATE
+    // A wide crop (16:9 and beyond) leaves the 3:4 box mostly empty, so it takes the full-bleed box like 1080p/4K.
+    val wideCrop = if (isVideo) wideAspect(state.videoAspect.num, state.videoAspect.den)
+    else wideAspect(state.photoAspect.num, state.photoAspect.den)
+    val videoBleed = if (isVideo) state.videoResolution != VideoResolutionMode.OPEN_GATE || wideCrop else wideCrop
     val arrangement = quick.arrangement
     val lensGroups = remember(state.capabilities.lenses, arrangement.groupLenses) {
         physicalLensGroups(state.capabilities.lenses).let { if (arrangement.groupLenses) it else it.separated() }
@@ -155,6 +165,11 @@ internal fun PhysicalCaptureLayout(
         dispatch(if (whiteBalance) ToggleWhiteBalancePanel else ToggleMonitorPanel)
     }
 
+    fun openAspectPanel() {
+        closeDrawers()
+        dispatch(ToggleAspectPanel)
+    }
+
     fun startEditing() {
         if (videoLocked) return
         editSlotId = null
@@ -171,11 +186,12 @@ internal fun PhysicalCaptureLayout(
         val pages = arrangement.pages(edge).filter { edge != DrawerEdge.Top || !videoLocked || it != DrawerPage.Customize }
         if (pages.isEmpty()) closeDrawers()
     }
-    BackHandler(panelVisible || lensPickerOpen || state.monitorPanelOpen || state.whiteBalancePanelOpen) {
+    BackHandler(panelVisible || lensPickerOpen || state.monitorPanelOpen || state.whiteBalancePanelOpen || state.aspectPanelOpen) {
         closeDrawers()
         dispatch(CloseTopBarPanels)
     }
 
+    val lookHistory = remember { LookHistory() }
     val drawers = DrawerContext(
         state = state,
         dispatch = dispatch,
@@ -196,7 +212,8 @@ internal fun PhysicalCaptureLayout(
         onOpenRenderer = { closeDrawers(); onOpenRenderer() },
         editSlot = editSlotId?.let(ControlSlot::fromId),
         onEditSlot = { editSlotId = it?.id },
-        onClose = { closeDrawers() }
+        onClose = { closeDrawers() },
+        lookHistory = lookHistory
     )
     val canOpenTop = drawers.usable(arrangement.pages(DrawerEdge.Top))
     val canOpenBottom = drawers.usable(arrangement.bottomDrawer)
@@ -259,13 +276,37 @@ internal fun PhysicalCaptureLayout(
         val viewfinderWidth = minOf(maxWidth, viewfinderMaxHeight * .75f)
         val photoFrame = DpSize(viewfinderWidth, viewfinderWidth * 4f / 3f)
         // A little taller than the bottom drawer; longer pages scroll inside it.
+        // The bottom drawer: its default height gives way on a short screen, never below the controls it covers, and
+        // the user can drag it between that and most of the screen. A drag shows live; letting go keeps it.
+        val bottomDrawerMax = maxOf(BottomDrawerMinHeight, (maxHeight - CaptureDimens.EdTopBarHeight - 100.dp).coerceAtMost(560.dp))
+        val bottomDrawerDefault = BottomDrawerHeight.coerceAtMost(bottomDrawerMax)
+        var bottomDrawerDp by remember(arrangement.bottomDrawerHeight) {
+            mutableFloatStateOf(arrangement.bottomDrawerHeight.takeIf { it > 0 }?.toFloat() ?: BottomDrawerHeight.value)
+        }
+        val bottomDrawerHeight = bottomDrawerDp.dp.coerceIn(BottomDrawerMinHeight, bottomDrawerMax)
+        val keepBottomDrawerHeight = { dp: Int ->
+            if (dp != arrangement.bottomDrawerHeight) onQuickEvent(CaptureQuickEvent.SetArrangement(arrangement.copy(bottomDrawerHeight = dp)))
+        }
+        val bottomDrawerResize = DrawerResize(
+            // Reads the state itself, not a height captured when this was composed: drag events outrun recomposition.
+            onDrag = { dy -> bottomDrawerDp = (bottomDrawerDp - dy.value).coerceIn(BottomDrawerMinHeight.value, bottomDrawerMax.value) },
+            onEnd = {
+                val kept = bottomDrawerDp.coerceIn(BottomDrawerMinHeight.value, bottomDrawerMax.value).roundToInt()
+                keepBottomDrawerHeight(if (kept == bottomDrawerDefault.value.roundToInt()) 0 else kept)
+            },
+            onReset = {
+                bottomDrawerDp = BottomDrawerHeight.value
+                keepBottomDrawerHeight(0)
+            }
+        )
         val maxDrawerHeight = (maxHeight - CaptureDimens.EdTopBarHeight - 100.dp).coerceIn(140.dp, DrawerBaseHeight + 100.dp)
         // The Customize page may reach down the viewfinder, but never over the rows floating along its bottom (the
         // scrubbers, the sliders, the lens row): it stops a little above the tallest stack of them, so each change shows.
         val floating = CaptureDimens.ViewfinderBottomPadding + 12.dp +
             (if (arrangement.scrubbersOnViewfinder) CaptureDimens.ParamRowHeight else 0.dp) +
             (if (arrangement.slidersOnViewfinder) CaptureDimens.ExposureControlHeight else 0.dp) +
-            (if (arrangement.lensesOnViewfinder) CameraRowHeight else 0.dp)
+            (if (arrangement.lensesOnViewfinder) CameraRowHeight else 0.dp) +
+            (if (arrangement.lookStrip && !minimal) LookStripHeight else 0.dp)
         // The drop zone shows there while customizing, so the viewfinder visibly takes rows.
         val keepClear = maxOf(floating, DropZoneReserve)
         val customizeExtra by animateDpAsState(
@@ -278,6 +319,7 @@ internal fun PhysicalCaptureLayout(
             else EdCaptureTopBar(
                 state, dispatch, onOpenSettings, videoLocked = videoLocked,
                 onOpenMonitoring = { openViewfinderPanel(whiteBalance = false) },
+                onOpenAspect = { openAspectPanel() },
                 controlsEnabled = !panelVisible && !editing
             )
             Box(Modifier.fillMaxWidth().weight(1f).clipToBounds().background(Color.Black)) {
@@ -305,6 +347,9 @@ internal fun PhysicalCaptureLayout(
                                     if (slotEditing != null) DragGrip(Modifier.align(Alignment.TopCenter).offset(y = (-9).dp))
                                 }
                             }
+                        } else null,
+                        lookStrip = if (arrangement.lookStrip && !minimal) {
+                            { LookStrip(drawers) }
                         } else null,
                         lenses = if (arrangement.lensesOnViewfinder) {
                             {
@@ -434,7 +479,8 @@ internal fun PhysicalCaptureLayout(
                                 context = drawers,
                                 initialPage = bottomPageId?.let(DrawerPage::fromId),
                                 onPageChange = { bottomPageId = it.id },
-                                modifier = Modifier.fillMaxWidth().height(LookPageHeight)
+                                modifier = Modifier.fillMaxWidth().height(bottomDrawerHeight),
+                                resize = bottomDrawerResize
                             )
                         }
                     }
@@ -480,6 +526,9 @@ internal fun PhysicalCaptureLayout(
  * to the exact record rect, so the box fills with no bars and framing never
  * jumps at record start. No image work happens here — only box sizing.
  */
+/** True for a crop at least as wide as 16:9; 0:0 is the uncropped frame. */
+private fun wideAspect(num: Int, den: Int): Boolean = den > 0 && num * 9 >= den * 16
+
 private fun Modifier.viewfinderFrame(videoBleed: Boolean, photoWidth: Dp): Modifier = if (videoBleed) {
     this.fillMaxWidth()
         .wrapContentHeight(Alignment.Top, unbounded = true)

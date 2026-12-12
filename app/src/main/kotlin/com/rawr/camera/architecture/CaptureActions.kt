@@ -39,6 +39,7 @@ data object CycleOutputFormat : PresentationCaptureAction
 data object ToggleMonitorPanel : PresentationCaptureAction
 
 data object ToggleWhiteBalancePanel : PresentationCaptureAction
+data object ToggleAspectPanel : PresentationCaptureAction
 
 /** Arms (or disarms) the WB sampler and closes the WB panel so the viewfinder takes the tap. */
 data object ToggleWhiteBalancePick : PresentationCaptureAction
@@ -108,6 +109,7 @@ data class ToggleScope(val scope: ScopeType) : PresentationCaptureAction
 data class ToggleScopeExpanded(val scope: ScopeType) : PresentationCaptureAction
 
 data object ToggleWaveformMode : PresentationCaptureAction
+data class SetWaveformMode(val mode: WaveformMode) : PresentationCaptureAction
 
 data object OpenFocusSelector : PresentationCaptureAction
 

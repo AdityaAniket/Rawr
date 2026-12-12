@@ -102,6 +102,11 @@ private fun DrawerChoices(mode: CaptureMode, arrangement: ControlArrangement, on
         SegmentedRow("exposure_style", "Shooting controls", exposureStyles.map { it.label }, arrangement.exposureStyle.ordinal,
             enabled = !arrangement.minimal, contained = true) { onChange(arrangement.withExposureStyle(exposureStyles[it])) }
         Hairline()
+        SegmentedRow("look_strip", "Look strip", listOf("Off", "On"), if (arrangement.lookStrip) 1 else 0, enabled = !arrangement.minimal, contained = true,
+            optionDescriptions = listOf("No look strip over the viewfinder", "Show the look name and its parameters over the viewfinder")) {
+            onChange(arrangement.copy(lookStrip = it == 1))
+        }
+        Hairline()
         SegmentedRow("lenses", "Lenses", listOf("Grouped", "Separate"), if (arrangement.groupLenses) 0 else 1, enabled = true, contained = true) {
             onChange(arrangement.copy(groupLenses = it == 0))
         }

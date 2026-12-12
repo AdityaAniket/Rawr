@@ -69,6 +69,10 @@
 
 namespace rawrcam::capture::multiframe {
 namespace {
+// The frame was lit by the flash strobe (FIRED / PARTIAL); the torch is not a flash.
+bool flashStrobeFired(const metadata::FrameMetadataSnapshot& m) {
+    return (m.flashState == 3 /* FIRED */ || m.flashState == 4 /* PARTIAL */) && m.flashMode != 2 /* TORCH */;
+}
 // Largest frame whose demosaic workspace is allocated during the merge (beside the merge arena): 12 MP-class sizes.
 constexpr std::uint64_t kDemosaicPrewarmWorkspacePixels = 16'000'000u;
 // The journal is written beside the merge and the outputs wait for it, so it is not part of the stage sum above.
@@ -629,7 +633,7 @@ void MfsrCaptureJob::runStages(Published& published) {
         {
             const bool filmActual = completed.filmRendered && !jpegContext.output.filmDescription.empty();
             jpegContext.output.imageDescription =
-                buildExifHeader(job->referenceMetadata.flashMode == 2 /* TORCH */) +
+                buildExifHeader(job->referenceMetadata.flashMode == 2 /* TORCH */, flashStrobeFired(job->referenceMetadata)) +
                 buildParametersBlock(tuningView, outputInfo, toneUi, filmActual ? jpegContext.output.filmDescription : "",
                                      filmActual, mergeResult->frameCount, ctx.rawWidth, ctx.rawHeight) +
                 buildSharpnessSection(baseFrameMode, job->pressWindowBase ? job->pressWindowScores : sharpnessScores, job->referenceIndex,
@@ -950,7 +954,7 @@ void MfsrCaptureJob::runStages(Published& published) {
                                                       ? mergedJpeg.output.filmDescription
                                                       : "";
                     mergedDng.imageDescription =
-                        buildExifHeader(job->referenceMetadata.flashMode == 2 /* TORCH */) +
+                        buildExifHeader(job->referenceMetadata.flashMode == 2 /* TORCH */, flashStrobeFired(job->referenceMetadata)) +
                         buildParametersBlock(tuningView, outputInfo, toneUi, filmBlock, work->filmEnabled,
                                              mergeResult->frameCount, mergeResult->outputExtent.width,
                                              mergeResult->outputExtent.height) +
@@ -1153,6 +1157,8 @@ void MfsrCaptureJob::runStages(Published& published) {
                     camera.geometry.sensorOrientationDegrees, mergedJpeg.output.deviceRotationDegrees);
                 mergedJpeg.output.exifOrientation = turns == 1u ? 6u : (turns == 2u ? 3u : (turns == 3u ? 8u : 1u));
                 mergedJpeg.output.exposureTimeNs = job->referenceMetadata.exposureTimeNs;
+                if (job->referenceMetadata.flashState >= 0)
+                    mergedJpeg.output.exifFlash = flashStrobeFired(job->referenceMetadata) ? 1 : 0;
                 mergedJpeg.output.sensitivity = job->referenceMetadata.sensitivity;
                 mergedJpeg.output.aperture = job->referenceMetadata.aperture;
                 mergedJpeg.output.focalLengthMm = job->referenceMetadata.focalLengthMm;
@@ -1504,7 +1510,7 @@ void MfsrCaptureJob::runStages(Published& published) {
                             mergedJpeg.output.filmRendered && !mergedJpeg.output.filmDescription.empty();
                         const std::string filmBlock = filmActual ? mergedJpeg.output.filmDescription : "";
                         mergedJpeg.output.imageDescription =
-                            buildExifHeader(job->referenceMetadata.flashMode == 2 /* TORCH */) +
+                            buildExifHeader(job->referenceMetadata.flashMode == 2 /* TORCH */, flashStrobeFired(job->referenceMetadata)) +
                             buildParametersBlock(tuningView, outputInfo, toneUi, filmBlock, filmActual,
                                                  mergeResult->frameCount, mergeResult->outputExtent.width,
                                                  mergeResult->outputExtent.height) +

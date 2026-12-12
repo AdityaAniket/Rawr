@@ -40,6 +40,7 @@ object CaptureTestTags {
     const val LENS_UNAVAILABLE_NOTICE = "capture_lens_unavailable_notice"
     const val PROFILE_ERROR_NOTICE = "capture_profile_error_notice"
     const val TOPBAR_MONITOR = "capture_topbar_monitor"
+    const val TOPBAR_ASPECT = "capture_topbar_aspect"
     const val TOPBAR_SETTINGS = "capture_topbar_settings"
 
     const val EXPOSURE_SCRUB_SHUTTER = "capture_exposure_scrub_shutter"
@@ -55,6 +56,8 @@ object CaptureTestTags {
     const val WB_PANEL = "capture_wb_panel"
     const val WB_SENSOR = "capture_wb_sensor"
     const val MONITOR_PANEL = "capture_monitor_panel"
+    const val WB_PICK_HINT = "capture_wb_pick_hint"
+    const val ASPECT_PANEL = "capture_aspect_panel"
     const val EXPOSURE_MONITOR = "capture_exposure_monitor"
     const val COMPACT_PARAM_ROW = "capture_compact_param_row"
     const val COMPACT_WB = "capture_compact_wb"
@@ -129,7 +132,10 @@ object CaptureTestTags {
     const val BOTTOM_DRAWER_OPEN = "capture_bottom_drawer_open"
     const val TOP_DRAWER = "capture_top_drawer"
     const val BOTTOM_DRAWER = "capture_bottom_drawer"
+    const val BOTTOM_DRAWER_HANDLE = "capture_bottom_drawer_handle"
     const val LOOK_DRAWER = "capture_look_drawer"
+    const val LOOK_STRIP = "capture_look_strip"
+    /** Every placeable element, wherever it sits. */
     fun element(element: CaptureElement): String = "capture_element_${element.id}"
     /** A row of the tray: drag it up or down while customizing. */
     fun trayRow(row: com.rawr.camera.model.TrayRow): String = "capture_tray_row_${row.id}"

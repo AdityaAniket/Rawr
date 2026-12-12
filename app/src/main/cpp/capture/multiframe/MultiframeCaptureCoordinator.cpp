@@ -155,8 +155,11 @@ void MultiframeCaptureCoordinator::abandonBracket(std::uint64_t bracketRequestId
 }
 
 std::shared_ptr<BracketCollector> MultiframeCaptureCoordinator::armLongExposureBurst(std::uint32_t maxFrames) noexcept {
-    if (!experimentalMultiframeEnabled_ || !multiframeFrameRing_ || pendingMultiframeCapture_ || config_.cfa > 3u)
+    if (!experimentalMultiframeEnabled_ || !multiframeFrameRing_ || pendingMultiframeCapture_ || config_.cfa > 3u) {
+        LOGW("MULTIFRAME_LONG_BURST_REFUSED enabled=%d ring=%d pending=%d cfa=%u", experimentalMultiframeEnabled_ ? 1 : 0,
+             multiframeFrameRing_ ? 1 : 0, pendingMultiframeCapture_ ? 1 : 0, config_.cfa);
         return nullptr;
+    }
     // Pinned long frames share the ring with the preview frames in flight.
     const std::size_t capacity = multiframeRingFrames(config_.rawWidth, config_.rawHeight);
     const std::size_t free = capacity > rawrcam::imaging::kRealtimeFramesInFlight + 1u

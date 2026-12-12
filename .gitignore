@@ -103,6 +103,7 @@ RAWR_internal_trace_*.txt
 *.so
 *.dylib
 *.spv
+!native/raw_demosaic/amaze/shaders/spv/*.spv
 
 # Film assets are generated from native/spektrafilm/assets by Gradle
 /app/src/main/assets/spektrafilm/

@@ -568,7 +568,7 @@ private fun GridModeSettingsRow(selected: GridMode, onSelect: (GridMode) -> Unit
         DropdownMenu(expanded = expanded.value, onDismissRequest = { expanded.value = false }) {
             GridMode.entries.forEach { mode ->
                 DropdownMenuItem(
-                    text = { Text(labels.getValue(mode)) },
+                    text = { Text(tr(labels.getValue(mode))) },
                     onClick = {
                         onSelect(mode)
                         expanded.value = false
@@ -650,7 +650,7 @@ private fun ViewfinderResolutionRow(divisor: Int, video: Boolean = false, onSele
         DropdownMenu(expanded = expanded.value, onDismissRequest = { expanded.value = false }) {
             labels.forEach { (value, label) ->
                 DropdownMenuItem(
-                    text = { Text(label) },
+                    text = { Text(tr(label)) },
                     onClick = {
                         onSelect(value)
                         expanded.value = false

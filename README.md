@@ -84,7 +84,7 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   and shaders, so Ed's HDR+ Quality and Rexture are unchanged, and `-Prawr.hdrb=false` builds without it.
 - **Photo aspect ratios:** 3:2 (35 mm), 5:4, 1:1, 16:9, 2.39:1 Scope and XPan 65:24, from the picker in
   the top bar. The JPEG and its gain map are cropped, the DNG stays full; 3:2 and 16:9 fill the screen width
-  in the viewfinder, like 16:9 video.
+  in the viewfinder, like 16:9 video. *(Already in Rawr: Ed's #201.)*
 - **Digital zoom:** pinch the viewfinder for up to 16x on the lens in use (Settings > Viewfinder & controls > Pinch to
   zoom), each lens with its own zoom. The JPEG is the zoomed area; the DNG stays the whole frame with the zoom in its
   EXIF. In HEVC and APV video the zoom set before recording is recorded (not in RAW video, not with gyro
@@ -141,10 +141,11 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   shot at ISO 640, about 80% fewer coloured dots in the JPEG; in a dark room at 1/4 s, ISO 800, no visible dots left
   in a single photo, Rexture and HDR+, two faint ones in HDR+ Bracketed, a charger's LEDs untouched.
 - **Flash and torch** (in testing; from apos-fandango's Rawr X14U): a button beside the timer. Photo: OFF / AUTO /
-  ON / TORCH (AUTO and ON meter with a pre-flash and fire on a single-frame photo; TORCH keeps the merge); Video:
+  ON / TORCH (AUTO and ON meter with a pre-flash and fire on a single-frame photo; with multiframe on, Ed's #202
+  merges a burst of flash-lit frames, asked at 30 fps on the 17U so the sensor keeps the viewfinder's mode); Video:
   the torch. In Studio and Minimal a long press on FLASH goes straight to TORCH and back (Utpal's request, Telegram).
   The LED also lights a tap to focus. Long exposures and flash photos wait for their own frame from the
-  press (also from apos-fandango).
+  press (also from apos-fandango). *(Already in Rawr: Ed's #202.)*
 
 **Lenses and controls**
 - A fresh install starts on the main camera (1x / 23mm), not the profile's first lens; afterwards Rawr starts on
@@ -288,7 +289,7 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   0` brings back the previous layout.
 - **Scopes:** translucent, borderless cards with the mode in the corner (LUMA, RGB, PARADE, VECTOR), lines at
   0/50/100% and clipping in red, and an **RGB PARADE** waveform mode; they hide while a film card is held. While
-  recording with the controls hidden, they move to the picture's corner.
+  recording with the controls hidden, they move to the picture's corner. *(Already in Rawr: Ed's #197.)*
 - **Focus peaking that can stay on** (the viewfinder fix from apos-fandango's Rawr X14U, 13ca6b92): visible on the
   normal viewfinder and in manual focus; the PEAKING chip (VIEW > MONITOR) has OFF, FOCUS and ALWAYS (on in auto
   focus too, to see what the camera focuses on), and a PEAK LVL chip sets LOW / NORMAL / HIGH.
@@ -315,14 +316,15 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   **search** whose index is generated at build time from the settings pages (a result opens its page with
   the setting highlighted). The controls for photo and video are under Viewfinder & controls, Storage and Backup &
   restore under System, the Renderer under RAW development; About, with Credits, on the home. The lens editor keeps
-  the basics on the lens page and the sensor tuning under Advanced.
+  the basics on the lens page and the sensor tuning under Advanced. *(Already in Rawr: Ed's #199 and #203, the
+  search.)*
 
 **White balance**
 - **WB strip** (portrait): PICK, AUTO, MANUAL, the camera's presets, SENSOR and the TEMP / TINT rails in a
   strip just above the exposure row, instead of a panel over the middle of the viewfinder.
 - **Pick neutral** (WB panel > PICK NEUTRAL, then tap something truly white or grey): Rawr measures that
   area and switches to Manual with the temperature and tint that make it neutral; warm picks correct about
-  halfway, keeping some of the light's warmth.
+  halfway, keeping some of the light's warmth. *(Already in Rawr: Ed's #198.)*
 - **Manual WB renders with the requested gains as white**, so the JPEG matches the DNG (it took the HAL's
   own neutral before, a magenta cast). *(Already in Rawr: Ed's #142.)*
 
@@ -334,7 +336,7 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   the key) to correct a translation or add a language without a new build. The list of texts is generated
   from the sources at build time. The capture screen's keys, trays and newer texts, which were missing, are
   translated with AI in all ten; the credits say what each person did, in each language; the list is in
-  alphabetical order.
+  alphabetical order. *(Already in Rawr: Ed's #200.)*
 
 **Video**
 - **Shutter as a speed** (asked for by itzdfplayer on Telegram): the video shutter reads 1/48 at 24 fps for 180°;
@@ -373,7 +375,7 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   fps button showing 30 there; the ceiling check is the-marox's from his PR #3.
 - **Recording aspect ratios (cinema formats):** 1.43:1 IMAX 70mm, 1.66:1 European, 1.85:1 Flat, 1.90:1 DCI /
   IMAX digital, 2:1 Univisium, 2.20:1 Todd-AO 70mm, 2.39:1 Scope, 2.76:1 Ultra Panavision 70 and XPan
-  65:24.
+  65:24. *(Already in Rawr: Ed's #201.)*
 - **Gyro stabilisation** (Standard, Strong) and **Level horizon**, built on apos-fandango's gyro integrator
   from the Rawr X14U fork. The lens OIS is turned off only while the gyro stabilisation is applied; STAB on the
   recording line shows which one is steadying the picture (GYRO, OIS or OFF).

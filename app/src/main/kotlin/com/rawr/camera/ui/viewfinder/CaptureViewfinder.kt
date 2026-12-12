@@ -21,8 +21,10 @@ import com.rawr.camera.architecture.CancelSelfTimer
 import com.rawr.camera.architecture.CaptureDispatch
 import com.rawr.camera.architecture.CloseFocusSelector
 import com.rawr.camera.architecture.FocusAt
+import com.rawr.camera.architecture.PickWhiteBalanceAt
 import com.rawr.camera.architecture.ToggleMonitorPanel
 import com.rawr.camera.architecture.ToggleWhiteBalancePanel
+import com.rawr.camera.architecture.ToggleAspectPanel
 import com.rawr.camera.model.*
 import com.rawr.camera.ui.CaptureDimens
 import com.rawr.camera.ui.CapturePreview
@@ -32,6 +34,7 @@ import com.rawr.camera.ui.controls.RulerPanel
 import com.rawr.camera.ui.controls.DragGrip
 import com.rawr.camera.ui.drawers.MonitoringPalette
 import com.rawr.camera.ui.drawers.WhiteBalancePalette
+import com.rawr.camera.ui.drawers.AspectPalette
 import com.rawr.camera.ui.verticalSwipes
 
 @Composable
@@ -52,6 +55,8 @@ internal fun CaptureViewfinder(
     controlsInTray: Boolean = false,
     /** The exposure sliders, when they lie over the bottom of the viewfinder (under the scrubbers, if those show). */
     sliders: (@Composable () -> Unit)? = null,
+    /** The look strip: the topmost row of what lies over the bottom of the viewfinder. */
+    lookStrip: (@Composable () -> Unit)? = null,
     /** The lens row, when it lies over the bottom of the viewfinder; [lensesFirst] puts it above the controls. */
     lenses: (@Composable () -> Unit)? = null,
     lensesFirst: Boolean = true,
@@ -84,8 +89,8 @@ internal fun CaptureViewfinder(
         // overlaying them. Monitor/render/white-balance palettes remain modal.
         val focusOnly =
             (showControls || controlsInTray) && state.focus.selectorOpen && !state.monitorPanelOpen &&
-                !state.whiteBalancePanelOpen
-        val modalOpen = state.monitorPanelOpen || state.whiteBalancePanelOpen
+                !state.whiteBalancePanelOpen && !state.aspectPanelOpen
+        val modalOpen = state.monitorPanelOpen || state.whiteBalancePanelOpen || state.aspectPanelOpen
         val popupOpen = focusOnly || modalOpen
         Box(
             Modifier
@@ -93,12 +98,13 @@ internal fun CaptureViewfinder(
                 .onSizeChanged { viewfinderSize = it }
                 .then(
                     if (!popupOpen) {
-                        Modifier.pointerInput(state.orientation, state.exposureControl.mode) {
+                        Modifier.pointerInput(state.orientation, state.exposureControl.mode, state.whiteBalancePickArmed) {
                             detectTapGestures(
                                 onTap = { offset ->
                                     if (viewfinderSize.width > 0 && viewfinderSize.height > 0) {
                                         haptics.selection()
-                                        dispatch(FocusAt(offset.toNormalized(viewfinderSize)))
+                                        val point = offset.toNormalized(viewfinderSize)
+                                        dispatch(if (state.whiteBalancePickArmed) PickWhiteBalanceAt(point) else FocusAt(point))
                                     }
                                 },
                                 onLongPress = { offset ->
@@ -123,6 +129,16 @@ internal fun CaptureViewfinder(
         )
 
         ScopeLayer(state, dispatch, preview)
+        if (state.whiteBalancePickArmed) {
+            Box(
+                Modifier.align(Alignment.TopCenter).padding(top = 56.dp)
+                    .background(Color(0x99000000), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag(CaptureTestTags.WB_PICK_HINT)
+            ) {
+                com.rawr.camera.ui.CaptureText("Tap something truly white or grey (not a cream wall)", size = 12, orientation = state.orientation)
+            }
+        }
         Box(Modifier.matchParentSize().then(if (popupOpen) Modifier else Modifier.zIndex(2f))) {
             if (preview.nativeContent) preview.faceOverlay() else FaceBoxes(state.faceDetections)
             AfTarget(state, dispatch)
@@ -138,13 +154,14 @@ internal fun CaptureViewfinder(
             controlFrameModifier
                 .then(if (focusOnly) Modifier.zIndex(21f) else Modifier)
         ) {
-            if (showControls || sliders != null || lenses != null) Column(
+            if (showControls || sliders != null || lenses != null || lookStrip != null) Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = CaptureDimens.ViewfinderBottomPadding)
             ) {
                 @Composable
                 fun LensRow() {
                     if (lenses != null) Box(Modifier.fillMaxWidth().pointerInput(Unit) { detectTapGestures(onTap = {}) }) { lenses() }
                 }
+                if (lookStrip != null) Box(Modifier.fillMaxWidth()) { lookStrip() }
                 if (lensesFirst) LensRow()
                 if (showControls) Box(Modifier.fillMaxWidth().then(scrubbersModifier)) {
                     ViewfinderBottomSlot(
@@ -173,13 +190,15 @@ internal fun CaptureViewfinder(
                     .pointerInput(
                         state.focus.selectorOpen,
                         state.monitorPanelOpen,
-                        state.whiteBalancePanelOpen
+                        state.whiteBalancePanelOpen,
+                        state.aspectPanelOpen
                     ) {
                         detectTapGestures(
                             onTap = {
                                 if (state.focus.selectorOpen) dispatch(CloseFocusSelector)
                                 if (state.monitorPanelOpen) dispatch(ToggleMonitorPanel)
                                 if (state.whiteBalancePanelOpen) dispatch(ToggleWhiteBalancePanel)
+                                if (state.aspectPanelOpen) dispatch(ToggleAspectPanel)
                             }
                         )
                     }
@@ -193,6 +212,8 @@ internal fun CaptureViewfinder(
                     .padding(horizontal = 10.dp, vertical = 10.dp).widthIn(max = 380.dp).fillMaxWidth()
                 if (state.monitorPanelOpen) {
                     MonitoringPalette(state, dispatch, { dispatch(ToggleMonitorPanel) }, paletteModifier)
+                } else if (state.aspectPanelOpen) {
+                    AspectPalette(state, dispatch, { dispatch(ToggleAspectPanel) }, paletteModifier)
                 } else {
                     WhiteBalancePalette(state, dispatch, { dispatch(ToggleWhiteBalancePanel) }, paletteModifier)
                 }

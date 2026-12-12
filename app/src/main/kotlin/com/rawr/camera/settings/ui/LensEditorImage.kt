@@ -1,5 +1,6 @@
 package com.rawr.camera.settings.ui
 
+import com.rawr.camera.i18n.tr
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.clickable
@@ -178,7 +179,7 @@ internal fun LevelsRows(levels: LensLevels, camera: ProbedCamera?, tagPrefix: St
                     },
                     modifier = Modifier.padding(horizontal = 8.dp)
                 ) {
-                    Text("Use camera values (black ${cameraLevels.blackRggb.joinToString("/") { formatLevel(it) }}, white ${formatLevel(cameraLevels.white)})")
+                    Text(tr("Use camera values (black ${cameraLevels.blackRggb.joinToString("/") { formatLevel(it) }}, white ${formatLevel(cameraLevels.white)})"))
                 }
             }
         }

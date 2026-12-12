@@ -42,7 +42,7 @@ class SettingsModelTest {
                     "JPEG",
                     "Display & Control",
                     "Monitoring",
-                    "Control Style",
+                    "Layout",
                     "Storage",
                     "Debug",
                     "About"

@@ -1,5 +1,6 @@
 package com.rawr.camera.ui.controls
 
+import com.rawr.camera.i18n.tr
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -494,7 +495,7 @@ private fun DcpElement(context: ElementContext, modifier: Modifier) {
                 DropdownMenuItem(
                     text = {
                         Text(
-                            name,
+                            tr(name),
                             color = if (file == dcp?.selectedFile) CaptureColors.Accent else LabelColor,
                             style = CaptureLabelStyle.copy(fontSize = 13.sp)
                         )

@@ -112,6 +112,48 @@ bool CameraRequestPipeline::captureBracket(CameraSessionDriver* session, const C
     diag(line);
     return true;
 }
+bool CameraRequestPipeline::captureOneShotBurst(CameraSessionDriver* session, const CameraRequest* repeating,
+                                                const CameraControlState& control, uint64_t tagId, uint32_t count,
+                                                const PrepareRequest& prepare, const char* what) {
+    if (!session || !repeating || tagId == 0 || count == 0) return false;
+    std::vector<std::unique_ptr<CameraRequest>> owned;
+    std::vector<CameraRequest*> requests;
+    for (uint32_t i = 0; i < count; ++i) {
+        auto request = repeating->copy();
+        if (!request) {
+            diag(std::string("CAMERA_ONESHOT_COPY_FAIL what=") + what);
+            return false;
+        }
+        const uint8_t afIdle = ACAMERA_CONTROL_AF_TRIGGER_IDLE;
+        const uint8_t precaptureIdle = ACAMERA_CONTROL_AE_PRECAPTURE_TRIGGER_IDLE;
+        (void)request->setU8(ACAMERA_CONTROL_AF_TRIGGER, 1, &afIdle);
+        (void)request->setU8(ACAMERA_CONTROL_AE_PRECAPTURE_TRIGGER, 1, &precaptureIdle);
+        if (prepare && !prepare(request.get())) {
+            diag(std::string("CAMERA_ONESHOT_PREPARE_FAIL what=") + what);
+            return false;
+        }
+        auto provenance =
+            std::make_unique<CameraRequestProvenance>(CameraRequestProvenance::from(control, nextRequestSerial_++));
+        provenance->optimizedStillRequestId = tagId;
+        if (request->setUserContext(provenance.get()) != ACAMERA_OK) {
+            diag("CAMERA_REQUEST_PROVENANCE_FAIL");
+            return false;
+        }
+        provenance_.push_back(std::move(provenance));
+        requests.push_back(request.get());
+        owned.push_back(std::move(request));
+    }
+    int sequenceId = 0;
+    const RequestStatus s = session->capture(requests, &sequenceId);
+    if (!ok(s)) {
+        diag(std::string("CAMERA_ONESHOT_FAILURE what=") + what + " status=" + statusText(s));
+        return false;
+    }
+    lastCaptureSequence_ = sequenceId;
+    diag(std::string("CAMERA_ONESHOT_BURST_SUBMIT what=") + what + " tag=" + std::to_string(tagId) +
+         " count=" + std::to_string(count) + " sequenceId=" + std::to_string(sequenceId));
+    return true;
+}
 bool CameraRequestPipeline::captureOneShot(CameraSessionDriver* session, const CameraRequest* repeating,
                                            const CameraControlState& control, uint64_t tagId,
                                            const PrepareRequest& prepare, const char* what) {

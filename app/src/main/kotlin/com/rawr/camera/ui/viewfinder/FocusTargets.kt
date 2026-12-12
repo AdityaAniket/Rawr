@@ -1,5 +1,6 @@
 package com.rawr.camera.ui.viewfinder
 
+import com.rawr.camera.i18n.tr
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -106,7 +107,7 @@ internal fun AfTarget(state: CaptureUiState, dispatch: CaptureDispatch) {
             }
             if (state.focus.mode == FocusMode.AfLock) {
                 Text(
-                    "L",
+                    tr("L"),
                     color = color,
                     fontFamily = CaptureMono,
                     fontWeight = FontWeight.ExtraBold,
@@ -250,8 +251,7 @@ internal fun SpotAeTarget(state: CaptureUiState, dispatch: CaptureDispatch) {
                     .border(2.dp, color.copy(alpha = alpha), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    "AE",
+                Text(tr("AE"),
                     color = color.copy(alpha = alpha),
                     fontFamily = CaptureMono,
                     fontWeight = FontWeight.ExtraBold,
@@ -377,7 +377,7 @@ private fun FocusModeSelector(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    if (mode == FocusMode.AfLock) "AF LOCK" else mode.name.uppercase(),
+                    tr(if (mode == FocusMode.AfLock) "AF LOCK" else mode.name.uppercase()),
                     color =
                         when {
                             active -> CaptureColors.Accent

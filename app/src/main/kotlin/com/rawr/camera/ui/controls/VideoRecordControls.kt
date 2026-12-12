@@ -1,5 +1,6 @@
 package com.rawr.camera.ui.controls
 
+import com.rawr.camera.i18n.tr
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -104,7 +105,7 @@ internal fun VideoRecordTimer(
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (showDropCount) Text(
-            dropped?.let { "DROP $it" } ?: "DROP —",
+            tr(dropped?.let { "DROP $it" } ?: "DROP —"),
             color = CaptureColors.Danger,
             fontFamily = CaptureMono,
             fontWeight = FontWeight.Bold,
@@ -115,7 +116,7 @@ internal fun VideoRecordTimer(
         )
         Box(Modifier.size(8.dp).background(CaptureColors.Danger, CircleShape))
         Text(
-            status,
+            tr(status),
             color = Color.White,
             fontFamily = CaptureMono,
             fontWeight = FontWeight.Bold,

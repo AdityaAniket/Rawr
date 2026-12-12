@@ -96,7 +96,8 @@ class NativeCameraController {
     // From apos-fandango's rawr-xiaomi14u (Night): drops a long-exposure burst's frames still to come (stop and merge).
     bool abortLongExposure();
     bool flashStillArmed() const;
-    bool captureFlash(uint64_t requestId);
+    // count > 1: a burst of that many frames under one lit flash window (for the multiframe merge).
+    bool captureFlash(uint64_t requestId, uint32_t count = 1);
     // Capture-stream routes (LensRoute::photoStream): `count` full-size
     // stills at the viewfinder's exposure, tagged requestId.
     bool captureFullSize(uint64_t requestId, uint32_t count, bool retainFocus = false, bool moreExposures = false);

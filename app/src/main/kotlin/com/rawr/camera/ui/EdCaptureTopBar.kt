@@ -4,14 +4,20 @@ package com.rawr.camera.ui
 // Classic, Studio and Minimal keep this fork's CaptureTopBar.
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import com.rawr.camera.ui.icons.Icons
+import com.rawr.camera.i18n.tr
+import com.rawr.camera.ui.icons.outlined.AspectRatio
 import com.rawr.camera.ui.icons.outlined.Settings
 import com.rawr.camera.ui.icons.outlined.Timer
 import com.rawr.camera.ui.icons.outlined.TimerOff
 import com.rawr.camera.ui.icons.outlined.Visibility
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -40,6 +46,7 @@ internal fun EdCaptureTopBar(
     onOpenSettings: () -> Unit,
     videoLocked: Boolean = false,
     onOpenMonitoring: () -> Unit,
+    onOpenAspect: () -> Unit,
     controlsEnabled: Boolean = true
 ) {
     val haptics = LocalCaptureHaptics.current
@@ -107,6 +114,7 @@ internal fun EdCaptureTopBar(
         TopBarSlot {
             SelfTimerTopBarChoice(state, dispatch, enabled = controlsEnabled, font = font)
         }
+        TopBarSlot { AspectTopBarButton(state, onOpenAspect, controlsEnabled && !videoLocked, font) }
         TopBarSlot {
             IconToggleButton(
                 checked = state.monitorPanelOpen || state.armedOverlays.isNotEmpty() ||
@@ -198,6 +206,50 @@ private fun SelfTimerTopBarChoice(
             Text(
                 label,
                 color = if (armed) CaptureColors.Accent else CaptureColors.Muted,
+                fontFamily = font,
+                fontSize = 9.sp,
+                lineHeight = 10.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                modifier = Modifier.uprightInLandscape(state.orientation)
+            )
+        }
+    }
+}
+
+/** Photo aspect ratio (JPEG crop) or the video aspect ratio; opens the aspect palette. */
+@Composable
+private fun AspectTopBarButton(
+    state: CaptureUiState,
+    onOpen: () -> Unit,
+    enabled: Boolean,
+    font: androidx.compose.ui.text.font.FontFamily?
+) {
+    val haptics = LocalCaptureHaptics.current
+    val video = state.captureMode == CaptureMode.Video
+    val label = if (video) state.videoAspect.shortLabel else state.photoAspect.shortLabel
+    val cropped = if (video) state.videoAspect != com.rawr.camera.video.VideoAspect.Native
+    else state.photoAspect != com.rawr.camera.model.PhotoAspect.Native
+    TextButton(
+        onClick = { haptics.selection(); onOpen() },
+        enabled = enabled,
+        modifier = Modifier.size(48.dp).testTag(CaptureTestTags.TOPBAR_ASPECT)
+            .semantics {
+                contentDescription = if (video) "Video aspect ratio $label. Tap to choose."
+                else "Photo aspect ratio $label, applied to the JPEG only. Tap to choose."
+            },
+        contentPadding = PaddingValues(0.dp)
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(
+                Icons.Outlined.AspectRatio,
+                contentDescription = null,
+                tint = if (cropped) CaptureColors.Accent else CaptureColors.Muted,
+                modifier = Modifier.size(22.dp).uprightInLandscape(state.orientation)
+            )
+            Text(
+                tr(label.uppercase()),
+                color = if (cropped) CaptureColors.Accent else CaptureColors.Muted,
                 fontFamily = font,
                 fontSize = 9.sp,
                 lineHeight = 10.sp,

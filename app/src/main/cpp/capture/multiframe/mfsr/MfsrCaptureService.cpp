@@ -99,6 +99,20 @@ MfsrCaptureService::~MfsrCaptureService() {
 }
 
 void MfsrCaptureService::configure(const Geometry& geometry, bool warmEnabled) {
+    // Rawr 17U fork: a journal-only merge still running keeps its engines; the worker resets them after it and warms
+    // the new geometry's arena once idle (rewarmArena), so the new lens starts without waiting for the photo.
+    if (workerDetachable()) {
+        stopWarm();
+        deferredReset_.store(true, std::memory_order_release);
+        std::lock_guard<std::mutex> lock(queueMutex_);
+        geometry_ = geometry;
+        const std::uint64_t arena = warmEnabled ? estimateMergeArenaBytes(geometry.rawWidth, geometry.rawHeight,
+                                                                          burstCoordinator_.nextAlgorithmId())
+                                                : 0u;
+        warmArenaBytes_ = arena <= 1536ull * 1024u * 1024u ? arena : 0u;
+        LOGI("MULTIFRAME_CONFIGURE_DEFERRED raw=%ux%u (a merge is still running)", geometry.rawWidth, geometry.rawHeight);
+        return;
+    }
     stopWorker();
     stopWarm();
     burstCoordinator_.reset();
@@ -167,6 +181,16 @@ void MfsrCaptureService::configure(const Geometry& geometry, bool warmEnabled) {
 }
 
 void MfsrCaptureService::reset() noexcept {
+    // Rawr 17U fork (lens switch during a 50 MP merge): see configure.
+    if (workerDetachable()) {
+        stopWarm();
+        deferredReset_.store(true, std::memory_order_release);
+        std::lock_guard<std::mutex> lock(queueMutex_);
+        geometry_ = {};
+        warmArenaBytes_ = 0;
+        LOGI("MULTIFRAME_RESET_DEFERRED (a merge is still running)");
+        return;
+    }
     stopWorker();
     stopWarm();
     burstCoordinator_.reset();
@@ -250,6 +274,8 @@ std::uint64_t MfsrCaptureService::start(std::unique_ptr<PendingMultiframeCapture
                     current->readyCondition.wait(lock, [&] { return current->ready || current->selected; });
                     live = current->live;
                 }
+                currentKind_.store(live ? 1 : 2, std::memory_order_release);
+                applyDeferredReset();
                 MultiframeWorkItem* originalItem = current->work.get();
                 auto& original = *originalItem;
                 // Kept for the failure report once the work item belongs to the job.
@@ -381,9 +407,13 @@ std::uint64_t MfsrCaptureService::start(std::unique_ptr<PendingMultiframeCapture
                         std::lock_guard<std::mutex> lock(queueMutex_);
                         idle = queuedWork_.empty();
                     }
-                    if (idle) rewarmArena();
+                    if (idle) {
+                        applyDeferredReset();
+                        rewarmArena();
+                    }
                 }
                 std::lock_guard<std::mutex> lock(queueMutex_);
+                currentKind_.store(0, std::memory_order_release);
                 if (!queuedWork_.empty()) {
                     current = std::move(queuedWork_.front());
                     queuedWork_.pop_front();
@@ -656,23 +686,47 @@ void MfsrCaptureService::rewarmArena() noexcept {
     // 4 GiB stay free next to it, which this phone never has: every shot after the first then paid ~250 ms to build
     // it again). The camera holds the same arena while it is open (configure), so give it back once the burst is
     // done, if the system still has room beside it.
-    if (warmArenaBytes_ == 0 || vulkan_.device() == VK_NULL_HANDLE) return;
+    Geometry geometry{};
+    std::uint64_t warmArenaBytes = 0;
+    {
+        std::lock_guard<std::mutex> lock(queueMutex_);
+        geometry = geometry_;
+        warmArenaBytes = warmArenaBytes_;
+    }
+    if (warmArenaBytes == 0 || geometry.rawWidth == 0 || vulkan_.device() == VK_NULL_HANDLE) return;
     constexpr std::uint64_t kRewarmHeadroomBytes = 1536ull * 1024u * 1024u;
     const std::uint64_t avail = memAvailableBytes();
-    if (avail < warmArenaBytes_ + kRewarmHeadroomBytes) {
-        LOGI("MULTIFRAME_REWARM skip availMB=%.0f arenaMB=%.0f", double(avail) / 1048576.0, double(warmArenaBytes_) / 1048576.0);
+    if (avail < warmArenaBytes + kRewarmHeadroomBytes) {
+        LOGI("MULTIFRAME_REWARM skip availMB=%.0f arenaMB=%.0f", double(avail) / 1048576.0, double(warmArenaBytes) / 1048576.0);
         return;
     }
     try {
         const auto begin = std::chrono::steady_clock::now();
-        burstCoordinator_.warmAll(vulkan_.physicalDevice(), vulkan_.device(), vulkan_.queueFamily(), geometry_.rawWidth,
-                                  geometry_.rawHeight);
+        burstCoordinator_.warmAll(vulkan_.physicalDevice(), vulkan_.device(), vulkan_.queueFamily(), geometry.rawWidth,
+                                  geometry.rawHeight);
         LOGI("MULTIFRAME_REWARM arena ready in %.1f ms (availMB=%.0f)",
              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count(),
              double(avail) / 1048576.0);
     } catch (...) {
         LOGE("MULTIFRAME_REWARM_FAIL (next burst builds its own arena)");
     }
+}
+
+bool MfsrCaptureService::workerDetachable() noexcept {
+    std::lock_guard<std::mutex> lock(queueMutex_);
+    if (!workerActive_ || currentKind_.load(std::memory_order_acquire) != 2) return false;
+    for (const auto& queued : queuedWork_) {
+        std::lock_guard<std::mutex> itemLock(queued->mutex);
+        if (!queued->ready || queued->live) return false;
+    }
+    return true;
+}
+
+void MfsrCaptureService::applyDeferredReset() noexcept {
+    if (!deferredReset_.exchange(false, std::memory_order_acq_rel)) return;
+    LOGI("MULTIFRAME_DEFERRED_RESET_APPLIED");
+    burstCoordinator_.reset();
+    renderedStill_.reset();
 }
 
 void MfsrCaptureService::stopWarm() noexcept {

@@ -422,6 +422,10 @@ class SessionEngine {
     std::mutex longBurstMu_;
     std::weak_ptr<rawrcam::capture::multiframe::BracketCollector> longBurstCollector_;
     uint32_t prepareLongExposureBurst(uint32_t maxFrames, int64_t exposureTimeNs);
+    uint32_t prepareFlashBurst(uint32_t maxFrames);
+    uint32_t adoptCollectedBurst(const std::shared_ptr<rawrcam::capture::multiframe::BracketCollector>& collector,
+                                 std::chrono::steady_clock::time_point deadline, const char* label,
+                                 std::chrono::milliseconds idle = std::chrono::milliseconds(0));
     uint64_t nextFullSizeBurstTag_ = 1ull << 62;  // apart from photo request ids
     // A capture-stream lens: photos come only from its full-size stills, never a binned viewfinder frame.
     bool fullSizeStillsOnly();

@@ -119,6 +119,9 @@ internal fun CaptureTopBar(
         androidx.compose.ui.platform.LocalLayoutDirection provides
             if (dockReversed) androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.platform.LocalLayoutDirection.current
     ) {
+    // This content can be recomposed on its own (a value read by one of the cells changes, e.g. on a lens switch):
+    // the cells gathered last time are dropped first, or the row lays every cell out twice, each at half width.
+    cells.clear()
     Row(
         Modifier
             .fillMaxWidth()

@@ -1,5 +1,6 @@
 package com.rawr.camera.ui
 
+import com.rawr.camera.i18n.tr
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -118,7 +119,7 @@ internal fun CaptureText(
     val scale = fitScale
     GlowBox(glow != null) { tint ->
         Text(
-            label.uppercase(), modifier.uprightInLandscape(orientation),
+            tr(label).uppercase(), modifier.uprightInLandscape(orientation),
             onTextLayout = { if (fit && it.hasVisualOverflow && scale > .55f) fitScale = minOf(fitScale, scale * .9f) },
             style = CaptureLabelStyle.copy(
                 fontSize = (size * fitScale).sp,

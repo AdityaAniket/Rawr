@@ -17,6 +17,7 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.delay
+import com.rawr.camera.i18n.tr
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -455,7 +456,7 @@ internal fun StandaloneNumericSliderRow(
                 )
             }
             Text(
-                valueFormatter?.invoke(value)
+                tr(valueFormatter?.invoke(value)
                     ?: (
                         (
                             if (decimals ==
@@ -467,7 +468,7 @@ internal fun StandaloneNumericSliderRow(
                             }
                             ) +
                             unit
-                        ),
+                        )),
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (modified) FontWeight.SemiBold else null,
                 // Rawr 17U fork: a double tap on the value resets it too; a tap still opens the entry.
@@ -525,16 +526,16 @@ internal fun StandaloneNumericSliderRow(
             ?: if (textEntry != null) null else text.replace(',', '.').toFloatOrNull()?.takeIf { it.isFinite() }
         AlertDialog(
             onDismissRequest = { entry = null },
-            title = { Text(label) },
+            title = { Text(tr(label)) },
             text = {
                 OutlinedTextField(
                     value = text,
                     onValueChange = { entry = it },
                     singleLine = true,
                     isError = text.isNotEmpty() && parsed == null,
-                    prefix = textEntry?.prefix?.let { { Text(it) } },
+                    prefix = textEntry?.prefix?.let { { Text(tr(it)) } },
                     supportingText = {
-                        Text(textEntry?.hint ?: (String.format(Locale.US, "%.${decimals}f – %.${decimals}f", minimum, maximum) + unit))
+                        Text(tr(textEntry?.hint ?: (String.format(Locale.US, "%.${decimals}f – %.${decimals}f", minimum, maximum) + unit)))
                     },
                     keyboardOptions = KeyboardOptions(keyboardType = if (textEntry != null) KeyboardType.Number else KeyboardType.Decimal)
                 )
@@ -634,7 +635,7 @@ private fun SliderNudge(symbol: String, enabled: Boolean, tag: Modifier, onClick
         contentPadding = PaddingValues(0.dp),
         modifier = tag.size(36.dp, 32.dp)
     ) {
-        Text(symbol, style = MaterialTheme.typography.titleSmall)
+        Text(tr(symbol), style = MaterialTheme.typography.titleSmall)
     }
 }
 

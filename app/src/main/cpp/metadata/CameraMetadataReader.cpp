@@ -200,6 +200,9 @@ std::optional<CameraContextMetadata> readCameraContextMetadata(const ACameraMeta
         out.hasFlashInfoAvailable = true;
         out.flashInfoAvailable = flashAvailable->data.u8[0] != 0;
     }
+    if (const auto strength = entry(characteristics, ACAMERA_FLASH_INFO_STRENGTH_MAXIMUM_LEVEL);
+        strength && strength->data.i32 && strength->count >= 1)
+        out.flashStrengthMaxLevel = strength->data.i32[0];
 
     out.color.referenceIlluminant1 = illuminant(characteristics, ACAMERA_SENSOR_REFERENCE_ILLUMINANT1);
     out.color.referenceIlluminant2 = illuminant(characteristics, ACAMERA_SENSOR_REFERENCE_ILLUMINANT2);

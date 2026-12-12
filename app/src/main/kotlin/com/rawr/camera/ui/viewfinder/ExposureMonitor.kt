@@ -1,5 +1,6 @@
 package com.rawr.camera.ui.viewfinder
 
+import com.rawr.camera.i18n.tr
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -75,7 +76,7 @@ internal fun MonitorMetric(label: String, value: String, valueColor: Color = Col
     Row(verticalAlignment = Alignment.CenterVertically) {
         MonitorLabel(label)
         Text(
-            " $value",
+            tr(" $value"),
             color = valueColor,
             fontFamily = CaptureMono,
             fontSize = 8.sp,
@@ -89,7 +90,7 @@ internal fun MonitorMetric(label: String, value: String, valueColor: Color = Col
 @Composable
 internal fun MonitorLabel(label: String) {
     Text(
-        label,
+        tr(label),
         color = CaptureColors.Muted.copy(alpha = .72f),
         fontFamily = CaptureMono,
         fontSize = 6.sp,

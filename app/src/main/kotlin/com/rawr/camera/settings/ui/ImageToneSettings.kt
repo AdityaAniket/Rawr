@@ -222,10 +222,10 @@ private fun ProfileSelectionRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+            Text(tr(title), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
             if (value != null) {
                 Text(
-                    value,
+                    tr(value),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
                     maxLines = 2,
@@ -409,7 +409,7 @@ internal fun LutProfileSettings(
             Text(tr("Delete LUT Profile?"))
         }, text = {
             Text(
-                "Delete ‘${selected.name}’? LUT files that are no longer referenced by another profile will also be removed."
+                tr("Delete ‘${selected.name}’? LUT files that are no longer referenced by another profile will also be removed.")
             )
         }, confirmButton = {
             TextButton(onClick = {

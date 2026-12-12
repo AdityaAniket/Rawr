@@ -318,7 +318,7 @@ class NativeCaptureScreenController(
     }
 
     private fun PresentationCaptureAction.isDurableCapturePreference(): Boolean = when (this) {
-        CycleOutputFormat, ToggleWaveformMode -> true
+        CycleOutputFormat, ToggleWaveformMode, is SetWaveformMode -> true
         is ToggleOverlayArmed, is ToggleFalseColor, is ToggleScope -> true
         ToggleFilmSim, ToggleMultiframe -> true
         is SetCaptureLayout, is SetCaptureGrid -> true
@@ -459,7 +459,33 @@ class NativeCaptureScreenController(
         update { CaptureTransitions.requestExposureCandidate(it, ExposureParameter.Shutter, match.key) }
     }
 
+    // Rawr 17U fork: a lens tapped while a photo's frames are still coming in ("Hold still": a full-size burst of the
+    // 50 MP lenses, HDR+ Bracketed's post-shutter frames) waits for them. Switching at once closed the camera under
+    // the burst: the photo was lost ("Full-resolution acquisition failed") and the hold never ended, so the shutter
+    // kept spinning. At most 5 s, so a hold that never ends cannot keep the lens.
+    @Volatile private var pendingLensId: String? = null
+    private var pendingLensJob: kotlinx.coroutines.Job? = null
+
     private fun selectLens(lensId: String) {
+        if (state.value.bracketHoldActive) {
+            pendingLensId = lensId
+            if (pendingLensJob?.isActive != true) {
+                pendingLensJob = scope.launch {
+                    val deadline = android.os.SystemClock.uptimeMillis() + 5_000L
+                    while (state.value.bracketHoldActive && android.os.SystemClock.uptimeMillis() < deadline) delay(50)
+                    pendingLensId?.let {
+                        pendingLensId = null
+                        selectLensNow(it)
+                    }
+                }
+            }
+            return
+        }
+        pendingLensId = null
+        selectLensNow(lensId)
+    }
+
+    private fun selectLensNow(lensId: String) {
         val target = state.value.capabilities.lenses.firstOrNull { it.id == lensId } ?: return
         if (videoLocked()) {
             // Rawr 17U fork, lens switch while recording: not in RAW video, not to a lens whose RAW is smaller than

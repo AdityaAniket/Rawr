@@ -41,6 +41,10 @@ class CameraRequestPipeline final {
     // tagged tagId when non-zero (0: an untagged trigger frame, e.g. the AE precapture).
     bool captureOneShot(CameraSessionDriver*, const CameraRequest* repeating, const CameraControlState&, uint64_t tagId,
                         const PrepareRequest& prepare, const char* what);
+    // Flash burst: [count] one-shot copies of the repeating request (its flash AE mode kept), submitted
+    // together and all tagged tagId; the camera keeps the flash lit across them.
+    bool captureOneShotBurst(CameraSessionDriver*, const CameraRequest* repeating, const CameraControlState&,
+                             uint64_t tagId, uint32_t count, const PrepareRequest& prepare, const char* what);
     uint64_t latestSubmittedSerial() const noexcept { return latestSubmittedRequestSerial_; }
     int lastCaptureSequence() const noexcept { return lastCaptureSequence_; }
     void retire() noexcept { provenance_.clear(); }

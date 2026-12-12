@@ -1,5 +1,6 @@
 package com.rawr.camera.ui.controls
 
+import com.rawr.camera.i18n.tr
 import com.rawr.camera.ui.CaptureColors
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -262,7 +263,7 @@ internal fun ReferenceExposureRail(
             verticalArrangement = Arrangement.Center
         ) {
             Text(
-                title,
+                tr(title),
                 color = Color.White.copy(alpha = .82f),
                 style = textStyle,
                 fontFamily = font,
@@ -272,7 +273,7 @@ internal fun ReferenceExposureRail(
                 letterSpacing = .35.sp
             )
             Text(
-                current,
+                tr(current),
                 color = Color.White.copy(alpha = .98f),
                 style = textStyle,
                 fontFamily = font,
@@ -284,7 +285,7 @@ internal fun ReferenceExposureRail(
         }
 
         Text(
-            previous,
+            tr(previous),
             color = anchorColor,
             style = textStyle,
             fontFamily = font,
@@ -296,7 +297,7 @@ internal fun ReferenceExposureRail(
                     .padding(start = CaptureDimens.ExposureHorizontalInset, bottom = 2.dp)
         )
         Text(
-            next,
+            tr(next),
             color = anchorColor,
             style = textStyle,
             fontFamily = font,

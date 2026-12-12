@@ -232,6 +232,7 @@ void SessionEngine::setPersistentEngineEnabled(bool enabled) {
     LOGI("PERSISTENT_ENGINE enabled=%s", enabled ? "true" : "false");
 }
 uint32_t SessionEngine::prepareExperimentalMultiframe(uint32_t maxFrames, uint32_t longFrames, bool rextureLongFrame) {
+    LOGI("MULTIFRAME_PREPARE maxFrames=%u longFrames=%u rextureLong=%d", maxFrames, longFrames, rextureLongFrame ? 1 : 0);
     // HDR+ Bracketed: when the shutter/gain limits would leave the long
     // frames too dark to help (they would be skipped), freeze their slots as
     // burst frames instead. Checked outside mu_ like other camera calls.
@@ -245,6 +246,10 @@ uint32_t SessionEngine::prepareExperimentalMultiframe(uint32_t maxFrames, uint32
                 return prepareLongExposureBurst(maxFrames + longFrames, exposure->exposureTimeNs);
         }
     }
+    // Flash Auto / On: the ring's frames are unlit, so the merge takes a burst of flash-lit frames instead.
+    if (const auto* controller = cameraControls_.controller();
+        controller && !controller->hasFullSizeCapture() && controller->flashStillArmed())
+        return prepareFlashBurst(maxFrames);
     // Capture-stream lens: the ZSL ring holds only binned viewfinder frames;
     // the merge takes a burst of full-size stills requested now.
     if (const auto* controller = cameraControls_.controller(); controller && controller->hasFullSizeCapture()) {
@@ -344,8 +349,50 @@ uint32_t SessionEngine::prepareLongExposureBurst(uint32_t maxFrames, int64_t exp
     // exposure plus a second.
     const auto deadline = std::chrono::steady_clock::now() +
                           std::chrono::milliseconds(int64_t(collector->expected()) * (exposureTimeNs / 1'000'000 + 1000));
-    auto taken = collector->take(deadline);
-    abandon();
+    return adoptCollectedBurst(collector, deadline, "MULTIFRAME_LONG_BURST_FRAMES");
+}
+// Flash with the merge: a burst of lit frames (the camera keeps the flash on across them) instead of the ring's
+// unlit frames. 0 means no usable burst, and the press falls back to a single flash still.
+uint32_t SessionEngine::prepareFlashBurst(uint32_t maxFrames) {
+    auto* controller = cameraControls_.controller();
+    if (!controller) return 0u;
+    std::shared_ptr<rawrcam::capture::multiframe::BracketCollector> collector;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        collector = capture_.multiframe().armLongExposureBurst(
+            std::min<uint32_t>(maxFrames, capture::kMaxBurstFrames));  // the ring's free slots cap it further
+    }
+    if (!collector) {
+        LOGW("MULTIFRAME_FLASH_BURST_NOT_ARMED maxFrames=%u", maxFrames);
+        return 0u;
+    }
+    LOGI("MULTIFRAME_FLASH_BURST_ARMED request=%llu expected=%u", static_cast<unsigned long long>(collector->requestId()),
+         collector->expected());
+    const auto requestId = collector->requestId();
+    const auto abandon = [&] {
+        std::lock_guard<std::mutex> lock(mu_);
+        capture_.multiframe().abandonBracket(requestId);
+    };
+    // Runs the precapture (pre-flash) and waits for AE before it submits the burst.
+    if (!controller->captureFlash(requestId, collector->expected())) {
+        abandon();
+        LOGW("MULTIFRAME_FLASH_BURST_SUBMIT_FAIL request=%llu", static_cast<unsigned long long>(requestId));
+        return 0u;
+    }
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(3000 + int64_t(collector->expected()) * 250);
+    // A frame the app drops (a stalled buffer) must not hold the shot for the whole deadline.
+    return adoptCollectedBurst(collector, deadline, "MULTIFRAME_FLASH_BURST_FRAMES", std::chrono::milliseconds(600));
+}
+uint32_t SessionEngine::adoptCollectedBurst(
+    const std::shared_ptr<rawrcam::capture::multiframe::BracketCollector>& collector,
+    std::chrono::steady_clock::time_point deadline, const char* label, std::chrono::milliseconds idle) {
+    const auto requestId = collector->requestId();
+    auto taken = idle.count() > 0 ? collector->takeUntilIdle(deadline, idle) : collector->take(deadline);
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        capture_.multiframe().abandonBracket(requestId);
+    }
     rawrcam::capture::multiframe::FrozenBurst burst;
     for (auto& f : taken) {
         if (f.frames.size() != 1u || f.refs.size() != 1u || f.metadata.size() != 1u || f.colors.size() != 1u ||
@@ -360,9 +407,8 @@ uint32_t SessionEngine::prepareLongExposureBurst(uint32_t maxFrames, int64_t exp
         burst.metadata.push_back(std::move(f.metadata.front()));
         burst.colors.push_back(std::move(f.colors.front()));
     }
-    LOGI("MULTIFRAME_LONG_BURST_FRAMES request=%llu expected=%u received=%zu exposureNs=%lld",
-         static_cast<unsigned long long>(requestId), collector->expected(), burst.frames.size(),
-         static_cast<long long>(exposureTimeNs));
+    LOGI("%s request=%llu expected=%u received=%zu", label, static_cast<unsigned long long>(requestId),
+         collector->expected(), burst.frames.size());
     // Fewer than two frames is no merge: the press falls back to a single still.
     if (burst.frames.size() < 2u) return 0u;
     burst.referenceIndex = static_cast<std::uint32_t>(burst.frames.size() / 2u);

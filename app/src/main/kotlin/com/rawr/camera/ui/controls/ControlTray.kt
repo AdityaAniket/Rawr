@@ -130,12 +130,20 @@ internal fun CameraRowContent(
     onOpenLensSettings: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // A side with nothing in it draws nothing, so with one side filled the lens rail would sit off centre: the empty
+    // side keeps its room. With both empty the rail takes the whole row.
+    val arrangement = context.quick.arrangement
+    fun filled(slot: ControlSlot) =
+        editing != null || (!arrangement.minimal && arrangement.slots(context.state.captureMode)[slot] != null)
+    val startFilled = filled(ControlSlot.CameraRowStart)
+    val endFilled = filled(ControlSlot.CameraRowEnd)
     Row(
         modifier.fillMaxWidth().height(CameraRowHeight).padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         TraySlot(context, ControlSlot.CameraRowStart, editing, Modifier.size(CameraRowHeight))
+        if (!startFilled && endFilled) Spacer(Modifier.size(CameraRowHeight))
         LensRail(
             state = context.state,
             groups = lensGroups,
@@ -150,6 +158,7 @@ internal fun CameraRowContent(
             onOpenLensSettings = onOpenLensSettings,
             modifier = Modifier.weight(1f)
         )
+        if (startFilled && !endFilled) Spacer(Modifier.size(CameraRowHeight))
         TraySlot(context, ControlSlot.CameraRowEnd, editing, Modifier.size(CameraRowHeight))
     }
 }

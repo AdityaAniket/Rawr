@@ -782,6 +782,8 @@ struct NativeCameraController::Impl final : CameraEventSink {
         flashFrameTag.store(tag, std::memory_order_relaxed);
     }
     std::atomic<int32_t> lastAeState{-1};
+    // The tag of a flash burst under way: every frame of it logs its flash state (is the flash lit across the burst?).
+    std::atomic<uint64_t> flashBurstTag{0};
     void setFlashMode(int mode) {
         std::lock_guard<std::mutex> lock(mutex);
         const auto m = uint8_t(std::clamp(mode, 0, 3));
@@ -804,7 +806,8 @@ struct NativeCameraController::Impl final : CameraEventSink {
     // power). Otherwise the camera's AE flash: a precapture trigger (the pre-flash meters), wait for AE to settle
     // (up to 1.5 s), then a still-intent copy of the repeating request; the camera sets the exposure and fires.
     // Runs on the capture worker; the lock is not held across the wait.
-    bool captureFlash(uint64_t requestId) {
+    bool captureFlash(uint64_t requestId, uint32_t count) {
+        count = std::clamp<uint32_t>(count, 1u, 30u);
         bool manual = false;
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -816,7 +819,7 @@ struct NativeCameraController::Impl final : CameraEventSink {
                                                    std::max(caps.exposureTimeMinNs, caps.exposureTimeMaxNs));
                 const int32_t isoMin = std::max(1, caps.sensitivityMin);
                 const int32_t iso = std::clamp(control.requestedSensitivity, isoMin, std::max(isoMin, caps.sensitivityMax));
-                const std::vector<CameraRequestPipeline::BracketExposure> exposures{{shutter, iso}};
+                const std::vector<CameraRequestPipeline::BracketExposure> exposures(count, {shutter, iso});
                 const bool sent = requests.captureBracket(deviceSession.session(), deviceSession.request(), control,
                     exposures, requestId, [](CameraRequest* r) {
                         const uint8_t single = ACAMERA_FLASH_MODE_SINGLE;
@@ -824,7 +827,8 @@ struct NativeCameraController::Impl final : CameraEventSink {
                         (void)r->setU8(ACAMERA_CONTROL_CAPTURE_INTENT, 1, &intent);
                         return r->setU8(ACAMERA_FLASH_MODE, 1, &single) == ACAMERA_OK;
                     });
-                if (sent) armFlashFrameLocked(requestId, shutter);
+                if (count > 1) flashBurstTag.store(requestId, std::memory_order_relaxed);
+                else if (sent) armFlashFrameLocked(requestId, shutter);
                 diag("CAMERA_FLASH_STILL manual=1 sent=" + std::to_string(sent ? 1 : 0) + " tag=" +
                      std::to_string(requestId) + " shutterNs=" + std::to_string(shutter) + " iso=" + std::to_string(iso));
                 return sent;
@@ -863,17 +867,35 @@ struct NativeCameraController::Impl final : CameraEventSink {
             control.flashSequence = false;
             return false;
         }
-        const bool sent = requests.captureOneShot(deviceSession.session(), deviceSession.request(), control, requestId,
-            [](CameraRequest* r) {
-                const uint8_t intent = ACAMERA_CONTROL_CAPTURE_INTENT_STILL_CAPTURE;
-                return r->setU8(ACAMERA_CONTROL_CAPTURE_INTENT, 1, &intent) == ACAMERA_OK;
-            }, "flash_still");
-        // Back to plain AE for the viewfinder once the still is queued (it carries its own flash AE mode).
+        // A merged burst keeps the camera's flash exposure but caps the frame time through the frame rate range: its
+        // own pick for a far scene is a slow shutter (handshake blur), and the merge cleans the noise. Ed's #202 asks
+        // 60 fps (1/60 s); Rawr 17U fork: on the 17 Ultra a 60 fps request moves the main sensor to its 4096x2560
+        // 60 fps mode, so the 4096x3072 frames came with their last 512 rows empty (a black band on the merged photo).
+        // 30 fps keeps the viewfinder's sensor mode (frame time capped at 1/30 s).
+        const bool fastBurst = count > 1;
+        const auto stillIntent = [fastBurst](CameraRequest* r) {
+            const uint8_t intent = ACAMERA_CONTROL_CAPTURE_INTENT_STILL_CAPTURE;
+            if (fastBurst) {
+                const int32_t fps[2] = {30, 30};
+                (void)r->setI32(ACAMERA_CONTROL_AE_TARGET_FPS_RANGE, 2, fps);
+            }
+            return r->setU8(ACAMERA_CONTROL_CAPTURE_INTENT, 1, &intent) == ACAMERA_OK;
+        };
+        if (count > 1) flashBurstTag.store(requestId, std::memory_order_relaxed);
+        const bool sent = count > 1
+            ? requests.captureOneShotBurst(deviceSession.session(), deviceSession.request(), control, requestId, count,
+                                           stillIntent, "flash_burst")
+            : requests.captureOneShot(deviceSession.session(), deviceSession.request(), control, requestId,
+                                      stillIntent, "flash_still");
+        // The still is queued (it carries its own flash AE mode); release the tap regions.
         control.flashSequence = false;
         submitRepeatingLocked();
-        if (sent) armFlashFrameLocked(requestId, 0);
+        // Flash Auto with AE settled on CONVERGED (not FLASH_REQUIRED): the scene is bright enough, the flash will not
+        // fire, so the tagged frame is the photo; waiting for a lit frame would only delay it.
+        const bool flashSkipped = control.flashMode == 1 && state == ACAMERA_CONTROL_AE_STATE_CONVERGED;
+        if (sent && count == 1 && !flashSkipped) armFlashFrameLocked(requestId, 0);
         diag("CAMERA_FLASH_STILL manual=0 sent=" + std::to_string(sent ? 1 : 0) + " tag=" + std::to_string(requestId) +
-             " mode=" + std::to_string(int(control.flashMode)) + " aeState=" + std::to_string(state) +
+             " mode=" + std::to_string(int(control.flashMode)) + " aeState=" + std::to_string(state) + " flashSkipped=" + std::to_string(flashSkipped ? 1 : 0) +
              " sawPrecapture=" + std::to_string(sawPrecapture ? 1 : 0) + " waitedMs=" + std::to_string(waitedMs));
         return sent;
     }
@@ -1108,6 +1130,7 @@ struct NativeCameraController::Impl final : CameraEventSink {
         // Flash (from apos-fandango's rawr-xiaomi14u): the wanted mode rides every repeating request (kept across sessions; no flash, none).
         control.flashMode = deviceSession.cameraContext() && deviceSession.cameraContext()->hasFlashInfoAvailable &&
                 !deviceSession.cameraContext()->flashInfoAvailable ? 0 : flashModeWanted;
+        control.flashTorchLevel = deviceSession.cameraContext() ? deviceSession.cameraContext()->flashStrengthMaxLevel : 0;
         // AF triggers go out once, as a one-shot copy after the repeating
         // request (which keeps the new AF mode / region at IDLE).
         auto metering = meteringRequestLocked();
@@ -1896,6 +1919,13 @@ struct NativeCameraController::Impl final : CameraEventSink {
                 if (probe.alias == "seamlessMode") actions.frame->vendorSeamlessMode = value;
             }
             diag(line);
+        }
+        if (const uint64_t btag = flashBurstTag.load(std::memory_order_relaxed);
+            btag != 0 && actions.frame->optimizedStillRequestId == btag) {
+            diag("CAMERA_FLASH_BURST_FRAME tag=" + std::to_string(btag) + " flashState=" + std::to_string(actions.frame->flashState) +
+                 " exposureNs=" + std::to_string(actions.frame->exposureTimeNs) +
+                 " iso=" + std::to_string(actions.frame->sensitivity) +
+                 " timestampNs=" + std::to_string(actions.frame->timestampNs));
         }
         if (const uint64_t ftag = flashFrameTag.load(std::memory_order_relaxed); ftag != 0) {
             const int32_t fs = actions.frame->flashState;
@@ -3020,7 +3050,7 @@ bool NativeCameraController::captureRextureLongFrames(uint64_t requestId, const 
 bool NativeCameraController::abortLongExposure() { return impl_->abortLongExposure(); }
 void NativeCameraController::setFlashMode(int mode) { impl_->setFlashMode(mode); }
 bool NativeCameraController::flashStillArmed() const { return impl_->flashStillArmed(); }
-bool NativeCameraController::captureFlash(uint64_t requestId) { return impl_->captureFlash(requestId); }
+bool NativeCameraController::captureFlash(uint64_t requestId, uint32_t count) { return impl_->captureFlash(requestId, count); }
 int NativeCameraController::videoRotationDegrees(int deviceRotationDegrees) const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (!impl_->deviceSession.cameraContext() || impl_->deviceSession.cameraContext()->lensFacing < 0) return -1;

@@ -178,6 +178,10 @@ data class ControlArrangement(
     val glowStyle: GlowStyle = GlowStyle.Soft,
     val groupLenses: Boolean = true,
     val viewfinderControls: Boolean = false,
+    /** The compact look strip (look name and PARAMS) as the topmost row over the viewfinder. */
+    val lookStrip: Boolean = false,
+    /** The height in dp the user dragged the bottom drawer to; 0 keeps its default. */
+    val bottomDrawerHeight: Int = 0,
     val sliders: Boolean = true,
     val trayOrder: List<TrayRow> = TrayRow.Default,
     val controlsOnViewfinder: Boolean = false,
@@ -324,6 +328,8 @@ data class ControlArrangement(
         .put("glowStyle", glowStyle.id)
         .put("groupLenses", groupLenses)
         .put("viewfinderControls", viewfinderControls)
+        .put("lookStrip", lookStrip)
+        .put("bottomDrawerHeight", bottomDrawerHeight)
         .put("sliders", sliders)
         .put("trayOrder", JSONArray(trayOrder.map { it.id }))
         .put("controlsOnViewfinder", controlsOnViewfinder)
@@ -379,6 +385,8 @@ data class ControlArrangement(
                     glowStyle = GlowStyle.fromId(root.optString("glowStyle")) ?: GlowStyle.Soft,
                     groupLenses = root.optBoolean("groupLenses", true),
                     viewfinderControls = root.optBoolean("viewfinderControls", false),
+                    lookStrip = root.optBoolean("lookStrip", false),
+                    bottomDrawerHeight = root.optInt("bottomDrawerHeight", 0).coerceIn(0, 900),
                     sliders = root.optBoolean("sliders", true),
                     trayOrder = decodeTrayOrder(root.optJSONArray("trayOrder"))
                         // Earlier saves: the controls row sat above the lenses, or below them.

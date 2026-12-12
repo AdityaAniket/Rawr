@@ -85,6 +85,11 @@ CameraControlApplyResult applyCameraControlState(CameraRequest* request, const C
     // Torch (video) or off; the still's single flash is set on the still request itself.
     const uint8_t flash = state.flashMode == 3 ? ACAMERA_FLASH_MODE_TORCH : ACAMERA_FLASH_MODE_OFF;
     (void)request->setU8(ACAMERA_FLASH_MODE, 1, &flash);
+    // The torch at its brightest (a merged flash burst wants all the light it can get).
+    if (state.flashMode == 3 && state.flashTorchLevel > 1) {
+        const int32_t level = state.flashTorchLevel;
+        (void)request->setI32(ACAMERA_FLASH_STRENGTH_LEVEL, 1, &level);
+    }
 
     // AE priority is a distinct Camera2 mode (API 36). Explicitly write OFF for
     // ordinary Auto/Manual requests because this ACaptureRequest object is reused.

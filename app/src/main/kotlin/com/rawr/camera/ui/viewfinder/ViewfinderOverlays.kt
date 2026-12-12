@@ -1,5 +1,6 @@
 package com.rawr.camera.ui.viewfinder
 
+import com.rawr.camera.i18n.tr
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -237,7 +238,7 @@ internal fun SelfTimerCountdownOverlay(
         contentAlignment = Alignment.Center
     ) {
         Text(
-            "$seconds",
+            tr("$seconds"),
             color = Color.White,
             fontFamily = CaptureMono,
             fontWeight = FontWeight.Bold,
@@ -252,8 +253,7 @@ internal fun SelfTimerCountdownOverlay(
 /** Shown while the lens's camera never produced a frame and recovery gave up. */
 @Composable
 internal fun LensUnavailableNotice(orientation: Orientation, modifier: Modifier = Modifier) {
-    Text(
-        "This lens didn't start. Its camera settings may not work on this phone. Switch lens to try again.",
+    Text(tr("This lens didn't start. Its camera settings may not work on this phone. Switch lens to try again."),
         color = Color.White,
         fontSize = 13.sp,
         textAlign = TextAlign.Center,
@@ -271,7 +271,7 @@ internal fun LensUnavailableNotice(orientation: Orientation, modifier: Modifier 
 @Composable
 internal fun ProfileErrorNotice(error: String, orientation: Orientation, modifier: Modifier = Modifier) {
     Text(
-        "Lens settings not applied: $error",
+        tr("Lens settings not applied: $error"),
         color = Color.White,
         fontSize = 13.sp,
         textAlign = TextAlign.Center,
@@ -354,7 +354,7 @@ internal fun CaptureStatusNotice(
     if (text != null) shown = text
     AnimatedVisibility(visible = text != null, enter = fadeIn(tween(80)), exit = fadeOut(tween(250)), modifier = modifier) {
         Text(
-            shown,
+            tr(shown),
             color = Color.White,
             fontSize = 14.sp,
             textAlign = TextAlign.Center,
