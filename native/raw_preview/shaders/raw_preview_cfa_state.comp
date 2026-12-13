@@ -1,0 +1,253 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#ifndef RAWR_BENCH_BYPASS_HIGHLIGHT
+#define RAWR_BENCH_BYPASS_HIGHLIGHT 0
+#endif
+#ifndef RAWR_BENCH_BYPASS_CHROMA
+#define RAWR_BENCH_BYPASS_CHROMA 0
+#endif
+#ifndef RAWR_BENCH_MINIMAL_DIRECT
+#define RAWR_BENCH_MINIMAL_DIRECT 0
+#endif
+#ifndef RAWR_PREVIEW_CLASSIFY_HALO
+#define RAWR_PREVIEW_CLASSIFY_HALO 0
+#endif
+#ifndef RAWR_PREVIEW_ROW_CLIP_FLAG
+#define RAWR_PREVIEW_ROW_CLIP_FLAG 1
+#endif
+// Output pixels per workgroup side. 16: 256 outputs share an 18x18 cell tile (centre + 1-cell edge halo, 1.25 cell
+// loads per output); 8 was 1.5. RawPreview::record dispatches with the same size (kCfaStateTile).
+#ifndef RAWR_PREVIEW_TILE
+#define RAWR_PREVIEW_TILE 16
+#endif
+#define TILE RAWR_PREVIEW_TILE
+#define TS (RAWR_PREVIEW_TILE + 2)
+layout(local_size_x = TILE, local_size_y = TILE, local_size_z = 1) in;
+layout(set = 0, binding = 0, r16ui) uniform readonly uimage2D rawImage;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D outImage;
+layout(set = 0, binding = 2, r16ui) uniform writeonly uimage2D cfaStateImage;
+// Byte-addressed view of the same camera AHB (see raw_preview.comp).
+layout(std430, set = 0, binding = 4) readonly buffer ImportedRawBuffer { uint words[]; } importedRaw;
+// Nonzero once any output cell has a sensor-clipped sample: the host skips the
+// colour-propagation chain (conditional rendering) when it stays zero.
+layout(std430, set = 0, binding = 5) buffer ClipFlag { uint anyClipped; } clipFlag;
+layout(push_constant) uniform PC {
+    vec4 black;
+    vec4 invRange;
+    vec4 wb;
+    float clipThreshold;
+    float edgeStrength;
+    float chromaBlend;
+    float highlightWarningThreshold;
+    float shadowWarningThreshold;
+    uint cellScale;  // output pixel = cellScale x cellScale 2x2 Bayer cells
+    uint width;
+    uint height;
+    uint pattern;
+    uint lscEnabled;
+    uint lscWidth;
+    uint lscHeight;
+    uint highlightReconstructionEnabled;
+    uint rawStridePixels;
+    uint rawBufferEnabled;
+}
+pc;
+// Output pixels (binned Bayer cells).
+ivec2 outputExtent() { return ivec2(int((pc.width >> 1) / pc.cellScale), int((pc.height >> 1) / pc.cellScale)); }
+#define LSC_BINDING 3
+#include "lens_shading.glsl"
+#include "cfa_common.glsl"
+
+struct BayerCell {
+    vec3 rgb;
+    uint validMask;
+};
+shared vec4 sCell[TS * TS];  // rgb + mask encoded in a
+bool isChannelValid(BayerCell c, int ch) { return (c.validMask & (1u << uint(ch))) != 0u; }
+
+float normalizeSensorValue(float rawValue, int c) { return clamp((rawValue - pc.black[c]) * pc.invRange[c], 0.0, 1.0); }
+
+uint rawSampleAt(ivec2 q) {
+    if (pc.rawBufferEnabled != 0u) {
+        uint linear = uint(q.y) * pc.rawStridePixels + uint(q.x);
+        uint word = importedRaw.words[linear >> 1u];
+        return ((linear & 1u) == 0u) ? (word & 0xffffu) : (word >> 16u);
+    }
+    return imageLoad(rawImage, q).r;
+}
+
+
+uint stateForSample(float rawValue, float normalized, int c) {
+    uint state = 0u;
+    if (normalized >= pc.clipThreshold) state |= (1u << uint(c));
+    if (normalized >= pc.highlightWarningThreshold) state |= (1u << uint(c + 4));
+    if (normalized <= pc.shadowWarningThreshold) state |= (1u << uint(c + 8));
+    if (rawValue <= pc.black[c]) state |= (1u << uint(c + 12));
+    return state;
+}
+
+BayerCell loadBayerCell(ivec2 cell, bool classifyState) {
+    cell = clamp(cell, ivec2(0), outputExtent() - ivec2(1));
+    // Average cellScale x cellScale Bayer cells; a channel stays valid only if
+    // every one of its samples is below the clip threshold, and the CFA state
+    // is the union of the cells' states.
+    int scale = int(pc.cellScale);
+    float rr = 0.0, gg1 = 0.0, gg2 = 0.0, bb = 0.0;
+    bool vr = true, v1 = true, v2 = true, vb = true;
+    uint cfaState = 0u;
+    for (int sy = 0; sy < scale; ++sy) {
+        for (int sx = 0; sx < scale; ++sx) {
+            ivec2 qr, qg1, qg2, qb;
+            rawrCfaCellCoordinates(pc.pattern, cell * scale + ivec2(sx, sy), qr, qg1, qg2, qb);
+            float rawR = float(rawSampleAt(qr));
+            float rawG1 = float(rawSampleAt(qg1));
+            float rawG2 = float(rawSampleAt(qg2));
+            float rawB = float(rawSampleAt(qb));
+            float r = normalizeSensorValue(rawR, 0);
+            float g1 = normalizeSensorValue(rawG1, 1);
+            float g2 = normalizeSensorValue(rawG2, 2);
+            float b = normalizeSensorValue(rawB, 3);
+            vr = vr && r < pc.clipThreshold;
+            v1 = v1 && g1 < pc.clipThreshold;
+            v2 = v2 && g2 < pc.clipThreshold;
+            vb = vb && b < pc.clipThreshold;
+            if (classifyState) {
+                cfaState |= stateForSample(rawR, r, 0) | stateForSample(rawG1, g1, 1) | stateForSample(rawG2, g2, 2) |
+                            stateForSample(rawB, b, 3);
+            }
+            // One lookup per cell at its centre; greens pick the map channel from
+            // their sensor-row parity, as lensShadingGain does.
+            vec4 shading = lensShadingGainsAt(vec2(min(min(qr, qg1), min(qg2, qb))) + vec2(0.5));
+            rr += r * shading.x;
+            gg1 += g1 * shading[1 + (qg1.y & 1)];
+            gg2 += g2 * shading[1 + (qg2.y & 1)];
+            bb += b * shading.w;
+        }
+    }
+    float inv = 1.0 / float(scale * scale);
+    rr *= inv;
+    gg1 *= inv;
+    gg2 *= inv;
+    bb *= inv;
+    // Form RGB first. Selecting only the unclipped green sample here would be
+    // a second, pre-RGB recovery stage and would expose the G1/G2 clip contour.
+    float g = 0.5 * (gg1 + gg2);
+    uint validMask = (vr ? 1u : 0u) | ((v1 || v2) ? 2u : 0u) | (vb ? 4u : 0u);
+    return BayerCell(vec3(rr, g, bb), validMask | (cfaState << 3));
+}
+
+BayerCell loadTileCell(ivec2 d) {
+    ivec2 p = ivec2(gl_LocalInvocationID.xy) + ivec2(1) + d;
+    vec4 q = sCell[p.y * TS + p.x];
+    uint packed = uint(q.a + 0.5);
+    return BayerCell(q.rgb, packed);
+}
+
+float edgeWeight(float a, float b) { return 1.0 / (1.0 + pc.edgeStrength * abs(a - b)); }
+
+
+
+#include "raw_highlight_post_rgb.glsl"
+
+
+void main() {
+    ivec2 o = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 os = outputExtent();
+#if RAWR_BENCH_MINIMAL_DIRECT
+    if (any(greaterThanEqual(o, os))) return;
+    BayerCell packedDirect = loadBayerCell(o, true);
+    uint directCfaState = packedDirect.validMask >> 3;
+    packedDirect.validMask &= 7u;
+    float directGwb = 0.5 * (pc.wb.y + pc.wb.z);
+    imageStore(outImage, o, vec4(max(packedDirect.rgb, vec3(0.0)) * vec3(pc.wb.x, directGwb, pc.wb.w), 1.0));
+    imageStore(cfaStateImage, o, uvec4(directCfaState, 0u, 0u, 0u));
+    if ((directCfaState & 15u) != 0u) atomicOr(clipFlag.anyClipped, 1u);
+    return;
+#else
+    uint lid = gl_LocalInvocationIndex;
+    ivec2 groupOrigin = ivec2(gl_WorkGroupID.xy) * TILE - ivec2(1);
+#if RAWR_PREVIEW_CLASSIFY_HALO
+    for (uint i = lid; i < uint(TS * TS); i += uint(TILE * TILE)) {
+        ivec2 t = ivec2(int(i % uint(TS)), int(i / uint(TS)));
+        BayerCell c = loadBayerCell(groupOrigin + t, true);
+        sCell[i] = vec4(c.rgb, float(c.validMask));
+    }
+#else
+    // Every lane computes an output centre. Only the first 32 lanes load the
+    // four edges; corners are never sampled by the cross-shaped chroma filter.
+    // Separate calls keep warning classification out of the entire halo path.
+    ivec2 centerPos = ivec2(gl_LocalInvocationID.xy) + ivec2(1);
+    BayerCell center = loadBayerCell(groupOrigin + centerPos, true);
+    sCell[centerPos.y * TS + centerPos.x] = vec4(center.rgb, float(center.validMask));
+    if (lid < uint(4 * TILE)) {
+        int edge = int(lid / uint(TILE));
+        int along = int(lid % uint(TILE)) + 1;
+        ivec2 t = edge == 0 ? ivec2(along, 0) : edge == 1 ? ivec2(along, TILE + 1) :
+                  edge == 2 ? ivec2(0, along) : ivec2(TILE + 1, along);
+        BayerCell halo = loadBayerCell(groupOrigin + t, false);
+        sCell[t.y * TS + t.x] = vec4(halo.rgb, float(halo.validMask));
+    }
+#endif
+    barrier();
+#if RAWR_PREVIEW_ROW_CLIP_FLAG
+    // One atomic OR per clipped tile row, rather than racing per-pixel writes.
+    // Partial tiles repeat clamped boundary cells, so their OR is unchanged.
+    if (gl_LocalInvocationID.x == 0u) {
+        uint clipped = 0u;
+        uint row = (gl_LocalInvocationID.y + 1u) * uint(TS);
+        for (uint x = 1u; x <= uint(TILE); ++x)
+            clipped |= (uint(sCell[row + x].a + 0.5) >> 3u) & 15u;
+        if (clipped != 0u) atomicOr(clipFlag.anyClipped, 1u);
+    }
+#endif
+    if (any(greaterThanEqual(o, os))) return;
+
+    uint centerIndex = (gl_LocalInvocationID.y + 1u) * uint(TS) + (gl_LocalInvocationID.x + 1u);
+    uint centerPacked = uint(sCell[centerIndex].a + 0.5);
+    uint centerCfaState = centerPacked >> 3;
+    BayerCell rawCenter = loadTileCell(ivec2(0));
+    uint originalMask = rawCenter.validMask & 7u;
+    rawCenter.validMask = originalMask;
+    BayerCell c = rawCenter;
+
+    float rg0 = c.rgb.r - c.rgb.g, bg0 = c.rgb.b - c.rgb.g;
+    float rg = rg0, bg = bg0;
+#if !RAWR_BENCH_BYPASS_CHROMA
+    if (originalMask == 7u && pc.chromaBlend > 0.0) {
+        float rgSum = 0.0, rgW = 0.0, bgSum = 0.0, bgW = 0.0;
+        const ivec2 dirs[4] = ivec2[4](ivec2(0, -1), ivec2(-1, 0), ivec2(1, 0), ivec2(0, 1));
+        for (int i = 0; i < 4; i++) {
+            BayerCell n = loadTileCell(dirs[i]);
+            float w = edgeWeight(c.rgb.g, n.rgb.g);
+            if (isChannelValid(n, 0) && isChannelValid(n, 1)) {
+                rgSum += w * (n.rgb.r - n.rgb.g);
+                rgW += w;
+            }
+            if (isChannelValid(n, 2) && isChannelValid(n, 1)) {
+                bgSum += w * (n.rgb.b - n.rgb.g);
+                bgW += w;
+            }
+        }
+        if (rgW > 1e-6) rg = mix(rg0, rgSum / rgW, pc.chromaBlend);
+        if (bgW > 1e-6) bg = mix(bg0, bgSum / bgW, pc.chromaBlend);
+    }
+#endif
+    vec3 sensor = max(vec3(c.rgb.g + rg, c.rgb.g, c.rgb.g + bg), vec3(0.0));
+    float gwb = 0.5 * (pc.wb.y + pc.wb.z);
+    vec3 rgb = sensor * vec3(pc.wb.x, gwb, pc.wb.w);
+#if !RAWR_BENCH_BYPASS_HIGHLIGHT
+    uint highlightMode = pc.highlightReconstructionEnabled;
+    vec3 ceilings = vec3(pc.wb.x, gwb, pc.wb.w);
+    if (highlightMode == 0u) {
+        rgb = reconstructPostWbHighlight(rgb, ceilings, vec3(0.0), false, false);
+    }
+    // Mode 2: ordinary post-WB RGB; reconstruction runs in the raw_highlight
+    // passes (colour-propagation guide chain or Inpaint Opposed) afterwards.
+#endif
+    imageStore(outImage, o, vec4(rgb, 1.0));
+    imageStore(cfaStateImage, o, uvec4(centerCfaState, 0u, 0u, 0u));
+#if !RAWR_PREVIEW_ROW_CLIP_FLAG
+    if ((centerCfaState & 15u) != 0u) clipFlag.anyClipped = 1u;
+#endif
+#endif
+}

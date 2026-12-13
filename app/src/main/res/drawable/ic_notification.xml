@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Silhouette notification icon (white on transparent). Do not use the full-color
+     launcher icon here: API 26+ renders non-silhouette icons as solid shapes.
+     Same geometry as ic_launcher_monochrome. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="1024" android:viewportHeight="1024">
+  <!-- r: stem + top bar with rounded ends -->
+  <path android:fillColor="#FFFFFFFF" android:pathData="M336,427 A260,260 0,0 1,596,167 L837,167 Q859,167 859,189 L859,292 Q859,318 833,318 L680,318 C560,318 494,390 494,500 L494,870 Q494,896 468,896 L362,896 Q336,896 336,870 Z"/>
+  <!-- lens ring -->
+  <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M689,356 A166,166 0,1 1,688.99,356 Z M689,386 A136,136 0,1 0,689.01,386 Z"/>
+  <!-- lens highlight -->
+  <path android:strokeColor="#FFFFFFFF" android:strokeWidth="32" android:strokeLineCap="round" android:pathData="M599,492 A95,95 0,0 1,660,431"/>
+  <!-- spikes: rounded triangles pointing left -->
+  <path android:fillColor="#FFFFFFFF" android:strokeColor="#FFFFFFFF" android:strokeWidth="40" android:strokeLineJoin="round" android:pathData="M218,394 L304,348 L288,440 Z M206,561 L288,517 L288,608 Z M207,728 L288,685 L286,777 Z"/>
+</vector>

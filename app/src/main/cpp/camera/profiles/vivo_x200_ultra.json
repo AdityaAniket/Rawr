@@ -1,0 +1,308 @@
+{
+  "id": "vivo_x200_ultra",
+  "schema": 2,
+  "name": "vivo X200 Ultra",
+  "version": 1,
+  "match": {
+    "models": ["V2454A", "V2454", "V2454DA"],
+    "verifiedModels": ["V2454DA"],
+    "propertyPrefixes": {
+      "ro.vivo.product.model": "PD2454"
+    }
+  },
+  "lenses": [
+    {
+      "id": "14",
+      "camera": {
+        "id": "4",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 0,
+          "height": 0
+        }
+      },
+      "vendorKeys": [],
+      "image": {
+        "levels": {
+          "static": true,
+          "black": [64, 64, 64, 64],
+          "white": 1023
+        }
+      }
+    },
+    {
+      "id": "35",
+      "camera": {
+        "id": "3",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 4096,
+          "height": 3072
+        }
+      },
+      "vendorKeys": [],
+      "image": {
+        "levels": {
+          "static": true,
+          "black": [64, 64, 64, 64],
+          "white": 1023
+        }
+      }
+    },
+    {
+      "id": "85",
+      "camera": {
+        "id": "5",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 4080,
+          "height": 3072
+        }
+      },
+      "vendorKeys": [],
+      "image": {
+        "levels": {
+          "static": true,
+          "black": [64, 64, 64, 64],
+          "white": 1023
+        }
+      }
+    },
+    {
+      "id": "H14",
+      "camera": {
+        "id": "4",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 0,
+          "height": 0
+        },
+        "photo": {
+          "format": "RAW16",
+          "width": 8192,
+          "height": 6144,
+          "mergeFrameLimit": 16,
+          "buffers": {
+            "count": 4
+          }
+        }
+      },
+      "session": {
+        "gate": {
+          "name": "vivoFullSize"
+        },
+        "separatePhotoSession": true,
+        "workarounds": ["keepTemplateEntries"]
+      },
+      "vendorKeys": [
+        {
+          "tag": "vivo.control.forceSensorMode",
+          "type": "int32",
+          "scope": "still",
+          "values": [0],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "levels": {
+          "static": true,
+          "black": [64, 64, 64, 64],
+          "white": 1023
+        }
+      }
+    },
+    {
+      "id": "Q35",
+      "camera": {
+        "id": "3",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 4080,
+          "height": 3064
+        },
+        "photo": {
+          "format": "RAW16",
+          "width": 8192,
+          "height": 6144,
+          "mergeFrameLimit": 16,
+          "buffers": {
+            "count": 4
+          }
+        }
+      },
+      "session": {
+        "gate": {
+          "name": "vivoFullSize"
+        },
+        "separatePhotoSession": true,
+        "workarounds": ["keepTemplateEntries"]
+      },
+      "vendorKeys": [
+        {
+          "tag": "vivo.control.forceSensorMode",
+          "type": "int32",
+          "scope": "still",
+          "values": [4],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "levels": {
+          "static": true,
+          "black": [64, 64, 64, 64],
+          "white": 1023
+        },
+        "sensorLayout": {
+          "block": 1,
+          "photoBlock": 2,
+          "photoRemosaic": "detail",
+          "photoPhaseFit": true,
+          "colourOrder": "BGGR"
+        }
+      }
+    },
+    {
+      "id": "Q85",
+      "camera": {
+        "id": "5",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 4080,
+          "height": 3072
+        },
+        "photo": {
+          "format": "RAW16",
+          "width": 8160,
+          "height": 6144,
+          "mergeFrameLimit": 16,
+          "buffers": {
+            "count": 4
+          }
+        }
+      },
+      "session": {
+        "gate": {
+          "name": "vivoFullSize"
+        },
+        "separatePhotoSession": true,
+        "workarounds": ["keepTemplateEntries"]
+      },
+      "vendorKeys": [
+        {
+          "tag": "vivo.control.forceSensorMode",
+          "type": "int32",
+          "scope": "still",
+          "values": [1],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "levels": {
+          "static": false,
+          "black": [0, 0, 0, 0],
+          "white": 0
+        },
+        "sensorLayout": {
+          "block": 1,
+          "photoBlock": 2,
+          "photoRemosaic": "detail",
+          "photoPhaseFit": true,
+          "colourOrder": "BGGR"
+        }
+      }
+    },
+    {
+      "id": "F85",
+      "camera": {
+        "id": "5",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 4080,
+          "height": 3072
+        },
+        "photo": {
+          "format": "RAW16",
+          "width": 16320,
+          "height": 12288,
+          "mergeFrameLimit": 8,
+          "buffers": {
+            "count": 2
+          }
+        }
+      },
+      "session": {
+        "gate": {
+          "name": "vivoFullSize"
+        },
+        "separatePhotoSession": true,
+        "workarounds": ["keepTemplateEntries"]
+      },
+      "vendorKeys": [
+        {
+          "tag": "vivo.control.forceSensorMode",
+          "type": "int32",
+          "scope": "still",
+          "values": [0],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "levels": {
+          "static": true,
+          "black": [64, 64, 64, 64],
+          "white": 1023
+        },
+        "sensorLayout": {
+          "block": 1,
+          "photoBlock": 4,
+          "photoRemosaic": "detail",
+          "colourOrder": "BGGR",
+          "photoOutput": "reduced"
+        }
+      }
+    },
+    {
+      "id": "SELF",
+      "camera": {
+        "id": "1",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 0,
+          "height": 0
+        }
+      },
+      "vendorKeys": [],
+      "image": {
+        "levels": {
+          "static": false,
+          "black": [0, 0, 0, 0],
+          "white": 0
+        }
+      }
+    }
+  ]
+}
