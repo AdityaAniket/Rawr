@@ -1,0 +1,223 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// Rexture detail fit: one over-relaxed forward-model step on green, folded into the merge (no second visit of the frames).
+// Forward model of a companion's green sample q: y_q ~ bilinear(z, q - flow) (1 px box aperture on the output grid). One damped
+// Jacobi step from the merge z0 is  g = z0 + OMEGA (b - A z0) / (diag(A 1) + DELTA),  b = sum w B^T y,  A = sum w B^T B.
+// A is a 3 x 3 stencil per pixel (a sample's footprint covers 4 pixels). rx_accumulate keeps, per pixel o, over the companions'
+// green samples covering it: bs = sum w b(o) (y - base(o)) (centred on the base green so that fp16 keeps its precision) and
+// A's centre and 4 of its neighbours, c0 / cE / cS / cSE / cSW = sum w b(o) b(o'); the other 4 are the neighbours' (A is symmetric):
+// W = cE(o - x), N = cS(o - y), NW = cSE(o - x - y), NE = cSW(o + x - y). Then diag(A 1) = the 9 coefficients' sum and
+// b - A z0 = bs - sum_k c_k (z0(o + k) - base(o)), exactly. (An assumed fixed stencil instead sharpens the edges of every other
+// pixel: a pixel's nearest green samples sit on one diagonal, which flips between green and non-green sites, a checkerboard.)
+// The base frame sits on the grid: its green sites add (y - z0) with weight 1.
+//   op 0 (after the base is prepared): base green plane (green sites as is, the others the mean of their 4 green neighbours)
+//        and its 3 x 3 standard deviation (a variance falls below fp16's normal range in flat areas) -> fitBg
+//   op 3 (per companion, after its robustness): motion weight per half-resolution cell c (the grid of the robustness map, read by
+//        rx_accumulate at o / 2): the companion's green samples of the 3 x 3 around the cell centre's warped position are compared
+//        with the base green at their scene points (q - flow),
+//          e = mean of (y - base)^2 / (2 sigma^2 + KAPPA sd^2)   (sd: the base green's 3 x 3 standard deviation, texture allowance)
+//          weight = clamp((T2 - e) / (T2 - T1)).
+//        Rexture's own robustness tests 3 x 3 means at half resolution and lets through moving detail a few pixels across
+//        (wings, faces); the fit would add it back as ghost lines.
+//   op 1 (after the final pass, before the grain pass): fitBg.x = g (z0 = linear_output green); the base green is not needed after
+//   op 2 (after the grain pass): linear_output += (g - green) / wb per channel: the green detail added as grey, colour untouched
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0, r16ui) readonly uniform uimage2D rawU16;   // base frame
+layout(set = 0, binding = 1, rg16f) uniform image2D fitBg;             // (base green, its 3 x 3 standard deviation); after op 1: (g, -)
+layout(set = 0, binding = 2, rgba16f) readonly uniform image2D fitAcc; // (bs, c0, cE, cS)
+layout(set = 0, binding = 3, rgba16f) uniform image2D outI;            // linear_output
+layout(set = 0, binding = 4, rg32f) readonly uniform image2D flowI;     // op 3: the companion's fine tile flow
+layout(set = 0, binding = 5, r16f) writeonly uniform image2D fitW;      // op 3: its motion weight per half-resolution cell
+layout(set = 0, binding = 6, rg16f) readonly uniform image2D fitAcc2;  // (cSE, cSW)
+layout(push_constant) uniform P {
+    vec4 black;
+    float white;
+    int w, h, cfa, op;
+    float omega, delta;
+    float iwb0, iwb1, iwb2;
+    float alpha, beta;   // op 3: single-frame noise model
+    float gain;          // op 3: reference exposure / the companion's exposure
+    float grainFloor;    // op 2: the step's gain where it is only noise (see there); 1 = no noise gain
+    float grainLo, grainHi;
+} p;
+const float KAPPA = 4.0, T1 = 3.0, T2 = 9.0;
+// Bounds of op 1's step at bright and steep edges (see the end of op 1): the step fades out within 2 pixels of a (nearly) clipped
+// merged green, and is limited to REL of the pixel's own value plus 4 single-frame noise SDs.
+const float CLIP_FADE_LO = 0.90, CLIP_FADE_HI = 0.99, REL = 0.12;
+// The step's change (g - z0) is kept and added after the grain pass (op 2), so the grain pass's evening of few-frame areas stays.
+// It is scaled by the companions' support, min(sum of their A coefficients / DS_FULL, 1): where every companion was rejected (a
+// band around a moving subject) the step only moves z0 to the base frame's own samples: on texture (a moving subject, water,
+// rocks) that is real sharpening of the base, on flat areas only its noise. So the scale is also at least the base's texture:
+// its green plane's 3 x 3 standard deviation over the single-frame noise SD, TEXF_LO .. TEXF_HI.
+const float DS_FULL = 1.0, TEXF_LO = 1.5, TEXF_HI = 3.0;
+#include "rx_common.glsl"
+
+shared float sG[20 * 20];               // op 0: base green (workgroup +- 1), op 1: merge green (workgroup +- 2)
+const int MT = 36;                      // op 3: base (green, sd) of the workgroup's 32 x 32 pixels +- 2 (scene points lie
+shared vec2 sB[MT * MT];                //       within 1.5 px of their cell centre)
+const int ER = 7, EW = 16 + 2 * ER;     // op 2: (step^2, its noise SD^2) of the workgroup +- ER, then its row sums over 2 ER + 1
+shared vec2 sE[EW * EW];
+shared vec2 sEh[EW * 16];
+
+float rawAt(ivec2 q) {
+    q = clamp(q, ivec2(0), ivec2(p.w - 1, p.h - 1));
+    return rxNormFromRaw(float(imageLoad(rawU16, q).x), q, p.black, p.white);
+}
+float greenAt(ivec2 q) {
+    q = clamp(q, ivec2(0), ivec2(p.w - 1, p.h - 1));
+    if (rxChannel(q, p.cfa) == 1) return rawAt(q);
+    // neighbours mirrored at the image border (a clamped one would be the pixel itself, a red or blue sample)
+    const int xl = q.x > 0 ? q.x - 1 : q.x + 1, xr = q.x < p.w - 1 ? q.x + 1 : q.x - 1;
+    const int yu = q.y > 0 ? q.y - 1 : q.y + 1, yd = q.y < p.h - 1 ? q.y + 1 : q.y - 1;
+    return 0.25 * (rawAt(ivec2(xl, q.y)) + rawAt(ivec2(xr, q.y)) + rawAt(ivec2(q.x, yu)) + rawAt(ivec2(q.x, yd)));
+}
+
+// RX_FIT_OP (production variant): the op fixed at compile time, so one op's shared memory and registers do not cost the others
+// (op 3, the per-companion motion weight, runs ~20% faster alone on Adreno 840).
+#ifdef RX_FIT_OP
+#define FIT_OP RX_FIT_OP
+#else
+#define FIT_OP p.op
+#endif
+
+void main() {
+    const ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (FIT_OP == 0) {
+        const ivec2 l = ivec2(gl_LocalInvocationID.xy);
+        const ivec2 o = ivec2(gl_WorkGroupID.xy) * 16 - 1;
+        for (int i = int(gl_LocalInvocationIndex); i < 18 * 18; i += 256) sG[i] = greenAt(o + ivec2(i % 18, i / 18));
+        barrier();
+        if (q.x >= p.w || q.y >= p.h) return;
+        float s = 0.0, s2 = 0.0;
+        for (int j = 0; j < 3; ++j)
+            for (int k = 0; k < 3; ++k) { float v = sG[(l.y + j) * 18 + l.x + k]; s += v; s2 += v * v; }
+        const float m = s / 9.0;
+        imageStore(fitBg, q, vec4(sG[(l.y + 1) * 18 + l.x + 1], sqrt(max(s2 / 9.0 - m * m, 0.0)), 0.0, 0.0));
+        return;
+    }
+    if (FIT_OP == 3) {
+        const ivec2 cells = imageSize(fitW);
+        const ivec2 to = ivec2(gl_WorkGroupID.xy) * 32 - 2;
+        {
+            const ivec2 n = ivec2(p.w - 1, p.h - 1);
+            for (int i = int(gl_LocalInvocationIndex); i < MT * MT; i += 256)
+                sB[i] = imageLoad(fitBg, clamp(to + ivec2(i % MT, i / MT), ivec2(0), n)).xy;
+        }
+        barrier();
+        if (q.x >= cells.x || q.y >= cells.y) return;
+        // fine tile flow at the cell centre (bilinear over 16 px tiles, as rx_accumulate)
+        const vec2 oc = vec2(2 * q) + 0.5;
+        const ivec2 tn = imageSize(flowI);
+        const vec2 g = (oc + 0.5) / 16.0 - 0.5, b = floor(g), fr = g - b;
+        vec2 fl = vec2(0.0);
+        for (int j = 0; j < 2; ++j)
+            for (int i = 0; i < 2; ++i)
+                fl += (i == 1 ? fr.x : 1.0 - fr.x) * (j == 1 ? fr.y : 1.0 - fr.y) *
+                      imageLoad(flowI, clamp(ivec2(b) + ivec2(i, j), ivec2(0), tn - 1)).xy;
+        const ivec2 c0 = ivec2(floor(oc + fl + 0.5));
+        const ivec2 n = ivec2(p.w - 1, p.h - 1);
+        float e = 0.0, cnt = 0.0;
+        for (int j = -1; j <= 1; ++j)
+            for (int k = -1; k <= 1; ++k) {
+                const ivec2 s = c0 + ivec2(k, j);
+                if (any(lessThan(s, ivec2(0))) || any(greaterThan(s, n)) || rxChannel(s, p.cfa) != 1) continue;
+                const float y = rawAt(s);
+                if (y >= RX_CLIP_NORM) continue;
+                const vec2 pos = vec2(s) - fl, pb = floor(pos), f = pos - pb;   // the sample's scene point on the output grid
+                const ivec2 t = clamp(ivec2(pb) - to, ivec2(0), ivec2(MT - 2));   // the tile was loaded edge clamped
+                const vec2 a00 = sB[t.y * MT + t.x], a10 = sB[t.y * MT + t.x + 1];
+                const vec2 a01 = sB[(t.y + 1) * MT + t.x], a11 = sB[(t.y + 1) * MT + t.x + 1];
+                const float bg = mix(mix(a00.x, a10.x, f.x), mix(a01.x, a11.x, f.x), f.y);
+                const float sd = f.y < 0.5 ? (f.x < 0.5 ? a00.y : a10.y) : (f.x < 0.5 ? a01.y : a11.y);
+                const float r = p.gain * y - bg;
+                e += r * r / (2.0 * max(p.alpha * max(bg, 0.0) + p.beta, 1e-12) + KAPPA * sd * sd);
+                cnt += 1.0;
+            }
+        imageStore(fitW, q, vec4(cnt > 0.0 ? clamp((T2 - e / cnt) / (T2 - T1), 0.0, 1.0) : 1.0));
+        return;
+    }
+    if (FIT_OP == 1) {
+        const ivec2 l = ivec2(gl_LocalInvocationID.xy);
+        const ivec2 o = ivec2(gl_WorkGroupID.xy) * 16 - 2;
+        const ivec2 n = ivec2(p.w - 1, p.h - 1);
+        for (int i = int(gl_LocalInvocationIndex); i < 20 * 20; i += 256)
+            sG[i] = imageLoad(outI, clamp(o + ivec2(i % 20, i / 20), ivec2(0), n)).y;
+        barrier();
+        if (q.x >= p.w || q.y >= p.h) return;
+        const vec4 a = imageLoad(fitAcc, q);   // (bs, c0, cE, cS)
+        const vec2 a2 = imageLoad(fitAcc2, q).xy;   // (cSE, cSW)
+        const float cW = q.x > 0 ? imageLoad(fitAcc, q - ivec2(1, 0)).z : 0.0;
+        const float cN = q.y > 0 ? imageLoad(fitAcc, q - ivec2(0, 1)).w : 0.0;
+        const float cNW = q.x > 0 && q.y > 0 ? imageLoad(fitAcc2, q - ivec2(1, 1)).x : 0.0;
+        const float cNE = q.x < n.x && q.y > 0 ? imageLoad(fitAcc2, q + ivec2(1, -1)).y : 0.0;
+        const vec2 bsd = imageLoad(fitBg, q).xy;   // (base green, its 3 x 3 standard deviation)
+        const float base = bsd.x;
+        const int c = (l.y + 2) * 20 + l.x + 2;
+        const float z0 = sG[c];
+        const float az = a.y * (z0 - base) + a.z * (sG[c + 1] - base) + a.w * (sG[c + 20] - base) + a2.x * (sG[c + 21] - base) +
+                         a2.y * (sG[c + 19] - base) + cW * (sG[c - 1] - base) + cN * (sG[c - 20] - base) +
+                         cNW * (sG[c - 21] - base) + cNE * (sG[c - 19] - base);
+        // Clipped greens are left out of the fit, so next to a clipped highlight the step is badly conditioned and alternates
+        // between green and non-green sites (a row of dots along the edge): it fades out within 2 px of a (nearly) clipped pixel.
+        float zmax = 0.0;
+        for (int j = 0; j < 5; ++j)
+            for (int k = 0; k < 5; ++k) zmax = max(zmax, sG[(l.y + j) * 20 + l.x + k]);
+        const float clipFade = 1.0 - smoothstep(CLIP_FADE_LO, CLIP_FADE_HI, zmax);
+        const float ds = a.y + a.z + a.w + a2.x + a2.y + cW + cN + cNW + cNE;
+        float bt = 0.0, bd = 0.0;
+        if (rxChannel(q, p.cfa) == 1) {
+            const float y = rawAt(q);
+            if (y < RX_CLIP_NORM) { bt = y - z0; bd = 1.0; }
+        }
+        const float gate = max(clamp(ds / DS_FULL, 0.0, 1.0), smoothstep(TEXF_LO, TEXF_HI, bsd.y / sqrt(max(p.alpha * max(base, 0.0) + p.beta, 1e-20))));
+        float dg = p.omega * (a.x - az + bt) / (ds + bd + p.delta) * gate;
+        // The noise SD of this step (single-frame SD, over the root of the weight it sums, through the same gate and fade):
+        // op 2 compares the local energy of the step with it.
+        const float s1 = sqrt(max(p.alpha * max(base, 0.0) + p.beta, 1e-12));
+        float sdg = p.omega * s1 / sqrt(max(ds + bd + p.delta, 1e-6)) * gate;
+        if (isnan(dg) || isinf(dg)) dg = 0.0;   // before the bounds: clamp() would turn a NaN into a finite step
+        dg *= clipFade;
+        sdg *= clipFade;
+        // A step larger than REL of the pixel's value (or 4 noise SDs where it is dark) is beyond any real optical edge: at a very
+        // steep edge (50:1 within 3 px) the fit overshoots to black on every other pixel, again a row of dots.
+        {
+            const float sig = sqrt(max(p.alpha * max(z0, 0.0) + p.beta, 1e-12));   // single-frame noise SD
+            const float lim = REL * max(z0, 0.0) + 4.0 * sig;
+            dg = clamp(dg, -lim, lim);
+        }
+        if (isnan(dg) || isinf(dg)) dg = 0.0;
+        imageStore(fitBg, q, vec4(dg, sdg, 0.0, 0.0));
+        return;
+    }
+    // op 2
+    {
+        // Noise gain: the step's noise is incoherent from pixel to pixel while texture is not, so the step is scaled by a gain
+        // from its energy over the 15 x 15 around the pixel against the energy its noise would have there (the modelled noise
+        // runs about 10x the step's real energy where the step is only noise, RextureFit.h):
+        //   gain = mix(grainFloor, 1, smoothstep(grainLo, grainHi, sum of the step squared / sum of its noise SD squared)).
+        // Pure noise keeps an even floor and the ramp sits above the noise level: a cut at the noise level (and a narrow window)
+        // flips neighbouring windows between grain and none at random, islands of grain on flat walls.
+        const ivec2 l = ivec2(gl_LocalInvocationID.xy);
+        const ivec2 o = ivec2(gl_WorkGroupID.xy) * 16 - ER;
+        const ivec2 n = ivec2(p.w - 1, p.h - 1);
+        for (int i = int(gl_LocalInvocationIndex); i < EW * EW; i += 256) {
+            const vec2 v = imageLoad(fitBg, clamp(o + ivec2(i % EW, i / EW), ivec2(0), n)).xy;
+            sE[i] = v * v;
+        }
+        barrier();
+        for (int i = int(gl_LocalInvocationIndex); i < EW * 16; i += 256) {   // row sums: EW rows x the workgroup's 16 columns
+            const int r = i / 16, c = i % 16;
+            vec2 s = vec2(0.0);
+            for (int k = 0; k <= 2 * ER; ++k) s += sE[r * EW + c + k];
+            sEh[i] = s;
+        }
+        barrier();
+        if (q.x >= p.w || q.y >= p.h) return;
+        vec2 en = vec2(0.0);
+        for (int j = 0; j <= 2 * ER; ++j) en += sEh[(l.y + j) * 16 + l.x];
+        const float gain = mix(p.grainFloor, 1.0, smoothstep(p.grainLo, p.grainHi, en.x / max(en.y, 1e-20)));
+        const vec4 x = imageLoad(outI, q);
+        const float d = imageLoad(fitBg, q).x * gain;   // the step's change, on top of the grain pass
+        imageStore(outI, q, vec4(x.xyz + d * vec3(p.iwb0, p.iwb1, p.iwb2), x.w));
+    }
+}
