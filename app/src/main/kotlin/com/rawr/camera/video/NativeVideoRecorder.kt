@@ -231,7 +231,7 @@ class NativeVideoRecorder(private val context: Context, private val preview: Raw
                 gyroLog = GyroflowLogger(context).takeIf { it.start(displayName, "RAWR ${BuildConfig.VERSION_NAME}") }
             }
             surface = engine.nativeSurface(handle)
-            check(preview.setVideoSurface(surface, request.width, request.height, request.bitDepth)) {
+            check(preview.setVideoSurface(surface, request.width, request.height, request.bitDepth, fps)) {
                 "GPU encoder surface unavailable at ${request.width}×${request.height}"
             }
             journal = File(recoveryRoot, "$stem.jsonl")

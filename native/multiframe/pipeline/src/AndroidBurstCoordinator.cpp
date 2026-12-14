@@ -706,7 +706,9 @@ BurstRunResult AndroidBurstCoordinator::runRexture(const std::vector<BurstFrame>
     config.fullDetailStep = rextureFullDetailStep_;
     config.movingRestore = rextureMovingRestore_;
     config.shadowWeighting = rextureShadowWeighting_;
+    config.quad = rextureQuad_;
     RextureRecorder recorder(arena_, executor_, config);
+    if (rextureQuad_) recorder.setQuadBase(rextureQuadBase_);
     // Alignment from outside (setExternalFlow): a frame whose flow is supplied skips the GPU alignment levels; the flow is
     // uploaded into the finest-level flow image where level 3 would have written it. A pair uses one half of the buffer per slot.
     const bool externalFlow = static_cast<bool>(externalFlowFetch_) && !rextureObserver_;

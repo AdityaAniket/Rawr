@@ -44,7 +44,15 @@ class RawVideoRecorder(private val context: Context, private val preview: RawPre
 
     @SuppressLint("MissingPermission")
     @Synchronized fun start(fps: Int, deviceRotationDegrees: Int, mode: String, aspect: String, startTone: Boolean,
-                            gyroflowLog: Boolean = false, distortionCorrection: Boolean = false) {
+                            gyroflowLog: Boolean = false, distortionCorrection: Boolean = false,
+                            /**
+                             * Rawr 17U fork, Photo's BURST drive (burst/BurstDrive): a burst is a short .rraw without
+                             * sound, [burstFrames] frames at the camera's [fps] / [burstEvery], with Photo's own
+                             * viewfinder left on. 0 = a RAW video.
+                             */
+                            burstFrames: Int = 0, burstEvery: Int = 1,
+                            /** DRIVE on INTERVAL: milliseconds between the burst's frames (0 = a burst at a frame rate). */
+                            burstIntervalMs: Int = 0) {
         check(!running) { "Video recording already active" }
         val rotation = preview.videoRotationDegrees(deviceRotationDegrees)
         check(rotation >= 0) { "Camera orientation is not ready for recording" }
@@ -58,7 +66,8 @@ class RawVideoRecorder(private val context: Context, private val preview: RawPre
             val rawHeight = snapshot.optInt("rawHeight")
             check(rawWidth > 0 && rawHeight > 0) { "RAW stream size unknown" }
             val captureTime = CaptureTime.snapshot()
-            val name = CaptureFileNames.baseName(captureTime) + ".rraw"
+            val burst = burstFrames > 0
+            val name = CaptureFileNames.baseName(captureTime) + (if (burst) "_BURST" else "") + ".rraw"
             val values = ContentValues().apply {
                 put(MediaStore.Files.FileColumns.DISPLAY_NAME, name)
                 put(MediaStore.Files.FileColumns.MIME_TYPE, "application/octet-stream")
@@ -74,6 +83,11 @@ class RawVideoRecorder(private val context: Context, private val preview: RawPre
             // Rawr 17U fork: Settings > Video's distortion correction: the CinemaDNGs then carry the lens profile's
             // distortion (snapshot.profileDistortion) as WarpRectilinear, as the photos' DNGs do.
             header.put("distortionCorrection", distortionCorrection)
+            if (burst) {
+                header.put("fps", (chosen / burstEvery.coerceAtLeast(1)).coerceAtLeast(1))
+                header.put("burstFrames", burstFrames)
+                if (burstIntervalMs > 0) header.put("burstIntervalMs", burstIntervalMs)
+            }
             // The largest frame: 16 bits per pixel (a RAW10 stream needs less). The recorded area: RawVideoArea.
             val area = RawVideoArea.of(snapshot, chosen)
             header.put("area", JSONObject().put("x", area.x).put("width", area.width).put("rows", area.rows))
@@ -85,12 +99,13 @@ class RawVideoRecorder(private val context: Context, private val preview: RawPre
                 "RAW writer did not start"
             }
             running = true
+            if (burst) RawVideoNative.nativeBurst(burstEvery.coerceAtLeast(1), burstFrames)
             // The viewfinder shows the camera's own picture while recording (RawVideoMonitorSurface).
-            if (preview.setRawVideoMonitorActive(true)) {
+            if (!burst && preview.setRawVideoMonitorActive(true)) {
                 com.rawr.camera.ui.RawVideoMonitor.active = true
                 RawVideoNative.nativeViewfinderHidden()
             }
-            startAudio()
+            if (!burst) startAudio()
             clipName = name
             if (gyroflowLog) {
                 gyroLog = GyroflowLogger(context).takeIf { it.start(name, "RAWR ${BuildConfig.VERSION_NAME}") }
@@ -287,6 +302,8 @@ internal object RawVideoNative {
     @JvmStatic external fun nativeAudio(pcm: ByteArray, bytes: Int, timestampNs: Long)
     /** The RAW viewfinder is under the monitor: fewer frames for it (metering only). */
     @JvmStatic external fun nativeViewfinderHidden()
+    /** Photo's BURST drive: keep 1 camera frame in [every], [maxFrames] at most. */
+    @JvmStatic external fun nativeBurst(every: Int, maxFrames: Int)
     @JvmStatic external fun nativeStop(): String
     @JvmStatic external fun nativeStats(): String
 }

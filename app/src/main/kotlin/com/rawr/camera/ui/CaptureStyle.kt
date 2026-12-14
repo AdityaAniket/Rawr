@@ -1,5 +1,6 @@
 package com.rawr.camera.ui
 
+import androidx.compose.foundation.basicMarquee
 import com.rawr.camera.i18n.tr
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -206,4 +207,19 @@ internal val CaptureLabelStyle = TextStyle(
     fontSize = 12.sp,
     letterSpacing = .45.sp,
     fontFeatureSettings = "tnum"
+)
+
+/**
+ * Rawr 17U fork (Paulo, Dec 13): a one-line text too long for its place scrolls slowly from right to left and back
+ * round, instead of ending in "…"; text that fits stays still.
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+internal fun Modifier.marqueeIfLong(): Modifier = this.basicMarquee(
+    iterations = Int.MAX_VALUE,
+    initialDelayMillis = 1500,
+    repeatDelayMillis = 2000,
+    // A short gap before the name comes round again (the default, a third of the width, showed the end and the
+    // start apart like two names: "100     Ektac").
+    spacing = androidx.compose.foundation.MarqueeSpacing(18.dp),
+    velocity = 28.dp
 )

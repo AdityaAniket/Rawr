@@ -39,6 +39,7 @@ layout(push_constant) uniform P {
     float gain;          // op 3: reference exposure / the companion's exposure
     float grainFloor;    // op 2: the step's gain where it is only noise (see there); 1 = no noise gain
     float grainLo, grainHi;
+    int quad;            // op 1: a quad burst (QUAD_SPREAD)
 } p;
 const float KAPPA = 4.0, T1 = 3.0, T2 = 9.0;
 // Bounds of op 1's step at bright and steep edges (see the end of op 1): the step fades out within 2 pixels of a (nearly) clipped
@@ -50,13 +51,22 @@ const float CLIP_FADE_LO = 0.90, CLIP_FADE_HI = 0.99, REL = 0.12;
 // rocks) that is real sharpening of the base, on flat areas only its noise. So the scale is also at least the base's texture:
 // its green plane's 3 x 3 standard deviation over the single-frame noise SD, TEXF_LO .. TEXF_HI.
 const float DS_FULL = 1.0, TEXF_LO = 1.5, TEXF_HI = 3.0;
+// Quad: a companion's green samples sit in 2 x 2 blocks, two of the four blocks of each 4 x 4 cell, and where the kept companions
+// landed on about the same phase (little shake, or the robustness kept only the frames that moved least) their greens reach
+// some positions of each cell and not others. The step sharpened the positions they reach and left the rest, so it alternated
+// every 4 px along each edge: rows of dots on thin detail against the sky (a far pole, sign letters, fence bars). So in a quad
+// burst a pixel also takes its 3 x 3 neighbours' residuals and weights (a normalised convolution, edge neighbours QUAD_SPREAD,
+// diagonal ones half): a position the companions missed takes its neighbours' step, one they reached keeps mostly its own.
+// 0.5 left the bracket edges of the far pole as clean as with the fit off, with foliage detail between the fit off and the
+// unspread fit (whose extra was partly those dots); 0.17 left the dots (tmp/qmart/r16).
+const float QUAD_SPREAD = 0.5;
 #include "rx_common.glsl"
 
 shared float sG[20 * 20];               // op 0: base green (workgroup +- 1), op 1: merge green (workgroup +- 2)
 const int MT = 36;                      // op 3: base (green, sd) of the workgroup's 32 x 32 pixels +- 2 (scene points lie
-shared vec2 sB[MT * MT];                //       within 1.5 px of their cell centre)
+shared vec2 sB[MT * MT];                //       within 1.5 px of their cell centre); op 1 (quad): .x the base weight, workgroup +- 1
 const int ER = 7, EW = 16 + 2 * ER;     // op 2: (step^2, its noise SD^2) of the workgroup +- ER, then its row sums over 2 ER + 1
-shared vec2 sE[EW * EW];
+shared vec2 sE[EW * EW];                // op 1 (quad): (residual, companions' weight) of the workgroup +- 1
 shared vec2 sEh[EW * 16];
 
 float rawAt(ivec2 q) {
@@ -70,6 +80,32 @@ float greenAt(ivec2 q) {
     const int xl = q.x > 0 ? q.x - 1 : q.x + 1, xr = q.x < p.w - 1 ? q.x + 1 : q.x - 1;
     const int yu = q.y > 0 ? q.y - 1 : q.y + 1, yd = q.y < p.h - 1 ? q.y + 1 : q.y - 1;
     return 0.25 * (rawAt(ivec2(xl, q.y)) + rawAt(ivec2(xr, q.y)) + rawAt(ivec2(q.x, yu)) + rawAt(ivec2(q.x, yd)));
+}
+
+// Op 1's fit terms at pixel qq (local position ll in the workgroup, -1 .. 16): the residual b - A z0 with the base frame's own
+// term, the companions' weight diag(A 1) and the base's (1 at an unclipped base green site), from the shared merge green. The
+// base green is op 0's value (greenAt, rounded as fp16 stores it): a neighbour's must not be read from fitBg, which op 1 rewrites.
+vec3 fitTermsAt(ivec2 qq, ivec2 ll) {
+    const ivec2 n = ivec2(p.w - 1, p.h - 1);
+    qq = clamp(qq, ivec2(0), n);
+    const vec4 a = imageLoad(fitAcc, qq);        // (bs, c0, cE, cS)
+    const vec2 a2 = imageLoad(fitAcc2, qq).xy;   // (cSE, cSW)
+    const float cW = qq.x > 0 ? imageLoad(fitAcc, qq - ivec2(1, 0)).z : 0.0;
+    const float cN = qq.y > 0 ? imageLoad(fitAcc, qq - ivec2(0, 1)).w : 0.0;
+    const float cNW = qq.x > 0 && qq.y > 0 ? imageLoad(fitAcc2, qq - ivec2(1, 1)).x : 0.0;
+    const float cNE = qq.x < n.x && qq.y > 0 ? imageLoad(fitAcc2, qq + ivec2(1, -1)).y : 0.0;
+    const float base = unpackHalf2x16(packHalf2x16(vec2(greenAt(qq), 0.0))).x;
+    const int c = (ll.y + 2) * 20 + ll.x + 2;
+    const float z0 = sG[c];
+    const float az = a.y * (z0 - base) + a.z * (sG[c + 1] - base) + a.w * (sG[c + 20] - base) + a2.x * (sG[c + 21] - base) +
+                     a2.y * (sG[c + 19] - base) + cW * (sG[c - 1] - base) + cN * (sG[c - 20] - base) +
+                     cNW * (sG[c - 21] - base) + cNE * (sG[c - 19] - base);
+    float bt = 0.0, bd = 0.0;
+    if (rxChannel(qq, p.cfa) == 1) {
+        const float y = rawAt(qq);
+        if (y < RX_CLIP_NORM) { bt = y - z0; bd = 1.0; }
+    }
+    return vec3(a.x - az + bt, a.y + a.z + a.w + a2.x + a2.y + cW + cN + cNW + cNE, bd);
 }
 
 // RX_FIT_OP (production variant): the op fixed at compile time, so one op's shared memory and registers do not cost the others
@@ -143,6 +179,16 @@ void main() {
         for (int i = int(gl_LocalInvocationIndex); i < 20 * 20; i += 256)
             sG[i] = imageLoad(outI, clamp(o + ivec2(i % 20, i / 20), ivec2(0), n)).y;
         barrier();
+        const bool quadSpread = p.quad != 0;
+        if (quadSpread) {   // QUAD_SPREAD: the terms of the workgroup +- 1, once each
+            for (int i = int(gl_LocalInvocationIndex); i < 18 * 18; i += 256) {
+                const ivec2 ll = ivec2(i % 18, i / 18) - 1;
+                const vec3 t = fitTermsAt(ivec2(gl_WorkGroupID.xy) * 16 + ll, ll);
+                sE[i] = t.xy;
+                sB[i].x = t.z;
+            }
+            barrier();
+        }
         if (q.x >= p.w || q.y >= p.h) return;
         const vec4 a = imageLoad(fitAcc, q);   // (bs, c0, cE, cS)
         const vec2 a2 = imageLoad(fitAcc2, q).xy;   // (cSE, cSW)
@@ -169,12 +215,24 @@ void main() {
             const float y = rawAt(q);
             if (y < RX_CLIP_NORM) { bt = y - z0; bd = 1.0; }
         }
-        const float gate = max(clamp(ds / DS_FULL, 0.0, 1.0), smoothstep(TEXF_LO, TEXF_HI, bsd.y / sqrt(max(p.alpha * max(base, 0.0) + p.beta, 1e-20))));
-        float dg = p.omega * (a.x - az + bt) / (ds + bd + p.delta) * gate;
+        float num = a.x - az + bt, den = ds + bd, dsc = ds;
+        if (quadSpread) {
+            for (int j = -1; j <= 1; ++j)
+                for (int k = -1; k <= 1; ++k) {
+                    if (j == 0 && k == 0) continue;
+                    const float kw = (j == 0 || k == 0) ? QUAD_SPREAD : 0.5 * QUAD_SPREAD;
+                    const int t = (l.y + 1 + j) * 18 + l.x + 1 + k;
+                    num += kw * sE[t].x;
+                    den += kw * (sE[t].y + sB[t].x);
+                    dsc += kw * sE[t].y;
+                }
+        }
+        const float gate = max(clamp(dsc / DS_FULL, 0.0, 1.0), smoothstep(TEXF_LO, TEXF_HI, bsd.y / sqrt(max(p.alpha * max(base, 0.0) + p.beta, 1e-20))));
+        float dg = p.omega * num / (den + p.delta) * gate;
         // The noise SD of this step (single-frame SD, over the root of the weight it sums, through the same gate and fade):
         // op 2 compares the local energy of the step with it.
         const float s1 = sqrt(max(p.alpha * max(base, 0.0) + p.beta, 1e-12));
-        float sdg = p.omega * s1 / sqrt(max(ds + bd + p.delta, 1e-6)) * gate;
+        float sdg = p.omega * s1 / sqrt(max(den + p.delta, 1e-6)) * gate;
         if (isnan(dg) || isinf(dg)) dg = 0.0;   // before the bounds: clamp() would turn a NaN into a finite step
         dg *= clipFade;
         sdg *= clipFade;

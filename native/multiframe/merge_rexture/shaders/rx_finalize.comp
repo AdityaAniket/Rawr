@@ -35,6 +35,9 @@ layout(set = 0, binding = 12, r16ui) writeonly uniform uimage2D mcfaI;    // mer
 #else
 layout(set = 0, binding = 12, r16ui) readonly uniform uimage2D mcfaI;
 #endif
+// Quad (RX_QUAD variants, cfa has RX_CFA_QUAD): the base frame remosaiced to Bayer. The merged own-site CFA is Bayer, and where a colour's merge is not
+// certain it takes this frame's value. Bayer bursts bind the base frame here.
+layout(set = 0, binding = 13, r16ui) readonly uniform uimage2D bayerBaseI;
 layout(push_constant) uniform P {
     vec4 black;
     float white;
@@ -53,9 +56,10 @@ layout(push_constant) uniform P {
 // 9 px), un-balanced, then each interpolated channel clamped to its native samples' range in the 5 x 5 window (edge clamp).
 int rcdRgbColorAt(ivec2 q) {
     int x = q.x & 1, y = q.y & 1, c;
-    if (p.cfa == 0) c = y == 0 ? (x == 0 ? 0 : 1) : (x == 0 ? 2 : 3);
-    else if (p.cfa == 1) c = y == 0 ? (x == 0 ? 1 : 0) : (x == 0 ? 3 : 2);
-    else if (p.cfa == 2) c = y == 0 ? (x == 0 ? 2 : 3) : (x == 0 ? 0 : 1);
+    const int cfa = rxBayerCfa(p.cfa);
+    if (cfa == 0) c = y == 0 ? (x == 0 ? 0 : 1) : (x == 0 ? 2 : 3);
+    else if (cfa == 1) c = y == 0 ? (x == 0 ? 1 : 0) : (x == 0 ? 3 : 2);
+    else if (cfa == 2) c = y == 0 ? (x == 0 ? 2 : 3) : (x == 0 ? 0 : 1);
     else c = y == 0 ? (x == 0 ? 3 : 2) : (x == 0 ? 1 : 0);
     return c == 0 ? 0 : (c == 3 ? 2 : 1);
 }
@@ -103,12 +107,12 @@ vec3 rcdBase(ivec2 q0) {
     for (int dy = 0; dy < 5; ++dy)
         for (int dx = 0; dx < 5; ++dx) {
             const ivec2 qc = clamp(q0 - 2 + ivec2(dx, dy), ivec2(0), size - 1);
-            const int c = rxChannel(qc, p.cfa);
+            const int c = rxChannel(qc, rxBayerCfa(p.cfa));
             const float x = mcfaAt(qc);
             lo[c] = min(lo[c], x);
             hi[c] = max(hi[c], x);
         }
-    const int own = rxChannel(q0, p.cfa);
+    const int own = rxChannel(q0, rxBayerCfa(p.cfa));
     for (int k = 0; k < 3; ++k)
         if (k != own) val[k] = clamp(val[k], lo[k], hi[k]);
     return vec3(val[0], val[1], val[2]);
@@ -118,7 +122,11 @@ vec3 rcdBase(ivec2 q0) {
 const float RB_WIDEN = 1.2;
 // NEFF_HI 1.5 (was 3): the smaller dark-area kernel (rx_kernel_cov) halves the effective frame count of a well merged pixel, and at 3 most of a dark moving
 // subject fell back to the single-frame demosaic of the noisy base frame, whose noise shows as a maze of curly lines.
+#ifdef RX_QUAD
+const float NEFF_LO = RX_QUAD_NEFF_LO, NEFF_HI = RX_QUAD_NEFF_HI, MASS_LO = 0.001, MASS_HI = 0.03;
+#else
 const float NEFF_LO = 1.0, NEFF_HI = 1.5, MASS_LO = 0.001, MASS_HI = 0.03;
+#endif
 const float FRAME_NORM_FLOOR = 0.1;
 // Exponent of the normalisation: 1 = every frame carries the same weight whatever its sample offsets (sharpness falls as frames are
 // added), 0 = plain kernel weights (base ~3x over-weighted). 0.5 keeps the grain of 1 and the detail of 0 (tmp/rxsoft).
@@ -141,11 +149,21 @@ Sums sumsAt(ivec2 q0) {
         for (int dx = -1; dx <= 1; ++dx) {
             ivec2 q = q0 + ivec2(dx, dy);
             if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) continue;
+#ifdef RX_QUAD
+            // Quad: the base frame's samples come from its Bayer remosaic (bayerBaseI), not its quad blocks. Where the
+            // companions are rejected (thin detail on sky or a plain wall: arbitrary flow there makes the robustness
+            // strict), the merge is the base frame alone, and its quad red / blue blocks 4 px apart made 2-px stair
+            // steps along those edges (in the JPEG and the merged DNG). The remosaic gives Bayer sites, as the Bayer
+            // path has; the companions still bring their quad samples.
+            int cc = rxChannel(q, rxBayerCfa(p.cfa));
+            float v = rxNormFromRaw(float(imageLoad(bayerBaseI, q).x), q, p.black, p.white);
+#else
             int cc = rxChannel(q, p.cfa);
+            float v = rxNormFromRaw(float(imageLoad(rawU16, q).x), q, p.black, p.white);
+#endif
             float s = cc == 1 ? 1.0 : 1.0 / (RB_WIDEN * RB_WIDEN);
             float z = max(0.0, s * (qi.x * float(dx * dx) + 2.0 * qi.y * float(dx * dy) + qi.z * float(dy * dy)));
             float ww = exp(-0.5 * z);
-            float v = rxNormFromRaw(float(imageLoad(rawU16, q).x), q, p.black, p.white);
             rs[cc] += v * ww;
             rw[cc] += ww;
         }
@@ -237,8 +255,20 @@ void main() {
         for (int tx = t0.x; tx <= t1.x; ++tx) needed = needed || imageLoad(fbTiles, ivec2(tx, ty)).x > 0.5;
     const ivec2 pos = g0 + ivec2(gl_LocalInvocationID.xy);
     if (!needed || pos.x >= p.w || pos.y >= p.h || pos.y >= p.mcfaY0 + p.mcfaRows) return;
-    float v = sumsAt(pos).merged[rxChannel(pos, p.cfa)];
+    const int own = rxChannel(pos, rxBayerCfa(p.cfa));
+    const Sums sums = sumsAt(pos);
+    float v = sums.merged[own];
+#ifdef RX_QUAD
+    {   // Where shake did not bring this colour to the pixel from enough frames (as finalizeAt's certainty), the remosaiced base.
+        const float t = sums.total[own], neff = t * t / max(sums.square[own], 1e-20);
+        const float loc = imageLoad(supportI, clamp(pos / 2, ivec2(0), imageSize(supportI) - 1)).x;
+        const float cert = smoothstep(NEFF_LO, NEFF_HI, neff) * smoothstep(MASS_LO, MASS_HI, t / max(loc + 1.0, 1.0));
+        const float b = rxNormFromRaw(float(imageLoad(bayerBaseI, pos).x), pos, p.black, p.white);
+        v = (isnan(v) || isinf(v)) ? b : mix(b, v, isnan(cert) ? 0.0 : cert);
+    }
+#else
     if (isnan(v) || isinf(v)) v = rxNormFromRaw(float(imageLoad(rawU16, pos).x), pos, p.black, p.white);
+#endif
     imageStore(mcfaI, ivec2(pos.x, pos.y - p.mcfaY0), uvec4(uint(clamp(round(RX_MCFA_BLACK + v * RX_MCFA_SCALE), 0.0, 65535.0))));
 }
 #endif

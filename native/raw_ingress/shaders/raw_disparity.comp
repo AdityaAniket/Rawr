@@ -1,7 +1,7 @@
 #version 450
 // Quad phase-detect disparity correction (2x2 on-chip lens), mirrors
 // app/src/main/cpp/imaging/QuadDisparity.h expression for expression; see
-// there for the model. One workgroup per 16 x 16 blocks, by pc.pass:
+// there for the model. One workgroup per 32 x 16 (pass 15) or 16 x 16 blocks, by pc.pass:
 //  15. per block: the texture gate (green-plane roughness and diagonal split
 //      against the gradient, net of noise) and the regression terms
 //      (w rx gx, w 4 gx^2, w ry gy, w 4 gy^2), summed per 4 x 4-block cell
@@ -49,16 +49,17 @@ const float kMaxShift = 4.0, kRegScale = 1.0 / 64.0;
 const float kNoiseG2 = 0.149, kNoiseL2 = 0.081, kNoiseD2 = 4.0, kDiagonalWeight = 0.1;
 const float kRhoLow = 2.0, kRhoHigh = 8.0, kConfidenceNoise = 0.02, kGateNoise = 0.25;
 
-// Pass 15: means and diagonal splits of the tile + 3 blocks, green plane of the tile + 2.
-const int A = 16 + 2 * M;      // 22
-const int G = 16 + 2 * (M - 1);  // 20
-shared float sMean[A * A];
-shared float sDiag[A * A];
-shared vec2 sSplit[A * A];  // (s1 + s3) - (s0 + s2), (s2 + s3) - (s0 + s1)
-const int E = 16 + 2;  // per-block gate energies of the tile + 1
-shared vec3 sEnergy[E * E];  // green gradient^2, green Laplacian^2, diagonal split^2
-shared float sGreen[G * G];
-shared vec4 sBlockTerms[256];
+// Pass 15: one workgroup per TW x 16 blocks, each invocation two blocks (x and x + 16). Block means of the
+// tile + 3 blocks, diagonal splits of the tile + 1, green plane of the tile + 2.
+const int TW = 32;
+const int AW = TW + 2 * M, A = 16 + 2 * M;              // 38 x 22
+const int GW = TW + 2 * (M - 1), G = 16 + 2 * (M - 1);  // 36 x 20
+const int EW = TW + 2, E = 16 + 2;                      // 34 x 18: per-block gate energies of the tile + 1
+shared float sMean[AW * A];
+shared float sDiag[EW * E];
+shared float sGreen[GW * G];
+shared vec3 sEnergy[EW * E];  // green gradient^2, green Laplacian^2, diagonal split^2
+shared vec4 sBlockTerms[TW * 16];
 // Pass 16: cell sums of the tile's cells + 2, their 3 x 3 window sums (cells + 1), means of the tile + 2.
 shared vec4 sCells[8 * 8];
 shared vec4 sWindows[6 * 6];
@@ -67,83 +68,104 @@ shared float sMean16[20 * 20];
 float sampleAt(int x, int y) { return float(imageLoad(pdRead, ivec2(x, y)).r); }
 uint roundDn(float v) { return uint(clamp(floor(abs(v) + 0.5) * sign(v), 0.0, 65535.0)); }
 float variance(float m) { return pc.noiseSlope * max(m - pc.blackLevel, 0.0) + pc.noiseFloor; }
-float blockMean(ivec2 q) {
-    const int x = 2 * q.x, y = 2 * q.y;
-    return 0.25 * ((sampleAt(x, y) + sampleAt(x + 1, y)) + (sampleAt(x, y + 1) + sampleAt(x + 1, y + 1)));
-}
 bool greenBlock(int bx, int by) {  // QuadDisparity.h quadGreenBlock
     const bool diagonal = ((bx ^ by) & 1) == 0;
     return pc.order == 1u || pc.order == 2u ? diagonal : !diagonal;
 }
 
+// The ring entries of an (w + 2 r) x (h + 2 r) tile around its w x h inner tile, k < 2 r (w + 2 r) + 2 r h.
+ivec2 ringAt(int k, int w, int h, int r) {
+    const int side = w + 2 * r;
+    if (k < r * side) return ivec2(k % side, k / side);
+    k -= r * side;
+    if (k < r * side) return ivec2(k % side, h + r + k / side);
+    k -= r * side;
+    const int c = k % (2 * r);
+    return ivec2(c < r ? c : w + c, r + k / (2 * r));
+}
+void loadBlock(ivec2 q, int bw, int bh, out float s[4]) {
+    if (q.x >= 0 && q.y >= 0 && q.x < bw && q.y < bh) {
+        const int x = 2 * q.x, y = 2 * q.y;
+        s = float[4](sampleAt(x, y), sampleAt(x + 1, y), sampleAt(x, y + 1), sampleAt(x + 1, y + 1));
+    } else {
+        s = float[4](0.0, 0.0, 0.0, 0.0);
+    }
+}
+void stageGateBlock(ivec2 t, float s[4]) {  // t in the mean tile (origin tile - 3)
+    sMean[t.y * AW + t.x] = 0.25 * ((s[0] + s[1]) + (s[2] + s[3]));
+    const ivec2 e = t - 2;
+    if (e.x >= 0 && e.y >= 0 && e.x < EW && e.y < E) sDiag[e.y * EW + e.x] = (s[0] + s[3]) - (s[1] + s[2]);
+}
+
 void gatePass(int bw, int bh, ivec2 b0, int lidx, ivec2 lid) {
-    for (int i = lidx; i < A * A; i += 256) {
-        const ivec2 q = b0 - M + ivec2(i % A, i / A);
-        float m = 0.0, d = 0.0;
-        vec2 split = vec2(0.0);
-        if (q.x >= 0 && q.y >= 0 && q.x < bw && q.y < bh) {
-            const int x = 2 * q.x, y = 2 * q.y;
-            const float s0 = sampleAt(x, y), s1 = sampleAt(x + 1, y), s2 = sampleAt(x, y + 1), s3 = sampleAt(x + 1, y + 1);
-            m = 0.25 * ((s0 + s1) + (s2 + s3));
-            d = (s0 + s3) - (s1 + s2);
-            split = vec2((s1 + s3) - (s0 + s2), (s2 + s3) - (s0 + s1));
-        }
-        sMean[i] = m;
-        sDiag[i] = d;
-        sSplit[i] = split;
+    float own[2][4];
+    for (int h = 0; h < 2; ++h) {
+        const ivec2 t = lid + ivec2(16 * h, 0);
+        loadBlock(b0 + t, bw, bh, own[h]);
+        stageGateBlock(t + M, own[h]);
+    }
+    for (int k = lidx; k < AW * A - TW * 16; k += 256) {
+        const ivec2 t = ringAt(k, TW, 16, M);
+        float s[4];
+        loadBlock(b0 - M + t, bw, bh, s);
+        stageGateBlock(t, s);
     }
     barrier();
-    for (int i = lidx; i < G * G; i += 256) {
-        const ivec2 q = b0 - (M - 1) + ivec2(i % G, i / G);
-        const int l = (i / G + 1) * A + (i % G + 1);
+    for (int i = lidx; i < GW * G; i += 256) {
+        const ivec2 q = b0 - (M - 1) + ivec2(i % GW, i / GW);
+        const int l = (i / GW + 1) * AW + (i % GW + 1);
         float g = 0.0;
         if (q.x >= 1 && q.y >= 1 && q.x < bw - 1 && q.y < bh - 1)
-            g = greenBlock(q.x, q.y) ? sMean[l] : 0.25 * ((sMean[l + 1] + sMean[l - 1]) + (sMean[l + A] + sMean[l - A]));
+            g = greenBlock(q.x, q.y) ? sMean[l] : 0.25 * ((sMean[l + 1] + sMean[l - 1]) + (sMean[l + AW] + sMean[l - AW]));
         sGreen[i] = g;
     }
     barrier();
-    for (int i = lidx; i < E * E; i += 256) {
-        const int c = (i / E + 1) * G + (i % E + 1);  // in the green tile (origin tile - 2)
-        const float e = sGreen[c + 1], wv = sGreen[c - 1], s = sGreen[c + G], n = sGreen[c - G];
+    for (int i = lidx; i < EW * E; i += 256) {
+        const int c = (i / EW + 1) * GW + (i % EW + 1);  // in the green tile (origin tile - 2)
+        const float e = sGreen[c + 1], wv = sGreen[c - 1], s = sGreen[c + GW], n = sGreen[c - GW];
         const float lap = sGreen[c] - 0.25 * ((e + wv) + (s + n));
         const float hx = 0.5 * (e - wv), hy = 0.5 * (s - n);
-        const float dq = sDiag[(i / E + 2) * A + (i % E + 2)];  // in the mean tile (origin tile - 3)
+        const float dq = sDiag[i];
         sEnergy[i] = vec3(hx * hx + hy * hy, lap * lap, dq * dq);
     }
     barrier();
-    const ivec2 q = b0 + lid;
-    vec4 terms = vec4(0.0);
-    if (q.x < bw && q.y < bh) {
-    const int l = (lid.y + M) * A + lid.x + M;
-    float w = 0.0;
-    if (q.x >= M && q.y >= M && q.x < bw - M && q.y < bh - M) {
-        float g2 = 0.0, l2 = 0.0, d2 = 0.0;
-        for (int j = -1; j <= 1; ++j)
-            for (int i = -1; i <= 1; ++i) {
-                const vec3 en = sEnergy[(lid.y + 1 + j) * E + lid.x + 1 + i];
-                g2 += en.x;
-                l2 += en.y;
-                d2 += en.z;
+    for (int h = 0; h < 2; ++h) {
+        const ivec2 t = lid + ivec2(16 * h, 0);
+        const ivec2 q = b0 + t;
+        vec4 terms = vec4(0.0);
+        if (q.x < bw && q.y < bh) {
+            const int l = (t.y + M) * AW + t.x + M;
+            float w = 0.0;
+            if (q.x >= M && q.y >= M && q.x < bw - M && q.y < bh - M) {
+                float g2 = 0.0, l2 = 0.0, d2 = 0.0;
+                for (int j = -1; j <= 1; ++j)
+                    for (int i = -1; i <= 1; ++i) {
+                        const vec3 en = sEnergy[(t.y + 1 + j) * EW + t.x + 1 + i];
+                        g2 += en.x;
+                        l2 += en.y;
+                        d2 += en.z;
+                    }
+                const float var = variance(sMean[l]);
+                const float g2s = max(g2 * (1.0 / 9.0) - kNoiseG2 * var, 0.0);
+                const float l2s = max(l2 * (1.0 / 9.0) - kNoiseL2 * var, 0.0);
+                const float d2s = max(d2 * (1.0 / 9.0) - kNoiseD2 * var, 0.0);
+                const float rho = g2s / (16.0 * l2s + kDiagonalWeight * d2s + kGateNoise * kNoiseG2 * var + 1e-6);
+                w = clamp((rho - kRhoLow) / (kRhoHigh - kRhoLow), 0.0, 1.0);
             }
-        const float var = variance(sMean[l]);
-        const float g2s = max(g2 * (1.0 / 9.0) - kNoiseG2 * var, 0.0);
-        const float l2s = max(l2 * (1.0 / 9.0) - kNoiseL2 * var, 0.0);
-        const float d2s = max(d2 * (1.0 / 9.0) - kNoiseD2 * var, 0.0);
-        const float rho = g2s / (16.0 * l2s + kDiagonalWeight * d2s + kGateNoise * kNoiseG2 * var + 1e-6);
-        w = clamp((rho - kRhoLow) / (kRhoHigh - kRhoLow), 0.0, 1.0);
+            const float gx = q.x - 2 >= 0 && q.x + 2 < bw ? (sMean[l + 2] - sMean[l - 2]) * 0.125 : 0.0;
+            const float gy = q.y - 2 >= 0 && q.y + 2 < bh ? (sMean[l + 2 * AW] - sMean[l - 2 * AW]) * 0.125 : 0.0;
+            const float rx = ((own[h][1] + own[h][3]) - (own[h][0] + own[h][2])) - 2.0 * gx;
+            const float ry = ((own[h][2] + own[h][3]) - (own[h][0] + own[h][1])) - 2.0 * gy;
+            terms = vec4(w * (rx * gx), w * (4.0 * gx * gx), w * (ry * gy), w * (4.0 * gy * gy));
+        }
+        sBlockTerms[t.y * TW + t.x] = terms;  // blocks outside the frame add 0 (exact)
     }
-    const float gx = q.x - 2 >= 0 && q.x + 2 < bw ? (sMean[l + 2] - sMean[l - 2]) * 0.125 : 0.0;
-    const float gy = q.y - 2 >= 0 && q.y + 2 < bh ? (sMean[l + 2 * A] - sMean[l - 2 * A]) * 0.125 : 0.0;
-    const float rx = sSplit[l].x - 2.0 * gx, ry = sSplit[l].y - 2.0 * gy;
-    terms = vec4(w * (rx * gx), w * (4.0 * gx * gx), w * (ry * gy), w * (4.0 * gy * gy));
-    }
-    sBlockTerms[lidx] = terms;  // blocks outside the frame add 0 (exact)
     barrier();
-    if (lidx < 16) {  // one cell each, its blocks in raster order (QuadDisparity.h)
-        const int cx = lidx % 4, cy = lidx / 4;
+    if (lidx < TW / CELL * 4) {  // one cell each, its blocks in raster order (QuadDisparity.h)
+        const int cx = lidx % (TW / CELL), cy = lidx / (TW / CELL);
         vec4 acc = vec4(0.0);
         for (int j = 0; j < CELL; ++j)
-            for (int i = 0; i < CELL; ++i) acc += sBlockTerms[(cy * CELL + j) * 16 + cx * CELL + i];
+            for (int i = 0; i < CELL; ++i) acc += sBlockTerms[(cy * CELL + j) * TW + cx * CELL + i];
         const ivec2 c = b0 / CELL + ivec2(cx, cy);
         const int cw = (bw + CELL - 1) / CELL, ch = (bh + CELL - 1) / CELL;
         if (c.x < cw && c.y < ch) imageStore(termImage, c, acc);
@@ -157,9 +179,14 @@ void correctPass(int bw, int bh, ivec2 b0, int lidx, ivec2 lid) {
         const ivec2 c = c0 - 2 + ivec2(lidx % 8, lidx / 8);
         sCells[lidx] = c.x >= 0 && c.y >= 0 && c.x < cw && c.y < ch ? imageLoad(termRead, c) : vec4(0.0);
     }
-    for (int i = lidx; i < 20 * 20; i += 256) {
-        const ivec2 q = b0 - 2 + ivec2(i % 20, i / 20);
-        sMean16[i] = q.x >= 0 && q.y >= 0 && q.x < bw && q.y < bh ? blockMean(q) : 0.0;
+    float s[4];
+    loadBlock(b0 + lid, bw, bh, s);
+    sMean16[(lid.y + 2) * 20 + lid.x + 2] = 0.25 * ((s[0] + s[1]) + (s[2] + s[3]));
+    if (lidx < 20 * 20 - 256) {
+        const ivec2 t = ringAt(lidx, 16, 16, 2);
+        float h[4];
+        loadBlock(b0 - 2 + t, bw, bh, h);
+        sMean16[t.y * 20 + t.x] = 0.25 * ((h[0] + h[1]) + (h[2] + h[3]));
     }
     barrier();
     if (lidx < 36) {  // window of cell c0 - 1 + (i, j): its 3 x 3 cells in raster order (outside cells add 0)
@@ -195,7 +222,6 @@ void correctPass(int bw, int bh, ivec2 b0, int lidx, ivec2 lid) {
     const float gx = q.x - 2 >= 0 && q.x + 2 < bw ? (sMean16[l + 2] - sMean16[l - 2]) * 0.125 : 0.0;
     const float gy = q.y - 2 >= 0 && q.y + 2 < bh ? (sMean16[l + 40] - sMean16[l - 40]) * 0.125 : 0.0;
     const int x = 2 * q.x, y = 2 * q.y;
-    float s[4] = float[4](sampleAt(x, y), sampleAt(x + 1, y), sampleAt(x, y + 1), sampleAt(x + 1, y + 1));
     const float rx = ((s[1] + s[3]) - (s[0] + s[2])) - 2.0 * gx, ry = ((s[2] + s[3]) - (s[0] + s[1])) - 2.0 * gy;
     const float var = variance(m);
     const float px = 4.0 * sx * gx, py = 4.0 * sy * gy;
@@ -215,11 +241,10 @@ void correctPass(int bw, int bh, ivec2 b0, int lidx, ivec2 lid) {
 
 void main() {
     const int bw = int(pc.width / 2u), bh = int(pc.height / 2u);
-    const ivec2 b0 = ivec2(gl_WorkGroupID.xy) * 16;
     const int lidx = int(gl_LocalInvocationIndex);
     const ivec2 lid = ivec2(gl_LocalInvocationID.xy);
     if ((specializedPass != 0u ? specializedPass : pc.pass) == 15u)
-        gatePass(bw, bh, b0, lidx, lid);
+        gatePass(bw, bh, ivec2(gl_WorkGroupID.xy) * ivec2(TW, 16), lidx, lid);
     else
-        correctPass(bw, bh, b0, lidx, lid);
+        correctPass(bw, bh, ivec2(gl_WorkGroupID.xy) * 16, lidx, lid);
 }

@@ -68,4 +68,33 @@ class NightPlannerTest {
         assertEquals(0.85, NightPlanner.brightenEv(-1.0, false), 1e-9)  // night: half of -1.7 back
         assertEquals(2.85, NightPlanner.brightenEv(-1.0, true), 1e-9)  // the meter at its limit: +2 EV
     }
+
+    // Rawr 17U fork: LONG (Smooth / Light trails, from apos-fandango's rawr-xiaomi14u).
+    @Test fun daylightSmoothIsHandheldViewfinderFrames() {
+        val shot = NightPlanner.plan(NightPlan.Smooth, 5, 1.67, 1.0 / 1000, 50)
+        assertEquals(NightPlan.Smooth, shot.plan)
+        assertTrue(shot.handheld)
+        assertTrue(shot.frameShutterS <= NightPlanner.VIEWFINDER_MAX_S)
+        assertEquals(NightPlanner.MAX_FRAMES, shot.frames)
+        assertEquals(1.0, shot.totalS, 0.01)  // 30 frames, one per 1/30 s
+    }
+
+    @Test fun daylightTrailsAreTooBright() {
+        assertTrue(NightPlanner.plan(NightPlan.Trails, 20, 1.67, 1.0 / 1000, 50).tooBright)
+    }
+
+    @Test fun nightSmoothSpreadsTheExposureOverTripodFrames() {
+        // 1/5 s at ISO 800: 3.2 s at ISO 50; 5 s in at least 4 frames caps the frame at 1 s.
+        val shot = NightPlanner.plan(NightPlan.Smooth, 5, 1.67, 0.2, 800)
+        assertEquals(1.0, shot.frameShutterS, 0.0)
+        assertEquals(160, shot.iso)
+        assertEquals(5, shot.frames)
+        assertTrue(!shot.handheld && !shot.tooBright)
+    }
+
+    @Test fun longFramesStayWithinTheLensShutterLimit() {
+        val shot = NightPlanner.plan(NightPlan.Trails, 60, 1.67, 0.2, 3200, maxShutterS = 1.0)
+        assertEquals(1.0, shot.frameShutterS, 0.0)
+        assertEquals(NightPlanner.MAX_FRAMES, shot.frames)
+    }
 }

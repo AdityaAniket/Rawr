@@ -26,8 +26,8 @@ bool setSurface(EngineHandle h, JNIEnv* env, jobject surface, int rotation) noex
     return h && engine(h)->setSurface(env, surface, rotation);
 }
 bool setVideoSurface(EngineHandle h, JNIEnv* env, jobject surface, uint32_t width, uint32_t height,
-                     uint32_t bitDepth) noexcept {
-    return h && engine(h)->setVideoSurface(env, surface, width, height, bitDepth);
+                     uint32_t bitDepth, uint32_t fps) noexcept {
+    return h && engine(h)->setVideoSurface(env, surface, width, height, bitDepth, fps);
 }
 void requestVideoPrewarm(EngineHandle h, uint32_t width, uint32_t height, uint32_t bitDepth) noexcept {
     if (h) engine(h)->requestVideoPrewarm(width, height, bitDepth);
@@ -114,10 +114,11 @@ void setPersistentDiagnosticsEnabled(EngineHandle h, bool v) noexcept {
 void setPersistZslRingEnabled(EngineHandle h, bool v) noexcept {
     if (h) engine(h)->setPersistZslRingEnabled(v);
 }
-uint32_t prepareExperimentalMultiframe(EngineHandle h, uint32_t maxFrames, uint32_t longFrames, bool rextureLongFrame) noexcept {
+uint32_t prepareExperimentalMultiframe(EngineHandle h, uint32_t maxFrames, uint32_t longFrames, bool rextureLongFrame,
+                                       bool quadMerge) noexcept {
     if (!h) return 0u;
     try {
-        return engine(h)->prepareExperimentalMultiframe(maxFrames, longFrames, rextureLongFrame);
+        return engine(h)->prepareExperimentalMultiframe(maxFrames, longFrames, rextureLongFrame, quadMerge);
     } catch (const std::exception& e) {
         LOGE("MULTIFRAME_PREPARATION_FAILED error=%s", e.what());
         return UINT32_MAX;

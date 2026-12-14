@@ -404,9 +404,9 @@ internal fun MemTrayView(
                     } else {
                         Text(tr(slot.exposureLine), color = if (current) DockLayout.AccentText else DockLayout.Idle,
                             fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis)
+                            modifier = Modifier.marqueeIfLong())
                         Text(tr(slot.restLine), color = DockLayout.Label, fontFamily = CaptureMono, fontSize = 9.sp, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis)
+                            modifier = Modifier.marqueeIfLong())
                     }
                 }
             }
@@ -468,6 +468,6 @@ private fun MemAction(title: String, detail: String, tag: String, modifier: Modi
         Text(tr(title), color = DockLayout.Idle, fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold, fontSize = 11.sp,
             maxLines = 1)
         Text(tr(detail), color = DockLayout.Label, fontFamily = CaptureMono, fontSize = 9.sp, maxLines = 1,
-            overflow = TextOverflow.Ellipsis)
+            modifier = Modifier.marqueeIfLong())
     }
 }

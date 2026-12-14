@@ -1394,15 +1394,10 @@ struct NativeCameraController::Impl final : CameraEventSink {
             rollbackCameraStartLocked(lock, "start_ladder_gave_up");
             return;
         }
-        SessionRecipe recipe = resolveSessionRecipe(
+        const SessionRecipe recipe = resolveSessionRecipe(
             route, RecipeInputs{companionOverride == "1",
                                 companionByRule && ladderPlan != CameraStartLadder::Plan::RawOnly &&
                                     !rawOnlyRoutes.count(companionRouteKey)});
-        // Honor 200 Pro (ELP-NX9): detaching the companion YUV stream after frame 1
-        // degrades close-range AF; keep it attached unless the profile explicitly sets detach.
-        if (recipe.companion && !route.companionDetach.has_value() && deviceModel == "ELP-NX9") {
-            recipe.companion->detach = false;
-        }
         const bool companionStream = recipe.companion.has_value();
         if (route.disableCompanion)
             diag("CAMERA_COMPANION_DISABLED lens=" + route.lensId + " source=profile");
@@ -2490,11 +2485,8 @@ struct NativeCameraController::Impl final : CameraEventSink {
         std::lock_guard<std::mutex> lock(mutex);
         oisEnabledPreference = enabled;
         control.oisEnabled = enabled;
-        const char* oisSupportStr = control.capabilities.cameraId.empty()
-                                        ? "pending"
-                                        : (control.capabilities.oisSupported ? "true" : "false");
         diag(std::string("CAMERA_OIS_PREFERENCE enabled=") + (enabled ? "true" : "false") +
-             " supported=" + oisSupportStr);
+             " supported=" + (control.capabilities.oisSupported ? "true" : "false"));
         submitRepeatingLocked();
     }
 

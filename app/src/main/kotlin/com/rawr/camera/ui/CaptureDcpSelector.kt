@@ -55,7 +55,7 @@ internal fun LensAndDcpSelector(
                             .semantics { contentDescription = "DCP profile: $label. Tap to choose." },
                         contentPadding = PaddingValues(horizontal = 8.dp)
                     ) {
-                        Text("DCP · $label", maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        Text("DCP · $label", maxLines = 1, modifier = Modifier.marqueeIfLong(),
                             fontSize = 10.sp, fontFamily = CaptureMono, color = if (enabled) CaptureColors.Accent else CaptureColors.Muted)
                     }
                     DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {

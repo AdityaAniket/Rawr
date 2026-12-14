@@ -1,19 +1,20 @@
 #version 450
 #extension GL_EXT_control_flow_attributes : require
-// Thin-feature stage of the quad remosaic (Convert + gated chroma): the cell-grid passes. Mirrors
+// Chroma stage of the quad remosaic ("Detail+"): the cell-grid passes. Mirrors
 // app/src/main/cpp/imaging/QuadConvert.h expression for expression; see there for the model. Own descriptor set
 // (RawRemosaicker::Pipelines::convert). A cell is 4 x 4 pixels (one R, two G, one B block), so every smoothing runs
 // on a grid 16x smaller than the pixels. The cell statistics (R, G, B block means, maximum sample) come from Detail's
-// green pass and the per-pixel blend runs in Detail's Bayer-out pass (raw_remosaic.comp passes 8 and 9). By pc.pass:
+// green pass and the per-pixel blend runs after Detail's Bayer out (raw_remosaic.comp passes 8 and 17). By pc.pass:
 //  1. coarse (sigma 2) and fine (sigma 1.25) Gaussians of the colour planes (16 columns x 128 rows of cells per
-//     workgroup), and the colour-ratio disagreement: Ls = (coarse rgb, dis), Lf = (fine rgb, 0);
-//  2. per cell weights: structure, clipped neighbours, signal ramp: wMap = (convert weight, structure, chroma
+//     workgroup), and the colour-ratio disagreement: Ls = (coarse rgb, dis), Lf = (fine rgb, max(dis, the cell's
+//     own deviation)));
+//  2. per cell weights: structure, clipped neighbours, signal ramp: wMap = (chroma weight, structure, chroma
 //     consistency, 0).
 layout(local_size_x = 16, local_size_y = 16) in;
 layout(set = 0, binding = 0, rgba16f) readonly uniform image2D cellR;
 layout(set = 0, binding = 1, rgba16f) writeonly uniform image2D lsW;
 layout(set = 0, binding = 2, rgba16f) readonly uniform image2D lsR;
-layout(set = 0, binding = 3, rgba16f) writeonly uniform image2D lfW;
+layout(set = 0, binding = 3, rgba16f) uniform image2D lfRW;  // pass 1 writes, pass 2 reads the alpha
 layout(set = 0, binding = 4, rgba16f) writeonly uniform image2D wmW;
 layout(push_constant) uniform P {
     uint width;
@@ -24,6 +25,8 @@ layout(push_constant) uniform P {
     float clipLevel;  // sample code at or above which a sample counts as clipped
     uint cw;
     uint ch;
+    float noiseSlope;  // pixel variance model (variance = noiseSlope * level + noiseFloor), for the per-cell test
+    float noiseFloor;
 }
 pc;
 
@@ -33,12 +36,26 @@ const float kStructureThreshold = 3.0;
 const float kNoiseSlope = 0.2, kNoiseFloor = 0.25;
 const float kSnrLow = 10.0, kSnrHigh = 40.0;
 const float kDarkRatioFloor = 3.0;
+const float kCellSigmas = 3.0;
 const float K_COARSE[13] = float[13](0.00221819594, 0.00877313502, 0.0270231571, 0.0648251846, 0.121109389, 0.176213115, 0.199675635, 0.176213115, 0.121109389, 0.0648251846, 0.0270231571, 0.00877313502, 0.00221819594);
 const float K_FINE[9] = float[9](0.00190769136, 0.0179195758, 0.0887562409, 0.231804371, 0.319224238, 0.231804371, 0.0887562409, 0.0179195758, 0.00190769136);
 
 ivec2 cellMax() { return ivec2(int(pc.cw) - 1, int(pc.ch) - 1); }
 
 // ---- pass 1
+// QuadConvert.h quadConvertCellDeviation: the cell's own R/G and B/G against the coarse ratios, beyond kCellSigmas
+// noise sigmas (relative; 0 within the noise).
+float cellDeviation(vec3 cell, vec3 ls) {
+    const float eps = kDarkRatioFloor;
+    const float g = max(cell.g, eps), r = max(cell.r, 0.0), b = max(cell.b, 0.0);
+    const float ns = pc.noiseSlope, nf = pc.noiseFloor;
+    const float vg = (ns * g + nf) * 0.125, vr = (ns * r + nf) * 0.25, vb = (ns * b + nf) * 0.25;
+    const float rsR = max(ls.r / max(ls.g, eps), 1e-3), rsB = max(ls.b / max(ls.g, eps), 1e-3);
+    const float rR = r / g, rB = b / g, gg = vg / (g * g);
+    const float sR = rR * sqrt(vr / max(r * r, 1.0) + gg), sB = rB * sqrt(vb / max(b * b, 1.0) + gg);
+    const float hR = (abs(rR - rsR) - kCellSigmas * sR) / rsR, hB = (abs(rB - rsB) - kCellSigmas * sB) / rsB;
+    return max(max(hR, hB), 0.0);
+}
 // No shared memory (slow staging on Adreno): each invocation reads the cached cell image directly and makes BLUR_ROWS
 // consecutive outputs of one column. Each input row's horizontal sums (one rgba load per tap gives all three planes;
 // the fine taps are the middle 9 of the coarse 13) are added straight into the vertical sums of the outputs they
@@ -75,74 +92,74 @@ void blurPass() {
         const float rfR = F[j].r / max(F[j].g, eps), rfB = F[j].b / max(F[j].g, eps);
         const float dis = max(abs(rfR / max(rsR, 1e-3) - 1.0), abs(rfB / max(rsB, 1e-3) - 1.0));
         imageStore(lsW, p, vec4(S[j], dis));
-        imageStore(lfW, p, vec4(F[j], 0.0));
+        imageStore(lfRW, p, vec4(F[j], max(dis, cellDeviation(imageLoad(cellR, p).rgb, S[j]))));
     }
 }
 
-shared float sMem[1208];  // pass 2's regions
 // ---- pass 2
-const int YT = 22;  // luminance tile, origin tile - 3
-const int ST = 20;  // structure region, origin tile - 2
-const int FT = 18;  // structure 3 x 3 maximum, origin tile - 1
-const int OFF_Y = 0, OFF_STR = YT * YT, OFF_STR3 = OFF_STR + ST * ST;
-ivec2 sG0;  // workgroup origin (per invocation copy)
-
-float yAt(ivec2 p) {
-    p = clamp(p, ivec2(0), cellMax());
-    return sMem[OFF_Y + (p.y - (sG0.y - 3)) * YT + (p.x - (sG0.x - 3))];
+// No shared memory (slow on Adreno, as for pass 1): each invocation loads the cell luminance of its 7 x 7
+// neighbourhood (cached), evaluates the structure test on the 5 x 5 cells its 3 x 3 maximum then 3 x 3 mean reach,
+// and reads the 3 x 3 ratio disagreements and clipped flags. Same expressions and border clamping as the CPU.
+float structureAt(const float yw[49], int i, int j, ivec2 q) {  // q = the cell at yw (i + 1, j + 1)
+    const float c = yw[(j + 1) * 7 + i + 1];
+    const float l = yw[(j + 1) * 7 + i], r = yw[(j + 1) * 7 + i + 2], u = yw[j * 7 + i + 1], d = yw[(j + 2) * 7 + i + 1];
+    const float gx = q.x == 0 ? r - c : q.x == int(pc.cw) - 1 ? c - l : 0.5 * (r - l);
+    const float gy = q.y == 0 ? d - c : q.y == int(pc.ch) - 1 ? c - u : 0.5 * (d - u);
+    const float gm = length(vec2(gx, gy)) * 2.0;
+    const float sg = sqrt(kNoiseSlope * max(c, 0.0) + kNoiseFloor) * 0.25;
+    return gm / max(sg, 0.15) > kStructureThreshold ? 1.0 : 0.0;
 }
-vec2 gradAt(ivec2 p) {
-    p = clamp(p, ivec2(0), cellMax());
-    const float c = yAt(p);
-    const float gx = p.x == 0 ? yAt(p + ivec2(1, 0)) - c : p.x == int(pc.cw) - 1 ? c - yAt(p - ivec2(1, 0)) : 0.5 * (yAt(p + ivec2(1, 0)) - yAt(p - ivec2(1, 0)));
-    const float gy = p.y == 0 ? yAt(p + ivec2(0, 1)) - c : p.y == int(pc.ch) - 1 ? c - yAt(p - ivec2(0, 1)) : 0.5 * (yAt(p + ivec2(0, 1)) - yAt(p - ivec2(0, 1)));
-    return vec2(gx, gy);
-}
-void weightPass(ivec2 g0, int lidx, ivec2 lid) {
-    sG0 = g0;
+void weightPass() {
     const ivec2 cmax = cellMax();
-    for (int i = lidx; i < YT * YT; i += 256) {
-        const ivec2 p = clamp(g0 - 3 + ivec2(i % YT, i / YT), ivec2(0), cmax);
-        const vec4 c = imageLoad(cellR, p);
-        sMem[OFF_Y + i] = (c.r + 2.0 * c.g + c.b) * 0.25;
+    const ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+    if (c.x > cmax.x || c.y > cmax.y) return;
+    float yw[49];
+    [[unroll]] for (int j = 0; j < 7; ++j)
+        [[unroll]] for (int i = 0; i < 7; ++i) {
+            const vec4 v = imageLoad(cellR, clamp(c + ivec2(i - 3, j - 3), ivec2(0), cmax));
+            yw[j * 7 + i] = (v.r + 2.0 * v.g + v.b) * 0.25;
+        }
+    // Structure of the cells c - 2 .. c + 2 (cells outside the grid are never read below).
+    float st[25];
+    [[unroll]] for (int j = 0; j < 5; ++j)
+        [[unroll]] for (int i = 0; i < 5; ++i) st[j * 5 + i] = structureAt(yw, i, j, c + ivec2(i - 2, j - 2));
+    float sum = 0.0;
+    if (all(greaterThanEqual(c, ivec2(2))) && all(lessThanEqual(c, cmax - 2))) {
+        [[unroll]] for (int j = 0; j < 3; ++j)
+            [[unroll]] for (int i = 0; i < 3; ++i) {
+                float m = st[j * 5 + i];
+                [[unroll]] for (int dy = 0; dy < 3; ++dy)
+                    [[unroll]] for (int dx = 0; dx < 3; ++dx) m = max(m, st[(j + dy) * 5 + i + dx]);
+                sum += m;
+            }
+    } else {  // near the grid border: the CPU's clamped 3 x 3 maximum of the clamped 3 x 3 neighbours
+        for (int j = -1; j <= 1; ++j)
+            for (int i = -1; i <= 1; ++i) {
+                const ivec2 p = clamp(c + ivec2(i, j), ivec2(0), cmax);
+                float m = -1e30;
+                for (int dy = -1; dy <= 1; ++dy)
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const ivec2 q = clamp(p + ivec2(dx, dy), ivec2(0), cmax) - c + 2;
+                        m = max(m, st[q.y * 5 + q.x]);
+                    }
+                sum += m;
+            }
     }
-    barrier();
-    // Structure of the cells -2 .. +17: gradient clearly above the cell-mean noise.
-    for (int i = lidx; i < ST * ST; i += 256) {
-        const ivec2 q = clamp(g0 - 2 + ivec2(i % ST, i / ST), ivec2(0), cmax);
-        const float gm = length(gradAt(q)) * 2.0;
-        const float sg = sqrt(kNoiseSlope * max(yAt(q), 0.0) + kNoiseFloor) * 0.25;
-        sMem[OFF_STR + i] = gm / max(sg, 0.15) > kStructureThreshold ? 1.0 : 0.0;
-    }
-    barrier();
-    for (int i = lidx; i < FT * FT; i += 256) {
-        const int x = i % FT, y = i / FT;  // cell g0 - 1 + (x, y); its structure neighbours are region cells (x .. x+2, y .. y+2)
-        float m = -1e30;
-        for (int dy = 0; dy < 3; ++dy)
-            for (int dx = 0; dx < 3; ++dx) m = max(m, sMem[OFF_STR + (y + dy) * ST + x + dx]);
-        sMem[OFF_STR3 + i] = m;
-    }
-    barrier();
-    const ivec2 c = g0 + lid;
-    if (c.x >= int(pc.cw) || c.y >= int(pc.ch)) return;
-    float sum = 0.0, dis3 = -1e30, clip3 = 0.0;
+    float dis3 = -1e30, disCell3 = -1e30, clip3 = 0.0;
     for (int dy = 0; dy < 3; ++dy)
         for (int dx = 0; dx < 3; ++dx) {
-            sum += sMem[OFF_STR3 + (lid.y + dy) * FT + lid.x + dx];
             const ivec2 q = clamp(c + ivec2(dx - 1, dy - 1), ivec2(0), cmax);
             dis3 = max(dis3, imageLoad(lsR, q).a);
+            disCell3 = max(disCell3, imageLoad(lfRW, q).a);
             if (imageLoad(cellR, q).a + pc.blackLevel >= pc.clipLevel) clip3 = 1.0;
         }
-    float w = clamp(1.0 - dis3 / kDelta, 0.0, 1.0);
+    float w = clamp(1.0 - disCell3 / kDelta, 0.0, 1.0);
     if (clip3 > 0.0) w = 0.0;
     w *= clamp((imageLoad(lsR, c).g - kSnrLow) / (kSnrHigh - kSnrLow), 0.0, 1.0);
     imageStore(wmW, c, vec4(w, clamp(sum * (1.0 / 9.0), 0.0, 1.0), clamp(1.0 - dis3 / kDeltaChroma, 0.0, 1.0), 0.0));
 }
 
 void main() {
-    const int lidx = int(gl_LocalInvocationIndex);
-    const ivec2 lid = ivec2(gl_LocalInvocationID.xy);
-    const ivec2 g0 = ivec2(gl_WorkGroupID.xy) * 16;
     if (pc.pass == 1u) blurPass();
-    else weightPass(g0, lidx, lid);
+    else weightPass();
 }

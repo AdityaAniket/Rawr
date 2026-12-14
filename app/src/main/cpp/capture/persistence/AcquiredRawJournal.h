@@ -26,6 +26,14 @@ class AcquiredRawJournal {
         std::lock_guard<std::mutex> lock(mutex_);
         if (expected_ > count_) --expected_;
     }
+    // Bytes [offset, offset + size) of appended frame `index`, read or rewritten in place before commit (sparse fixes
+    // once the whole burst is in, e.g. a quad burst's steady hot pixels). Not beside an append to the same frame.
+    void readAt(uint32_t index, uint64_t offset, void* out, size_t size);
+    void writeAt(uint32_t index, uint64_t offset, const void* in, size_t size);
+    uint32_t appended() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return count_;
+    }
     void commit(const std::string& path, CaptureJob& job);
     const std::shared_ptr<void>& reservation() const { return reservation_; }
     const std::string& pendingPath() const { return path_; }

@@ -344,6 +344,7 @@ data class SetMultiframeRextureNativeRgb(val enabled: Boolean) : SettingsApplica
 data class SetMultiframeRextureDetailRestore(val enabled: Boolean) : SettingsApplicationAction
 data class SetMultiframeRextureGrain(val value: MultiframeRextureGrain) : SettingsApplicationAction
 data class SetMultiframeRextureLongFrame(val enabled: Boolean) : SettingsApplicationAction
+data class SetMultiframeQuadMerge(val enabled: Boolean) : SettingsApplicationAction
 data class SetMultiframeCpuAlign(val value: MultiframeCpuAlign) : SettingsApplicationAction
 
 data class SetMultiframeNumericValue(val parameter: MultiframeNumericParameter, val value: Float) :

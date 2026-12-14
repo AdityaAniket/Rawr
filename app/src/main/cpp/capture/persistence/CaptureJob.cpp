@@ -257,7 +257,7 @@ struct Reader {
         }
     }
     // Merge algorithm, HDR+ strength, tile size, the bracket fields and the
-    // long-frame/headroom fields and the Rexture detail-restoration flag and the CPU-alignment mode were appended to MultiframeTuning without a
+    // long-frame/headroom fields and the Rexture detail-restoration flag, the CPU-alignment mode and the quad merge were appended to MultiframeTuning without a
     // journal bump; older jobs carry a shorter prefix (88 bytes: before the merge algorithm,
     // 96: before the tile size, 100: before the bracket fields, 108: before
     // the long-frame fields, read as legacy dark-frame captures; 124: before the detail restoration, read as on; 128: before
@@ -291,7 +291,10 @@ struct Reader {
         constexpr uint32_t kBeforeCpuAlignBytes = kBeforeUnderBytes + sizeof(uint32_t) + sizeof(float);
         static_assert(offsetof(multiframe::MultiframeTuning, cpuAlignMode) == kBeforeCpuAlignBytes,
                       "MultiframeTuning journal CPU-alignment layout");
-        if (n != sizeof(v) && n != kPrefixBytes && n != kBeforeTileBytes && n != kBeforeBracketBytes &&
+        constexpr uint32_t kBeforeQuadBytes = kBeforeCpuAlignBytes + sizeof(uint32_t);
+        static_assert(offsetof(multiframe::MultiframeTuning, quadMerge) == kBeforeQuadBytes,
+                      "MultiframeTuning journal quad-merge layout");
+        if (n != sizeof(v) && n != kBeforeQuadBytes && n != kPrefixBytes && n != kBeforeTileBytes && n != kBeforeBracketBytes &&
             n != kBeforeLongFrameBytes && n != kBeforeCurveShareBytes && n != kBeforeDetailRestoreBytes &&
             n != kBeforeUnderBytes && n != kBeforeCpuAlignBytes)
             throw std::runtime_error("capture_job_tuning_schema_mismatch");
@@ -339,7 +342,7 @@ uint64_t payloadSize(const CaptureJob& job) {
     // A 200 MP RAW16 frame is 382 MiB.
     if (!f.width || !f.height || n > 1024 * MiB || f.packedRowStrideBytes != f.width * 2 || !f.metadata.cameraContext)
         throw std::runtime_error("capture_job_geometry_invalid");
-    if (job.multiframe && (job.metadata.size() < 2 || job.metadata.size() > capture::kMaxBurstFrames ||
+    if (job.multiframe && (job.metadata.size() < 2 || job.metadata.size() > 30 ||
                            job.parameters.size() != job.metadata.size() || job.referenceIndex >= job.metadata.size()))
         throw std::runtime_error("capture_job_burst_invalid");
     return n;
@@ -376,7 +379,7 @@ bool admitLocked(const std::string& filesDir, uint64_t rawBytes, bool cpuAcquisi
                  uint64_t& cpu) {
     struct statvfs disk{};
     const long pages = sysconf(_SC_PHYS_PAGES), pageSize = sysconf(_SC_PAGESIZE);
-    // Disk-backed bursts may contain up to 90 independently validated 1 GiB frames.
+    // Disk-backed bursts may contain up to 30 independently validated 1 GiB frames.
     // This bounds arithmetic; actual admission still checks available disk and CPU memory below.
     constexpr uint64_t maxBurstBytes = uint64_t(capture::kMaxBurstFrames) * 1024 * MiB;
     if (!rawBytes || rawBytes > maxBurstBytes || statvfs(filesDir.c_str(), &disk) != 0) return false;
@@ -522,7 +525,7 @@ void attachLensProfile(CaptureJob& job, const std::optional<geometry::LensDistor
 
 AcquiredRawJournal::AcquiredRawJournal(const std::string& filesDir, uint64_t frameBytes, uint32_t frames)
     : bytes_(frameBytes), expected_(frames) {
-    if (!bytes_ || bytes_ > 1024 * MiB || frames < 2 || frames > capture::kMaxBurstFrames)
+    if (!bytes_ || bytes_ > 1024 * MiB || frames < 2 || frames > 30)
         throw std::runtime_error("capture_job_acquisition_geometry_invalid");
     const auto directory = std::filesystem::path(filesDir) / "still_jobs";
     std::filesystem::create_directories(directory);
@@ -573,6 +576,35 @@ void AcquiredRawJournal::append(const uint8_t* pixels, size_t size) {
     }
     std::lock_guard<std::mutex> lock(mutex_);
     ++count_;
+}
+void AcquiredRawJournal::readAt(uint32_t index, uint64_t offset, void* out, size_t size) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (path_.empty() || index >= count_ || offset + size > bytes_)
+            throw std::runtime_error("capture_job_acquisition_read_invalid");
+    }
+    auto* bytes = static_cast<uint8_t*>(out);
+    for (size_t done = 0; done < size;) {
+        const auto n = pread(fd_.get(), bytes + done, size - done, acquisitionPrefixBytes + index * bytes_ + offset + done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) throw std::runtime_error("capture_job_acquisition_read_failed");
+        done += size_t(n);
+    }
+}
+void AcquiredRawJournal::writeAt(uint32_t index, uint64_t offset, const void* in, size_t size) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (path_.empty() || index >= count_ || offset + size > bytes_)
+            throw std::runtime_error("capture_job_acquisition_write_invalid");
+    }
+    const auto* bytes = static_cast<const uint8_t*>(in);
+    for (size_t done = 0; done < size;) {
+        const auto n =
+            pwrite(fd_.get(), bytes + done, size - done, acquisitionPrefixBytes + index * bytes_ + offset + done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) throw std::runtime_error("capture_job_acquisition_write_failed");
+        done += size_t(n);
+    }
 }
 void AcquiredRawJournal::commit(const std::string& path, CaptureJob& job) {
     if (path_.empty() || !job.multiframe || payloadSize(job) != bytes_ || count_ != expected_ ||

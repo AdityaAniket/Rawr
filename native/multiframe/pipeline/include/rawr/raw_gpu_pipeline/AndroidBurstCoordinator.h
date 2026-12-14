@@ -176,6 +176,9 @@ class AndroidBurstCoordinator final {
     [[nodiscard]] std::uint32_t lastHotPixels() const noexcept { return lastHotPixels_; }
     // Their sites in the last run, [x0, y0, x1, y1, ...] (empty when none were looked for).
     [[nodiscard]] const std::vector<std::int32_t>& lastHotSites() const noexcept { return lastHotSites_; }
+    // Quad-direct merge (experimental, replay only): the frames are 2x2 quad CFA (gain field + disparity already applied)
+    // and bayerBase is an R16 view of the reference remosaiced to plain Bayer (fallback, fit and restore base).
+    void setRextureQuad(bool on, VkImageView bayerBase) noexcept { rextureQuad_ = on; rextureQuadBase_ = bayerBase; }
     // Rexturation's step at full strength (raw_merge_rexture_gpu::Config::fullDetailStep) for the next run(); off by default.
     void setRextureFullDetailStep(bool on) noexcept { rextureFullDetailStep_ = on; }
     // Rexture moving-texture restore (raw_merge_rexture_gpu::Config::movingRestore) for the next run(); on by default.
@@ -260,6 +263,8 @@ class AndroidBurstCoordinator final {
     ExternalFlowFetch externalFlowFetch_{};
     bool rextureDebug_ = false, arenaRextureDebug_ = false;
     bool rextureDetailRestore_ = false;
+    bool rextureQuad_ = false;
+    VkImageView rextureQuadBase_ = VK_NULL_HANDLE;
     bool rextureFullDetailStep_ = false;
     bool rextureMovingRestore_ = true;
     bool rextureShadowWeighting_ = false;

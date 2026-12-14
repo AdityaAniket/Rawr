@@ -220,12 +220,11 @@ double RenderResources::prepareEngines(const RenderedStillContext& rendered) {
         tci.context.device = device_;
         tci.shaderSpirv = reinterpret_cast<const uint32_t*>(rendered.png16 ? tonemap_still_rgba16f_spv : tonemap_spv);
         tci.shaderSpirvBytes = rendered.png16 ? tonemap_still_rgba16f_spv_size : tonemap_spv_size;
-        tci.outputFormat = rendered.png16 ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
         // tonemap.comp's default local size (no LOCAL_X/LOCAL_Y flags in the embed).
         tci.workgroupSizeX = 8;
         tci.workgroupSizeY = 16;
-        // One pipeline per render path, built on its first use: the unused paths cost ~2x (Adreno 840).
-        tci.specializeRenderPath = true;
+    // One pipeline per render path, built on its first use: the unused paths cost ~2x (Adreno 840).
+    tci.specializeRenderPath = true;
         tci.maxFramesInFlight = 1;
         if (renderLut) renderLut->intensity = rendered.lutStrength;
         tci.lutChain = renderLut ? &*renderLut : nullptr;
@@ -520,7 +519,7 @@ bool RenderResources::ensureFilm(const RenderedStillContext& rendered) {
     return true;
 }
 void RenderResources::invalidateReadback() {
-    VkMappedMemoryRange ranges[3]{};
+    VkMappedMemoryRange ranges[2]{};
     uint32_t count = 0;
     const auto append = [&](VkDeviceMemory memory, bool coherent) {
         if (!memory || coherent) return;

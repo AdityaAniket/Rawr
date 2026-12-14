@@ -48,6 +48,9 @@ struct FrozenBurst {
     // Journal-backed: copies frame i's whole packed RAW16 (width * 2 bytes per row) straight from the journal,
     // without the GPU. Used for the 200 MP base DNG. Unset otherwise.
     std::function<void(std::size_t, std::vector<std::uint8_t>&)> readFrameHost;
+    // Rawr 17U fork (from apos-fandango's rawr-xiaomi14u): journal-backed, copies rows [y0, y0 + rows) of frame i to
+    // dst on the CPU, whatever the row window (the LONG stacker reads the frames itself, several times, in strips).
+    std::function<void(std::size_t i, std::uint32_t y0, std::uint32_t rows, std::uint16_t* dst)> readRows;
     // Live bursts merged while their journal is still being written: the ring pins may only be released once this
     // says the journal no longer reads the frames. Unset: release freely.
     std::function<bool()> pinsMayRelease;
@@ -64,6 +67,9 @@ struct FrozenBurst {
     bool pressWindowBase = false;
     // Their per-frame Bayer sharpness (NaN: not measured), index-aligned with frames.
     std::vector<float> pressWindowScores;
+    // Full-size quad bursts merged as quad (SessionEngine::prepareFullSizeBurst): the frames are the quad samples after
+    // the gain field, the disparity correction and the hot pixel repair; the journal records it (MultiframeTuning).
+    bool quadMerge = false;
     rawrcam::metadata::FrameMetadataSnapshot referenceMetadata{};
     rawrcam::color::FrameColorTransform referenceColor{};
 };

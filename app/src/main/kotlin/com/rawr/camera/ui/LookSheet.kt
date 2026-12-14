@@ -163,6 +163,6 @@ private fun LookButtonLine(text: String, color: Color) {
         lineHeight = 9.sp,
         letterSpacing = .3.sp,
         maxLines = 1,
-        overflow = TextOverflow.Ellipsis
+        modifier = Modifier.marqueeIfLong()
     )
 }

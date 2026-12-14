@@ -32,6 +32,10 @@ struct Config {
     bool movingRestore = true;
     // Experimental same-ISO shadow companions. The caller keeps the base at normal exposure.
     bool shadowWeighting = false;
+    // Quad-Bayer frames merged directly (no per-frame remosaic): each colour covers a 2 x 2 block, blocks in the order of cfa.
+    // The recorder then also needs the base frame remosaiced to Bayer (RextureRecorder::setQuadBase): the detail fit, the
+    // moving restore and the fallback demosaic read it, and colours the burst did not cover take its values.
+    bool quad = false;
 };
 
 [[nodiscard]] inline bool valid(const Config& c) noexcept {

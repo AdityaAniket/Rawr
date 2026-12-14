@@ -12,6 +12,8 @@ internal object NativeStabilizer {
     external fun setEnabled(enabled: Boolean)
     /** Horizon levelling: the recorder zooms 1.1x to 1.25x (room for a 9 degree turn) and turns by the tilt from level before shifting. */
     external fun setLevelHorizon(enabled: Boolean)
+    /** Rawr 17U fork: Strong zooms 1.1x whenever the frame turns, for more room to move it (without Level horizon too). */
+    external fun setStrongZoom(enabled: Boolean)
     /** The shake (corrected) and the camera's integrated turn (raw, for the RawrStab trace), radians. */
     external fun push(timeNs: Long, pitch: Float, yaw: Float, roll: Float, rawPitch: Float, rawYaw: Float, rawRoll: Float)
     /** Room of the current recording as angles {x, y, roll} in radians; zeros when there is none. */

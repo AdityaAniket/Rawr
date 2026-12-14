@@ -319,7 +319,10 @@ private fun StabilisationGroup() {
             "recording smaller than the sensor (4K or 1080p, not Open Gate) and works on the fast recording path " +
             "only. The lens OIS is turned off while it runs. Don't stabilise the video again in Gyroflow."
     ) {
-        SettingsRow("Stabilisation", value = listOf("Off", "Standard", "Strong")[mode])
+        SettingsRow(
+            "Stabilisation", value = listOf("Off", "Standard", "Strong")[mode],
+            supportingText = "Strong also zooms in 1.1x at 30 fps and below, for more room to steady the frame."
+        )
         CompactChoiceRow(listOf(0, 1, 2), mode, { listOf("Off", "Standard", "Strong")[it] }) {
             mode = it
             com.rawr.camera.video.StabilizerSensor.setMode(context, it)

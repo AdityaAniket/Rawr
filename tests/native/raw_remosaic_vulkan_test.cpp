@@ -3,9 +3,13 @@
 // quad and 4x4 blocks, every colour order. Both round to whole DN; float
 // evaluation order may flip a rounding, so a few 1 DN differences pass.
 // Requires a Vulkan device (MoltenVK on macOS).
+#include <algorithm>
+#include <array>
 #include <chrono>
+#include <iterator>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -19,6 +23,7 @@
 #include "imaging/QuadConvert.h"
 #include "imaging/QuadDisparity.h"
 #include "imaging/QuadGainField.h"
+#include "imaging/QuadHotPixel.h"
 #include "imaging/RawPixelSource.h"
 #include "rawr/raw_ingress/RawRemosaicker.h"
 #include "vk_test_common.hpp"
@@ -254,7 +259,8 @@ bool runStripped(vktest::Ctx& c, rawr::raw_ingress::RawRemosaicker& remosaicker,
     }
     std::vector<float> upload(field.coef.begin(), field.coef.end());  // RawRemosaicker::kGainFieldFloats
     upload.insert(upload.end(), field.grid.begin(), field.grid.end());
-    const auto gpu = [&](std::uint32_t nStrips) {
+    // toBuffer: the Bayer written straight back into the strip buffer (Frame::destinationBuffer), no image.
+    const auto gpu = [&](std::uint32_t nStrips, bool toBuffer = false) {
         const auto layout = rawrcam::capture::StripLayout::make(
             height, nStrips, convert ? rawrcam::capture::StripLayout::kConvertMargin : rawrcam::capture::StripLayout::kMargin);
         const VkDeviceSize bytes = VkDeviceSize(width) * layout.window * 2u;
@@ -283,11 +289,17 @@ bool runStripped(vktest::Ctx& c, rawr::raw_ingress::RawRemosaicker& remosaicker,
                 b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
                 b.image = img.i;
                 b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0,
-                                     nullptr, 0, nullptr, 1, &b);
+                if (!toBuffer)
+                    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+                                         0, nullptr, 0, nullptr, 1, &b);
                 rawr::raw_ingress::RawRemosaicker::Frame f;
                 f.source = buf.b;
-                f.destination = img.v;
+                if (toBuffer) {
+                    f.destinationBuffer = buf.b;
+                    f.destinationRowEnd = layout.window;
+                } else {
+                    f.destination = img.v;
+                }
                 f.width = width;
                 f.height = layout.window;
                 f.rowStrideBytes = width * 2;
@@ -304,15 +316,25 @@ bool runStripped(vktest::Ctx& c, rawr::raw_ingress::RawRemosaicker& remosaicker,
                 f.noiseSlope = field.noiseSlope;
                 f.noiseFloor = field.noiseFloor;
                 remosaicker.record(cmd, 0, f);
+                if (toBuffer) {
+                    VkMemoryBarrier hb{};
+                    hb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+                    hb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                    hb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+                    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &hb,
+                                         0, nullptr, 0, nullptr);
+                }
                 b.oldLayout = b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
                 b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
                 b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0,
-                                     nullptr, 0, nullptr, 1, &b);
-                VkBufferImageCopy r{};
-                r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-                r.imageExtent = {width, layout.window, 1};
-                vkCmdCopyImageToBuffer(cmd, img.i, VK_IMAGE_LAYOUT_GENERAL, buf.b, 1, &r);  // result over the source
+                if (!toBuffer) {
+                    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0,
+                                         nullptr, 0, nullptr, 1, &b);
+                    VkBufferImageCopy r{};
+                    r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                    r.imageExtent = {width, layout.window, 1};
+                    vkCmdCopyImageToBuffer(cmd, img.i, VK_IMAGE_LAYOUT_GENERAL, buf.b, 1, &r);  // result over the source
+                }
                 vktest::ck(vkEndCommandBuffer(cmd), "end");
                 VkSubmitInfo si{};
                 si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -329,28 +351,31 @@ bool runStripped(vktest::Ctx& c, rawr::raw_ingress::RawRemosaicker& remosaicker,
     };
     const auto [whole, wholeLayout] = gpu(1);
     const auto [stripped, layout] = gpu(strips);
+    const auto buffered = gpu(strips, true).first;
     auto cpu = frame;
     rawrcam::imaging::applyQuadGainField(reinterpret_cast<std::uint16_t*>(cpu.data()), width, height, 64.0f, field, 1);
     if (disparity)
         rawrcam::imaging::correctQuadDisparity(reinterpret_cast<std::uint16_t*>(cpu.data()), width, height, order, 64.0f,
                                                field.noiseSlope, field.noiseFloor, 3);
     std::vector<std::uint8_t> convertQuad;
-    if (convert) convertQuad = cpu;  // the corrected quad the thin-feature stage reads
+    if (convert) convertQuad = cpu;  // the corrected quad the chroma stage reads
     rawrcam::imaging::remosaicBlockCfa(cpu, width, height, block, order, 1, quality, 1.0f, 64.0f);  // Frame::blackLevel default
     if (convert) {
         std::vector<std::uint8_t> converted(cpu.size());
         rawrcam::imaging::quadConvert(reinterpret_cast<const std::uint16_t*>(convertQuad.data()),
                                       reinterpret_cast<const std::uint16_t*>(cpu.data()),
-                                      reinterpret_cast<std::uint16_t*>(converted.data()), width, height, order, 64.0f, 3);
+                                      reinterpret_cast<std::uint16_t*>(converted.data()), width, height, order, 64.0f,
+                                      field.noiseSlope, field.noiseFloor, 3);
         cpu = std::move(converted);
     }
-    std::size_t differsFromWhole = 0, cpuOff = 0, cpuWorse = 0;
+    std::size_t differsFromWhole = 0, differsBuffered = 0, cpuOff = 0, cpuWorse = 0;
     int cpuMax = 0;
     const auto* a = reinterpret_cast<const std::uint16_t*>(whole.data());
     const auto* b2 = reinterpret_cast<const std::uint16_t*>(stripped.data());
     const auto* r = reinterpret_cast<const std::uint16_t*>(cpu.data());
     for (std::size_t i = 0; i < frame.size() / 2; ++i) {
         differsFromWhole += a[i] != b2[i];
+        differsBuffered += reinterpret_cast<const std::uint16_t*>(buffered.data())[i] != b2[i];
         const int d = std::abs(int(b2[i]) - int(r[i]));
         cpuOff += d != 0;
         cpuWorse += d > 2;
@@ -362,20 +387,246 @@ bool runStripped(vktest::Ctx& c, rawr::raw_ingress::RawRemosaicker& remosaicker,
     }
     // A file: CPU numbers are informational. The GPU's float rounding can land a field-corrected sample one
     // code off the CPU's, which Detail may stretch at an edge: allow a stray pixel per 20k, never more than 12 DN.
-    // The thin-feature stage has hard gates (structure, clipping) that flip on a one-code float difference: up to
+    // The chroma stage has hard gates (structure, clipping) that flip on a one-code float difference: up to
     // 1 pixel per 4k, 64 DN (a real 50 MP frame after the gain field and disparity correction: ~540 of 50M pixels
     // more than 2 DN off beyond what the correction alone leaves).
     // (A few pixels along the synthetic frame's 150 DN step edges can sit 5-9 DN apart: the disparity gate is a hard
     // threshold, so a one-code float difference flips one block. A logic error differs in thousands of pixels.)
-    const bool ok = differsFromWhole == 0 && (input || (cpuWorse * (convert ? 4000 : 40000) <= frame.size() / 2 && cpuMax <= (convert ? 64 : 12)));
-    std::printf("%s %ux%u block=%u order=%u q=%u strips=%u (core=%u window=%u)%s%s vs-whole-gpu=%zu cpu-off=%zu "
-                "cpu-worse=%zu cpu-max=%d\n",
+    const bool ok = differsFromWhole == 0 && differsBuffered == 0 && (input || (cpuWorse * (convert ? 4000 : 40000) <= frame.size() / 2 && cpuMax <= (convert ? 64 : 12)));
+    std::printf("%s %ux%u block=%u order=%u q=%u strips=%u (core=%u window=%u)%s%s vs-whole-gpu=%zu vs-buffer-out=%zu "
+                "cpu-off=%zu cpu-worse=%zu cpu-max=%d\n",
                 ok ? "PASS" : "FAIL", width, height, block, order, unsigned(quality), layout.count(height), layout.core,
-                layout.window, field.active ? " field" : "", disparity ? " disparity" : "", differsFromWhole, cpuOff,
+                layout.window, field.active ? " field" : "", disparity ? " disparity" : "", differsFromWhole, differsBuffered, cpuOff,
                 cpuWorse, cpuMax);
     return ok;
 }
 
+
+// Quad out (Frame::quadOut) with the hot pixel repair and its relaxed candidate list: strips (buffer out, as
+// BlockRemosaicGpu) must match the whole frame exactly (samples and list), and the CPU reference
+// (imaging/QuadHotPixel.h after QuadGainField / QuadDisparity) must agree up to float rounding at the thresholds.
+// The synthetic scene: noisy flats from black up, step edges, thin lines and small lens-blurred lights (real detail
+// that must survive), and planted single / paired defects at several strengths (that must go).
+bool runQuadOut(vktest::Ctx& c, rawr::raw_ingress::RawRemosaicker& remosaicker, VkCommandBuffer cmd, VkFence fence,
+                std::uint32_t width, std::uint32_t height, std::uint32_t order, bool disparity, bool fieldOn,
+                const char* input = nullptr, const char* output = nullptr) {
+    std::vector<std::uint8_t> frame(std::size_t(width) * height * 2);
+    auto* px = reinterpret_cast<std::uint16_t*>(frame.data());
+    std::size_t planted = 0;
+    std::vector<std::uint32_t> plantedPixels;
+    std::vector<std::array<float, 4>> lights;  // x, y, sigma, amplitude
+    if (input) {
+        std::ifstream file(input, std::ios::binary);
+        file.read(reinterpret_cast<char*>(frame.data()), frame.size());
+        if (!file || file.peek() != EOF) throw std::runtime_error("RAW16 input size mismatch");
+    } else {
+        std::uint32_t state = 0x2545f491u ^ order;
+        const auto uniform = [&] {
+            state = state * 1664525u + 1013904223u;
+            return (float(state >> 8) + 0.5f) / 16777216.0f;
+        };
+        const auto gauss = [&] { return std::sqrt(-2.0f * std::log(uniform())) * std::cos(6.2831853f * uniform()); };
+        std::vector<float> scene(std::size_t(width) * height);
+        for (std::uint32_t y = 0; y < height; ++y)
+            for (std::uint32_t x = 0; x < width; ++x) {
+                const auto ch = rawrcam::imaging::cfaChannel(order, x / 2, y / 2);
+                const float level = 3.0f + 180.0f * float(x) / float(width) * float(y) / float(height);
+                float v = level * (ch == 1u ? 1.0f : 0.6f) + ((x / 61 + y / 47) % 3 == 0 ? 40.0f : 0.0f);
+                if (x % 157 == 80) v += 60.0f;   // one-pixel vertical line
+                if (y % 131 == 70) v += 35.0f;   // one-pixel horizontal line
+                scene[std::size_t(y) * width + x] = v;
+            }
+        // Small lights through the lens (Gaussian sigma 0.7-1.1 px), centred anywhere.
+        for (std::uint32_t k = 0; k < width * height / 4000; ++k) {
+            const float cx = 8 + uniform() * (width - 16), cy = 8 + uniform() * (height - 16);
+            const float sigma = 0.7f + 0.4f * uniform(), amp = 30.0f + 400.0f * uniform();
+            lights.push_back({cx, cy, sigma, amp});
+            for (int dy = -4; dy <= 4; ++dy)
+                for (int dx = -4; dx <= 4; ++dx) {
+                    const int x = int(cx) + dx, y = int(cy) + dy;
+                    const float r2 = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+                    scene[std::size_t(y) * width + x] += amp * std::exp(-0.5f * r2 / (sigma * sigma));
+                }
+        }
+        for (std::uint32_t i = 0; i < scene.size(); ++i) {
+            const float v = scene[i];
+            px[i] = std::uint16_t(std::clamp(64.0f + v + std::sqrt(0.9f * v + 2.2f) * gauss() + 0.5f, 0.0f, 1023.0f));
+        }
+        // Defects: a single pixel or a pair (same column / same row) of a block, +15 to +300 DN.
+        for (std::uint32_t by = 4; by + 4 < height / 2; by += 7)
+            for (std::uint32_t bx = 4 + (by % 5); bx + 4 < width / 2; bx += 53) {
+                const std::uint32_t kind = state % 3, p0 = (state >> 4) % 4;
+                const float add = 15.0f + 285.0f * uniform();
+                const std::uint32_t pair = kind == 0 ? 4u : (kind == 1 ? (p0 ^ 2u) : (p0 ^ 1u));
+                for (std::uint32_t p : {p0, pair}) {
+                    if (p > 3) continue;
+                    const std::size_t i = std::size_t(2 * by + (p >> 1)) * width + 2 * bx + (p & 1);
+                    px[i] = std::uint16_t(std::min(1023.0f, float(px[i]) + add));
+                    plantedPixels.push_back(std::uint32_t(i));
+                }
+                ++planted;
+            }
+    }
+    // Noise model as the app: the gain field fit's (inactive when fieldOn is false).
+    auto field = rawrcam::imaging::fitQuadGainField(reinterpret_cast<const std::uint16_t*>(frame.data()), width, height,
+                                                    64.0f, 1023.0f, 4);
+    if (!fieldOn) field.active = false;
+    std::printf("quad-out noise model slope=%.3f floor=%.3f\n", field.noiseSlope, field.noiseFloor);
+    std::vector<float> upload(field.coef.begin(), field.coef.end());
+    upload.insert(upload.end(), field.grid.begin(), field.grid.end());
+    const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    constexpr std::uint32_t kCapacity = 1u << 20;
+    auto list = vktest::mkBuf(c.pd, c.dev, VkDeviceSize(kCapacity + 1u) * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, host);
+    std::uint32_t* listWords = nullptr;
+    vktest::ck(vkMapMemory(c.dev, list.m, 0, VK_WHOLE_SIZE, 0, reinterpret_cast<void**>(&listWords)), "map list");
+    // One run in `nStrips` strips (buffer out); returns the quad out and the sorted candidate list.
+    double lastMs = 0.0;
+    const auto gpu = [&](std::uint32_t nStrips) {
+        const auto layout = rawrcam::capture::StripLayout::make(height, nStrips);
+        auto buf = vktest::mkBuf(c.pd, c.dev, VkDeviceSize(width) * layout.window * 2u,
+                                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                                     VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                 host);
+        void* mapped = nullptr;
+        vktest::ck(vkMapMemory(c.dev, buf.m, 0, VK_WHOLE_SIZE, 0, &mapped), "map");
+        auto out = frame;
+        listWords[0] = 0;
+        lastMs = 0.0;
+        rawrcam::capture::remosaicInStrips(
+            out, width, height, layout, static_cast<std::uint8_t*>(mapped),
+            [&](std::uint8_t*, std::uint32_t strip, std::uint32_t firstRow) {
+                vktest::ck(vkResetCommandBuffer(cmd, 0), "reset");
+                VkCommandBufferBeginInfo bi{};
+                bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+                vktest::ck(vkBeginCommandBuffer(cmd, &bi), "begin");
+                rawr::raw_ingress::RawRemosaicker::Frame f;
+                f.source = buf.b;
+                f.destinationBuffer = buf.b;
+                f.destinationRowEnd = layout.window;
+                f.width = width;
+                f.height = layout.window;
+                f.rowStrideBytes = width * 2;
+                f.block = 2;
+                f.order = order;
+                if (field.active) {
+                    f.gainField = upload.data();
+                    f.fieldRow0 = firstRow;
+                    f.fieldHeight = height;
+                }
+                f.disparity = disparity;
+                f.noiseSlope = field.noiseSlope;
+                f.noiseFloor = field.noiseFloor;
+                f.quadOut = true;
+                f.hotPixels = !std::getenv("QUAD_OUT_NO_HOT");  // timing comparison only (the checks then fail)
+                if (f.hotPixels) f.hotList = list.b;
+                f.hotListBytes = VkDeviceSize(kCapacity + 1u) * 4u;
+                f.hotRow0 = firstRow;
+                f.hotFrameHeight = height;
+                f.hotRowFirst = layout.coreStart(strip) - firstRow;
+                f.hotRowEnd = layout.coreEnd(strip, height) - firstRow;
+                remosaicker.record(cmd, 0, f);
+                VkMemoryBarrier hb{};
+                hb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+                hb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                hb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &hb, 0,
+                                     nullptr, 0, nullptr);
+                vktest::ck(vkEndCommandBuffer(cmd), "end");
+                VkSubmitInfo si{};
+                si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+                si.commandBufferCount = 1;
+                si.pCommandBuffers = &cmd;
+                vktest::ck(vkResetFences(c.dev, 1, &fence), "reset fence");
+                const auto t0 = std::chrono::steady_clock::now();
+                vktest::ck(vkQueueSubmit(c.q, 1, &si, fence), "submit");
+                vktest::ck(vkWaitForFences(c.dev, 1, &fence, VK_TRUE, UINT64_MAX), "wait");
+                lastMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            });
+        vkUnmapMemory(c.dev, buf.m);
+        vktest::delBuf(c.dev, buf);
+        const std::uint32_t n = listWords[0];
+        if (n > kCapacity) throw std::runtime_error("hot list overflow");
+        std::vector<std::uint32_t> got(listWords + 1, listWords + 1 + n);
+        std::sort(got.begin(), got.end());
+        return std::make_pair(out, got);
+    };
+    const auto [whole, wholeList] = gpu(1);
+    double wholeMs = lastMs;
+    if (const char* iters = std::getenv("QUAD_OUT_ITERS"))  // timing: the fastest of N whole-frame runs
+        for (int i = 1; i < std::atoi(iters); ++i) {
+            gpu(1);
+            wholeMs = std::min(wholeMs, lastMs);
+        }
+    const auto [stripped, stripList] = gpu(4);
+    vkUnmapMemory(c.dev, list.m);
+    vktest::delBuf(c.dev, list);
+    // CPU reference.
+    auto cpu = frame;
+    auto* cp = reinterpret_cast<std::uint16_t*>(cpu.data());
+    rawrcam::imaging::applyQuadGainField(cp, width, height, 64.0f, field, 4);
+    if (disparity)
+        rawrcam::imaging::correctQuadDisparity(cp, width, height, order, 64.0f, field.noiseSlope, field.noiseFloor, 4);
+    const auto strict = rawrcam::imaging::findQuadHotPixels(cp, width, height, 64.0f, field.noiseSlope, field.noiseFloor,
+                                                            1.0f, 4);
+    rawrcam::imaging::QuadHotOptions relaxedOptions;
+    relaxedOptions.sigmas = 4.0f;  // raw_remosaic.comp HOT_RELAXED
+    const auto relaxed = rawrcam::imaging::findQuadHotPixels(cp, width, height, 64.0f, field.noiseSlope,
+                                                             field.noiseFloor, 1.0f, 4, relaxedOptions);
+    rawrcam::imaging::repairQuadPixels(cp, width, strict);
+    const auto* a = reinterpret_cast<const std::uint16_t*>(whole.data());
+    const auto* b = reinterpret_cast<const std::uint16_t*>(stripped.data());
+    std::size_t vsWhole = 0, cpuOff = 0, cpuWorse = 0, gpuRepaired = 0;
+    for (std::size_t i = 0; i < frame.size() / 2; ++i) {
+        vsWhole += a[i] != b[i];
+        const int d = std::abs(int(b[i]) - int(cp[i]));
+        cpuOff += d != 0;
+        cpuWorse += d > 2;
+    }
+    // Repaired by the GPU: differs from its input (the CPU's corrected frame before the repair is not kept: count via
+    // the strict list instead) -- report the strict list size and how many planted defects it covers.
+    std::vector<std::uint32_t> missed;
+    std::size_t plantedFound = 0;
+    std::sort(plantedPixels.begin(), plantedPixels.end());
+    for (auto i : plantedPixels)
+        if (std::binary_search(strict.begin(), strict.end(), i)) ++plantedFound;
+    std::size_t notPlanted = 0;  // synthetic: real detail (lights, lines) or noise taken for a defect
+    std::size_t nearLight = 0, onLine = 0, onEdge = 0;
+    float sigmaMax = 0.0f;
+    for (auto i : strict) {
+        if (std::binary_search(plantedPixels.begin(), plantedPixels.end(), i)) continue;
+        ++notPlanted;
+        const float x = float(i % width), y = float(i / width);
+        bool near = false;
+        for (const auto& l : lights)
+            if (std::abs(l[0] - x) < 2.5f && std::abs(l[1] - y) < 2.5f) near = true, sigmaMax = std::max(sigmaMax, l[2]);
+        nearLight += near;
+        onLine += !near && ((i % width) % 157 == 80 || (i / width) % 131 == 70);
+        const std::uint32_t xi = i % width, yi = i / width;
+        onEdge += !near && ((xi % 61) <= 1 || (xi % 61) == 60 || (yi % 47) <= 1 || (yi % 47) == 46);
+    }
+    if (!input) std::printf("quad-out not planted: near a light %zu (sigma up to %.2f), on a line %zu, on a step edge %zu\n", nearLight, sigmaMax, onLine, onEdge);
+    std::vector<std::uint32_t> onlyGpu, onlyCpu;
+    std::set_difference(stripList.begin(), stripList.end(), relaxed.begin(), relaxed.end(), std::back_inserter(onlyGpu));
+    std::set_difference(relaxed.begin(), relaxed.end(), stripList.begin(), stripList.end(), std::back_inserter(onlyCpu));
+    gpuRepaired = strict.size();
+    if (output) {
+        std::ofstream file(output, std::ios::binary);
+        file.write(reinterpret_cast<const char*>(stripped.data()), stripped.size());
+    }
+    // The tests are written to hold exactly on both (no division at a threshold), so the bare load must match the CPU
+    // sample for sample and candidate for candidate. With the gain field / disparity correction the GPU's corrected
+    // samples differ from the CPU's by a code here and there (see runStripped), which can move a block across a
+    // threshold: CPU numbers are then informational (strips vs whole stays exact).
+    const bool cpuOk = disparity || fieldOn || (cpuOff == 0 && onlyGpu.empty() && onlyCpu.empty());
+    const bool ok = vsWhole == 0 && wholeList == stripList && cpuOk;
+    std::printf("%s quad-out %ux%u order=%u%s%s vs-whole=%zu list-vs-whole=%s strict=%zu relaxed=%zu (gpu %zu, only-gpu %zu, "
+                "only-cpu %zu) cpu-off=%zu cpu-worse=%zu planted-pixels=%zu found-strict=%zu strict-not-planted=%zu whole-ms=%.1f\n",
+                ok ? "PASS" : "FAIL", width, height, order, field.active ? " field" : "", disparity ? " disparity" : "",
+                vsWhole, wholeList == stripList ? "same" : "DIFF", gpuRepaired, relaxed.size(), stripList.size(),
+                onlyGpu.size(), onlyCpu.size(), cpuOff, cpuWorse, plantedPixels.size(), plantedFound, input ? 0 : notPlanted, wholeMs);
+    (void)planted;
+    return ok;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -426,9 +677,13 @@ int main(int argc, char** argv) {
                 else if (argc == 7 && std::string(argv[6]) == "pd")  // gain field + disparity correction
                     ok = runStripped(c, *remosaicker, cmd, fence, iw, ih, 2, order,
                                      rawrcam::imaging::CfaRemosaicQuality::Detail, 4, argv[1], argv[5], true, true);
-                else if (argc == 7 && std::string(argv[6]) == "cv")  // field + disparity + Detail + thin-feature stage
+                else if (argc == 7 && std::string(argv[6]) == "cv")  // field + disparity + Detail + chroma stage
                     ok = runStripped(c, *remosaicker, cmd, fence, iw, ih, 2, order,
                                      rawrcam::imaging::CfaRemosaicQuality::Detail, 4, argv[1], argv[5], true, true, true);
+                else if (argc == 7 && std::string(argv[6]) == "hot")  // quad out + hot pixels after field + disparity
+                    ok = runQuadOut(c, *remosaicker, cmd, fence, iw, ih, order, true, true, argv[1], argv[5]);
+                else if (argc == 7 && std::string(argv[6]) == "hotplain")  // the same without field / disparity
+                    ok = runQuadOut(c, *remosaicker, cmd, fence, iw, ih, order, false, false, argv[1], argv[5]);
                 else if (argc == 7 && std::string(argv[6]) == "quad")  // native 2x2 quad, Detail (real-image parity)
                     ok = runCase(c, *remosaicker, cmd, fence, 0,
                                  {iw, ih, 2, order, iw * 2, false, false, false, false, true, false}, argv[1], argv[5]);
@@ -502,7 +757,7 @@ int main(int argc, char** argv) {
                             ok = runStripped(c, *remosaicker, cmd, fence, 1024, 1000, 2, order, q, 4, nullptr, nullptr,
                                              withField, true) &&
                                  ok;
-                // Thin-feature stage (QuadConvert) on Detail after the gain field and disparity correction: 80-row
+                // Chroma stage (QuadConvert) on Detail after the gain field and disparity correction: 80-row
                 // margins keep the strips identical to the whole frame; CPU parity of the whole chain.
                 for (unsigned order : {0u, 3u})
                     ok = runStripped(c, *remosaicker, cmd, fence, 1024, 1000, 2, order,
@@ -514,6 +769,11 @@ int main(int argc, char** argv) {
                                      rawrcam::imaging::CfaRemosaicQuality::Detail, 4, nullptr, nullptr, false, false,
                                      true) &&
                          ok;
+                // Quad out with the hot pixel repair: CPU parity on the bare load, strips vs whole with field + disparity.
+                for (unsigned order : {0u, 3u})
+                    ok = runQuadOut(c, *remosaicker, cmd, fence, 1024, 1000, order, false, false) && ok;
+                for (unsigned order : {1u, 2u})
+                    ok = runQuadOut(c, *remosaicker, cmd, fence, 1024, 1000, order, true, true) && ok;
                 // Identical geometry and slot, but new source/destination lifetimes.
                 // Driver-recycled handles must not skip descriptor refresh.
                 for (int repeat = 0; repeat < 3; ++repeat)

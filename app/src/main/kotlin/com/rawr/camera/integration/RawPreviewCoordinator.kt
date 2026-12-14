@@ -40,10 +40,11 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
     fun videoImageSettingsSnapshot(): VideoImageSettings? = currentVideoImageSettings
 
     /** Serializes encoder-Surface ownership with camera/swapchain lifecycle. Call off Main. */
-    fun setVideoSurface(surface: Surface?, width: Int = 1920, height: Int = 1080, bitDepth: Int = 10): Boolean =
+    /** [fps]: the recording's frame rate (0 = unknown); the film in video keeps only what it affords. */
+    fun setVideoSurface(surface: Surface?, width: Int = 1920, height: Int = 1080, bitDepth: Int = 10, fps: Int = 0): Boolean =
         cameraWorker.submit<Boolean> {
             if (synchronized(this) { closed }) false
-            else native.setVideoSurface(nativeHandle, surface, width, height, bitDepth)
+            else native.setVideoSurface(nativeHandle, surface, width, height, bitDepth, fps)
         }.get()
 
     fun videoStats(): String = native.videoStats(nativeHandle)
@@ -331,8 +332,8 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
 
 
     /** Frames frozen; more than maxFrames when native folded the long frames into the burst. */
-    fun prepareExperimentalMultiframe(maxFrames: Int, longFrames: Int = 0, rextureLongFrame: Boolean = false): Int =
-        native.prepareExperimentalMultiframe(nativeHandle, maxFrames.coerceIn(2, 90), longFrames.coerceIn(0, 88), rextureLongFrame)
+    fun prepareExperimentalMultiframe(maxFrames: Int, longFrames: Int = 0, rextureLongFrame: Boolean = false, quadMerge: Boolean = false): Int =
+        native.prepareExperimentalMultiframe(nativeHandle, maxFrames.coerceIn(2, 90), longFrames.coerceIn(0, 28), rextureLongFrame, quadMerge)
 
     fun cancelPreparedMultiframeCapture() = native.cancelPreparedMultiframeCapture(nativeHandle)
 
@@ -545,6 +546,7 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
     private fun subsamplingCode(id: String): Int =
         when (id) {
             "png.444_16" -> 4
+            "png.444" -> 3
             "jpeg.444" -> 0
             "jpeg.422" -> 1
             else -> 2
@@ -561,8 +563,8 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
 
     private fun dngCompressionCode(id: String): Int =
         when (id) {
-            "dng.uncompressed" -> 1
             "dng.linear16" -> 2
+            "dng.uncompressed" -> 1
             else -> 0
         }
 
@@ -781,6 +783,7 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
     fun faceDetectionsSnapshot(): String = native.faceDetectionsSnapshot(nativeHandle)
 
     fun setExposureMode(mode: Int) = postNative { native.setExposureMode(nativeHandle, mode) }
+    fun setBracketPreviewEv(ev: Float) = native.setBracketPreviewEv(ev)
 
     /** Flash (from apos-fandango's rawr-xiaomi14u) (Dec 5): 0 off, 1 auto, 2 on, 3 torch. */
     fun setFlashMode(mode: Int) = postNative { native.setFlashMode(nativeHandle, mode) }

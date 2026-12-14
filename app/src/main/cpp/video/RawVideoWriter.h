@@ -55,6 +55,15 @@ class RawVideoWriter final {
     bool start(int fd, const std::string& headerJson, size_t maxFrameBytes, int fps, int imageRows = 0,
                int imageWidth = 0, int imageX = 0);
     [[nodiscard]] bool active() const noexcept { return active_.load(std::memory_order_acquire); }
+    /**
+     * Rawr 17U fork, Photo's BURST drive (a burst is a short .rraw): from now on 1 camera frame in [every] is kept and
+     * at most [maxFrames] in all; the rest are passed over (not counted as dropped). stats() reports "burstKept".
+     * start() puts both back to every frame, no end.
+     */
+    void setBurst(uint32_t every, uint32_t maxFrames) noexcept {
+        burstEvery_.store(every > 0 ? every : 1, std::memory_order_relaxed);
+        burstMax_.store(maxFrames, std::memory_order_relaxed);
+    }
     /** The viewfinder takes 1 frame in this many while recording (debug.rawr.rawvideo.vfskip; 2 above 30 fps). */
     [[nodiscard]] uint32_t viewfinderEvery() const noexcept { return vfEvery_.load(std::memory_order_relaxed); }
     /** The RAW viewfinder is hidden under the monitor: it only needs frames for metering (unless the property says). */
@@ -166,6 +175,8 @@ class RawVideoWriter final {
     double copyMsTotal_ = 0, copyMsMax_ = 0;
     int workerCount_ = 8, workerNice_ = 5;
     std::atomic<uint32_t> vfEvery_{1};
+    // Rawr 17U fork, Photo's BURST drive: keep 1 camera frame in burstEvery_, burstMax_ frames at most (0 = no end).
+    std::atomic<uint32_t> burstEvery_{1}, burstMax_{0}, burstKept_{0}, burstSeen_{0};
     bool viewfinderPropertySet_ = false;
     int imageRowsHint_ = 0;
     // Kept columns (0 width = all): set at start, read by offerFrame.

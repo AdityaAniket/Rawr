@@ -18,6 +18,12 @@ extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_video_NativeStabilizer_se
     rawrcam::geometry::stabilizerLevelHorizon().store(enabled == JNI_TRUE, std::memory_order_relaxed);
 }
 
+// Rawr 17U fork: Strong stabilisation zooms 1.1x whenever the frame turns (geometry/Stabilizer.h).
+extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_video_NativeStabilizer_setStrongZoom(JNIEnv*, jobject,
+                                                                                          jboolean enabled) {
+    rawrcam::geometry::stabilizerStrongZoom().store(enabled == JNI_TRUE, std::memory_order_relaxed);
+}
+
 extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_video_NativeStabilizer_push(JNIEnv*, jobject, jlong timeNs,
                                                                                  jfloat pitch, jfloat yaw,
                                                                                  jfloat roll, jfloat rawPitch,

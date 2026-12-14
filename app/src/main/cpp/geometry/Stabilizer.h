@@ -127,6 +127,13 @@ inline std::atomic<bool>& stabilizerLevelHorizon() noexcept {
     static std::atomic<bool> value{false};
     return value;
 }
+// Rawr 17U fork: Strong stabilisation zooms 1.1x whenever the frame turns, with or without Level horizon. In 4K the
+// side margin is only ~120 px; with the zoom it is ~290 px (Paulo, Dec 13, vfilm51: with Level horizon, and so the
+// zoom, the sideways shake left was 68%; without it 97%).
+inline std::atomic<bool>& stabilizerStrongZoom() noexcept {
+    static std::atomic<bool> value{false};
+    return value;
+}
 // Turn (roll) room of the current recording in radians, with no shift: the corners' margin over half the frame.
 inline std::atomic<float>& stabilizerRoomRoll() noexcept {
     static std::atomic<float> value{0.0f};

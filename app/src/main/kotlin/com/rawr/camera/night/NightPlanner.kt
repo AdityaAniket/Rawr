@@ -11,7 +11,24 @@ import kotlin.math.roundToInt
 
 /** Night mode plans: Auto picks Low light or Astro from the scene. */
 /** Dec 4 (user): tripod only; handheld night stays in Photo / Pro with merge (more frames, DCG). */
-enum class NightPlan(val label: String) { Auto("AUTO"), LowLight("LOW LIGHT"), Astro("ASTRO") }
+enum class NightPlan(val label: String, val family: NightFamily = NightFamily.Sky) {
+    Auto("AUTO"), LowLight("LOW LIGHT"), Astro("ASTRO"),
+    // Rawr 17U fork: LONG mode, from apos-fandango's rawr-xiaomi14u (Motion / Long exp., Dec 10-12).
+    /** Frames averaged (water, clouds, people smoothed; one long exposure). Handheld in daylight, a tripod in the dark. */
+    Smooth("SMOOTH", NightFamily.Motion),
+    /** Each pixel's brightest moment where something passed (car lights, trails), else the average. Tripod. */
+    Trails("TRAILS", NightFamily.Motion);
+
+    companion object {
+        fun of(family: NightFamily): List<NightPlan> = entries.filter { it.family == family }
+    }
+}
+
+/**
+ * Rawr 17U fork: the two modes on the mode bar that share the Night machinery (planner, run, stop): NIGHT (Sky) and
+ * LONG (Motion, long exposure). From apos-fandango's rawr-xiaomi14u (NightFamily, Dec 10).
+ */
+enum class NightFamily { Sky, Motion }
 
 /** What a Night shot will take: [frames] equal frames of [frameShutterS] at [iso]. */
 data class NightShot(
@@ -20,8 +37,20 @@ data class NightShot(
     val frameShutterS: Double,
     val iso: Int,
     val frames: Int,
+    /** LONG (from apos-fandango's rawr-xiaomi14u): Light trails in a scene too bright for frames past 1/5 s. */
+    val tooBright: Boolean = false,
 ) {
-    val totalS: Double get() = frameShutterS * frames
+    /**
+     * The time the frames cover. Short frames (daylight Smooth) come from the viewfinder's stream, one every 1/30 s at
+     * least, so they cover more than their shutters add up to.
+     */
+    val totalS: Double get() = maxOf(frameShutterS, NightPlanner.VIEWFINDER_FRAME_S) * frames
+
+    /**
+     * From apos-fandango's rawr-xiaomi14u (Dec 12): daylight Smooth's short viewfinder frames are taken in the hand; the
+     * stacker lines each up with the middle one before averaging (a tripod run's frames are averaged as they are).
+     */
+    val handheld: Boolean get() = plan == NightPlan.Smooth && !tooBright && frameShutterS <= NightPlanner.VIEWFINDER_MAX_S + 1e-9
 }
 
 /**
@@ -51,6 +80,58 @@ object NightPlanner {
     /** Darker than this (EV at ISO 100) is a sky for stars. */
     const val ASTRO_BELOW_EV100 = -1.0
 
+    // ---- LONG (Motion), from apos-fandango's rawr-xiaomi14u (Dec 10-12) ----
+    /** LENGTH choices (seconds), per plan. */
+    val SMOOTH_LENGTHS = listOf(1, 2, 5, 10, 30)
+    val TRAILS_LENGTHS = listOf(5, 10, 20, 30, 60)
+    const val SMOOTH_DEFAULT_S = 5
+    const val TRAILS_DEFAULT_S = 20
+    /** Motion frame shutters (seconds): longer than the viewfinder's 1/5 s, up to 4 s. */
+    val MOTION_SHUTTERS = listOf(0.25, 1.0 / 3.0, 0.5, 0.6, 0.8, 1.0, 1.3, 1.6, 2.0, 2.5, 3.0, 4.0)
+    const val MOTION_ISO_MIN = 50
+    const val MOTION_ISO_MAX = 3200  // a short Smooth in the dark needs it (1 s = four 1/4 s frames)
+    /** The viewfinder's frame time (30 fps): short frames come one per this at the fastest. */
+    const val VIEWFINDER_FRAME_S = 1.0 / 30.0
+    /** Frames up to this are the viewfinder's own (ViewfinderExposure.h kViewfinderShutterMaxNs). */
+    const val VIEWFINDER_MAX_S = 0.2
+
+    /** The TIME / LENGTH choices for a plan (seconds; Night's 0 = Auto). */
+    fun times(plan: NightPlan): List<Int> = when (plan) {
+        NightPlan.Smooth -> SMOOTH_LENGTHS
+        NightPlan.Trails -> TRAILS_LENGTHS
+        else -> TIMES
+    }
+    fun defaultTime(plan: NightPlan): Int = when (plan) {
+        NightPlan.Smooth -> SMOOTH_DEFAULT_S
+        NightPlan.Trails -> TRAILS_DEFAULT_S
+        else -> 0
+    }
+
+    /**
+     * LONG: the scene's exposure (metered, EV in; no Night lift) spread over the longest frame the lowest ISO allows,
+     * frames back to back to fill the LENGTH. Frames past the viewfinder's 1/5 s go through the burst taken after the
+     * press (tripod). A scene too bright for 1/4 s at ISO 50: Smooth stacks short frames from the viewfinder's stream
+     * at the scene's own exposure (handheld; about a second at 30 frames, whatever the LENGTH); Light trails need the
+     * dark ([NightShot.tooBright]). Smooth keeps at least 4 frames in the length, Light trails at least 3.
+     */
+    private fun planMotion(asked: NightPlan, timeS: Int, exposure: Double, maxShutterS: Double): NightShot {
+        val length = (if (timeS > 0) timeS else defaultTime(asked)).toDouble()
+        val minFrames = if (asked == NightPlan.Smooth) 4 else 3
+        val longest = exposure / MOTION_ISO_MIN  // the frame at the lowest ISO
+        if (longest < MOTION_SHUTTERS.first()) {
+            if (asked == NightPlan.Trails) return NightShot(asked, MOTION_SHUTTERS.first(), MOTION_ISO_MIN, 0, tooBright = true)
+            val shutter = minOf(longest, VIEWFINDER_MAX_S)
+            val iso = nearestIso(exposure / shutter, MOTION_ISO_MIN, MOTION_ISO_MAX)
+            val frames = (length / maxOf(shutter, VIEWFINDER_FRAME_S)).roundToInt().coerceIn(minFrames, MAX_FRAMES)
+            return NightShot(asked, shutter, iso, frames)
+        }
+        // Rawr 17U fork: also within the longest shutter the lens takes now.
+        val cap = minOf(longest, length / minFrames, MOTION_SHUTTERS.last(), maxShutterS)
+        val shutter = MOTION_SHUTTERS.lastOrNull { it <= cap + 1e-9 } ?: MOTION_SHUTTERS.first()
+        val iso = nearestIso(exposure / shutter, MOTION_ISO_MIN, MOTION_ISO_MAX)
+        return NightShot(asked, shutter, iso, (length / shutter).roundToInt().coerceIn(2, MAX_FRAMES))
+    }
+
     /** NPF rule (seconds) for a lens: aperture N, pixel pitch in µm, real focal length in mm. */
     fun npfSeconds(fNumber: Double, pitchUm: Double, focalMm: Double): Double = (35.0 * fNumber + 30.0 * pitchUm) / focalMm
 
@@ -75,6 +156,7 @@ object NightPlanner {
         /** Rawr 17U fork: the viewfinder's AE sat at its limit (highest ISO at its longest shutter): darker than metered. */
         meterAtLimit: Boolean = false,
     ): NightShot {
+        if (asked.family == NightFamily.Motion) return planMotion(asked, timeS, meteredShutterS * meteredIso, maxShutterS)
         // Rawr 17U fork (Paulo, Dec 6): brighter than the viewfinder's own exposure. Rawr AE keeps dim scenes dark
         // (Night Look Natural); NIGHT takes them as Bright would (half that darkening back), and a meter at its limit
         // gets 2 EV more.
@@ -124,7 +206,9 @@ object NightPlanner {
     /** "15\"", "1/4", "2\"" as on the readout row. */
     fun shutterLabel(s: Double): String = when {
         s >= 1.0 -> "${if (s % 1.0 == 0.0) s.toInt().toString() else s.toString()}\""
-        else -> "1/${(1.0 / s).roundToInt()}"
+        // LONG's 0.6 / 0.8 s: a fraction only when it is one ("1/3"), else tenths ("0.6\"").
+        s < 0.25 || abs(1.0 / s - (1.0 / s).roundToInt()) < 0.05 -> "1/${(1.0 / s).roundToInt()}"
+        else -> "${"%.1f".format(java.util.Locale.ROOT, s)}\""
     }
 
     /**

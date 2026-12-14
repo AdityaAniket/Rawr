@@ -179,7 +179,7 @@ object RawVideoConversion {
         }
     }.getOrNull()
 
-    private fun create(context: Context, folder: String, name: String): Uri? {
+    internal fun create(context: Context, folder: String, name: String): Uri? {
         val values = ContentValues().apply {
             put(MediaStore.Files.FileColumns.DISPLAY_NAME, name)
             // Not an image type: thousands of frames would otherwise fill the gallery.
@@ -207,7 +207,7 @@ object RawVideoConversion {
                 snapshot.optDouble("rawHeight", 0.0))
     }
 
-    private fun setup(handle: Long, header: JSONObject): String {
+    internal fun setup(handle: Long, header: JSONObject): String {
         val camera = header.optJSONObject("camera") ?: JSONObject()
         fun matrix(key: String): DoubleArray {
             val a = camera.optJSONArray(key)
@@ -328,5 +328,9 @@ internal object RawVideoConvertNative {
     /** "" when written, else the error. [fd] stays open. */
     @JvmStatic external fun nativeDng(handle: Long, index: Int, fd: Int, compressed: Boolean): String
     @JvmStatic external fun nativeWav(handle: Long, fd: Int): String
+    /** Burst viewer: [count] frames from [first] merged into one DNG on [fd] (3 stack, 2 trails): "error|report". */
+    @JvmStatic external fun nativeMerge(handle: Long, first: Int, count: Int, combine: Int, fd: Int): String
+    /** Burst viewer: {width, height, 0xAARRGGBB pixels...} of DNG [index] at 1 pixel per 2^[shift] CFA quads a side. */
+    @JvmStatic external fun nativeThumbnail(handle: Long, index: Int, shift: Int): IntArray
     @JvmStatic external fun nativeClose(handle: Long)
 }

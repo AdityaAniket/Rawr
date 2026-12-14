@@ -8,6 +8,7 @@
 #include <array>
 #include <chrono>
 #include <optional>
+#include <stdexcept>
 #include <thread>
 
 #include "capture/BlockRemosaicGpu.h"
@@ -17,20 +18,21 @@
 #include "imaging/QuadConvert.h"
 #include "imaging/QuadDisparity.h"
 #include "imaging/QuadGainField.h"
+#include "imaging/QuadHotPixel.h"
 #include "imaging/RawSnapshot.h"
 #include "capture/single/StillBinning.h"
 
 namespace rawrcam::capture {
-// The photo remosaic quality a lens asked for (cfaPhotoQuality: 3 Detail, 4 Detail+ = Detail and the thin-feature
+// The photo remosaic quality a lens asked for (cfaPhotoQuality: 3 Detail, 4 Detail+ = Detail and the chroma
 // stage; 1 Standard and 2 High only from internal callers). Detail is quad only: 4x4 lenses run High.
 inline imaging::CfaRemosaicQuality photoRemosaicQuality(const metadata::CameraContextMetadata& context) {
     using Q = imaging::CfaRemosaicQuality;
     const Q quality = context.cfaPhotoQuality >= 3u ? Q::Detail : context.cfaPhotoQuality == 2u ? Q::High : Q::Standard;
     return quality == Q::Detail && context.cfaBlock != 2u ? Q::High : quality;
 }
-// Detail+: Detail followed by the thin-feature stage (imaging/QuadConvert.h): each pixel's own sample
-// colour-converted where the colour is smooth, the colour dots of aliased thin lines pulled back. Less colour noise
-// and no thin-line false colour at Detail's detail; quad only.
+// Detail+: Detail followed by the chroma stage (imaging/QuadConvert.h): red and blue sites rebuilt from Detail's
+// green and the smooth colour ratio where the colour is smooth, the colour dots of aliased thin lines pulled back.
+// Less colour noise and no thin-line false colour at Detail's detail (green sites stay Detail's); quad only.
 inline bool photoThinStage(const metadata::CameraContextMetadata& context) {
     return context.cfaPhotoQuality == 4u && photoRemosaicQuality(context) == imaging::CfaRemosaicQuality::Detail;
 }
@@ -114,7 +116,8 @@ inline bool remosaicBlockCfaBuffer(std::vector<uint8_t>& raw16, uint32_t width, 
     if (thinStage) {
         std::vector<uint8_t> out(raw16.size());
         imaging::quadConvert(reinterpret_cast<const uint16_t*>(quad.data()), reinterpret_cast<const uint16_t*>(raw16.data()),
-                             reinterpret_cast<uint16_t*>(out.data()), width, height, context.rawPreviewCfa, blackMean, threads);
+                             reinterpret_cast<uint16_t*>(out.data()), width, height, context.rawPreviewCfa, blackMean,
+                             field ? field->noiseSlope : 0.0f, field ? field->noiseFloor : 0.0f, threads);
         raw16.swap(out);
     }
     return false;
@@ -131,6 +134,73 @@ inline bool stillDebugPropIs(const char* name, char value) {
 #endif
 }
 
+// Quad merge (FrozenBurst::quadMerge; a quad lens with the per-position correction): the frame stays quad. The gain
+// field (fitted once per burst into `fieldCache`; its noise model also drives the hot pixel tests), the disparity
+// correction when `disparity` and the per-frame hot pixel repair (imaging/QuadHotPixel.h) are applied in place, on the
+// GPU when `gpu` can. `candidates` receives the relaxed test's pixels for imaging::steadyQuadDefects. Returns true when
+// the GPU did it.
+// `disparity` follows the lens's own "Correct per-position response" (quadDisparityFor), not the merge's forced one: on
+// a sensor without one lens per 2x2 block the correction reads ordinary edge detail as disparity and flattens the
+// blocks along edges (X300 Ultra main: the edges' within-block split -27%), which the merge keeps as 2-px stair steps
+// and beads in the JPEG and the merged DNG (tmp/qmart/syn).
+inline bool quadOutBlockCfaBuffer(std::vector<uint8_t>& raw16, uint32_t width, uint32_t height,
+                                  const metadata::CameraContextMetadata& context, const std::array<float, 4>& black,
+                                  BlockRemosaicGpu* gpu, float white, std::optional<imaging::QuadGainField>* fieldCache,
+                                  std::vector<uint32_t>* candidates, bool disparity) {
+    if (context.cfaBlock != 2u || !context.photoPhaseFit) throw std::invalid_argument("quad_out_needs_quad_phase_fit");
+    const float blackMean = 0.25f * (black[0] + black[1] + black[2] + black[3]);
+    const auto field = quadGainFieldFor(raw16, width, height, context, blackMean, white, fieldCache);
+    if (gpu) {
+        try {
+            BlockRemosaicGpu::QuadOut quadOut;
+            quadOut.candidates = candidates;
+            gpu->run(raw16, 2u, context.rawPreviewCfa, imaging::CfaRemosaicQuality::Detail, blackMean,
+                     field ? &*field : nullptr, disparity, false, &quadOut);
+            return true;
+        } catch (const BlockRemosaicGpu::PartialFailure&) {
+            throw;  // some rows are already corrected: the CPU path must not run over them
+        } catch (const std::exception& e) {
+            __android_log_print(ANDROID_LOG_WARN, "RawrCamNative", "QUAD_OUT_GPU_FALLBACK error=%s", e.what());
+        }
+    }
+    const uint32_t threads = std::clamp(std::thread::hardware_concurrency(), 1u, 8u);
+    auto* raw = reinterpret_cast<uint16_t*>(raw16.data());
+    const float slope = field ? field->noiseSlope : 0.0f, floor = field ? field->noiseFloor : 0.0f;
+    if (field && field->active) imaging::applyQuadGainField(raw, width, height, blackMean, *field, threads);
+    if (disparity)
+        imaging::correctQuadDisparity(raw, width, height, context.rawPreviewCfa, blackMean, slope, floor, threads);
+    const auto strict = imaging::findQuadHotPixels(raw, width, height, blackMean, slope, floor, 1.0f, threads);
+    if (candidates) {
+        imaging::QuadHotOptions relaxed;
+        relaxed.sigmas = 4.0f;  // raw_remosaic.comp HOT_RELAXED
+        *candidates = imaging::findQuadHotPixels(raw, width, height, blackMean, slope, floor, 1.0f, threads, relaxed);
+    }
+    imaging::repairQuadPixels(raw, width, strict);
+    return false;
+}
+// Quad merge: the Bayer base, remosaiced from the burst's reference as the journal holds it (gain field, disparity
+// where the lens has it, and hot pixels already corrected by quadOutBlockCfaBuffer). Always Detail, whatever the lens's photo remosaic: no
+// chroma stage, the colour stays the sensor's. The caller knows the frames are quad (MultiframeTuning::quadMerge): a
+// journaled context does not keep cfaBlock, only the colour order (rawPreviewCfa). Returns true when the GPU did it.
+inline bool quadMergeBayerBase(std::vector<uint8_t>& raw16, uint32_t width, uint32_t height,
+                               const metadata::CameraContextMetadata& context, float blackMean,
+                               BlockRemosaicGpu* gpu) {
+    if (width % 4u || height % 4u) throw std::invalid_argument("quad_base_size");
+    constexpr auto kDetail = imaging::CfaRemosaicQuality::Detail;
+    if (gpu) {
+        try {
+            gpu->run(raw16, 2u, context.rawPreviewCfa, kDetail, blackMean);
+            return true;
+        } catch (const BlockRemosaicGpu::PartialFailure&) {
+            throw;  // some rows are already Bayer: the CPU path must not run over them
+        } catch (const std::exception& e) {
+            __android_log_print(ANDROID_LOG_WARN, "RawrCamNative", "QUAD_BASE_GPU_FALLBACK error=%s", e.what());
+        }
+    }
+    const uint32_t threads = std::clamp(std::thread::hardware_concurrency(), 1u, 8u);
+    imaging::remosaicBlockCfa(raw16, width, height, 2u, context.rawPreviewCfa, threads, kDetail, 1.0f, blackMean);
+    return false;
+}
 // A block-CFA lens (CameraContextMetadata::cfaBlock > 1) hands stills over as
 // the block mosaic; remosaic the copy to Bayer before anything (journal, DNG,
 // develop) reads it, like ingress does for the viewfinder. `gpu` (optional)

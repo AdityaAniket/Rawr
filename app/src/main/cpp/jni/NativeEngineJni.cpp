@@ -1,5 +1,7 @@
+#include "pipeline/BracketPreview.h"
 #include <android/asset_manager_jni.h>
 #include <android/log.h>
+#include "diagnostics/logging/InAppLogBuffer.h"
 #include <android/native_window_jni.h>
 #include <sys/system_properties.h>
 #include <tonemap/TonemapMath.h>
@@ -24,7 +26,6 @@
 #include "capture/CaptureRequest.h"
 #include "color/DcpProfile.h"
 #include "diagnostics/logging/RuntimeTraceRecorder.h"
-#include "diagnostics/logging/InAppLogBuffer.h"
 #include "jni/CaptureGps.h"
 #include "metadata/LevelMetadata.h"
 #include "metadata/AmbientMetadata.h"
@@ -110,7 +111,9 @@ rawrcam::capture::multiframe::MultiframeTuning multiframeTuning(JNIEnv* env, jfl
     if (count >= 25) {
         std::array<jfloat, 6> merge{4.0f, 13.0f, 32.0f, -2.0f, 2.0f, 0.0f};
         env->GetFloatArrayRegion(values, 23, std::min<jsize>(count - 23, jsize(merge.size())), merge.data());
-        if (!(merge[0] == 2.0f || merge[0] == 3.0f || merge[0] == 4.0f) ||
+        // 9 / 10 / 11: LONG's Smooth, Light trails and Smooth handheld (apos-fandango's native/astro_stack).
+        if (!(merge[0] == 2.0f || merge[0] == 3.0f || merge[0] == 4.0f || merge[0] == 9.0f || merge[0] == 10.0f ||
+              merge[0] == 11.0f) ||
             !inRange(merge[1], 1.0f, 22.0f) || !(merge[2] == 16.0f || merge[2] == 32.0f) ||
             !inRange(merge[3], -4.0f, 0.0f) || !inRange(merge[4], 0.0f, 16.0f) || !inRange(merge[5], 0.0f, 3.0f))
             return {};
@@ -255,10 +258,11 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_rawr_camera_integration_NativePre
     return rawrcam::session::setSurface(handle(h), env, surface, rotation) ? JNI_TRUE : JNI_FALSE;
 }
 extern "C" JNIEXPORT jboolean JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setVideoSurface(
-    JNIEnv* env, jobject, jlong h, jobject surface, jint width, jint height, jint bitDepth) {
+    JNIEnv* env, jobject, jlong h, jobject surface, jint width, jint height, jint bitDepth, jint fps) {
     return rawrcam::session::setVideoSurface(handle(h), env, surface, static_cast<uint32_t>(std::max(width, 0)),
                                              static_cast<uint32_t>(std::max(height, 0)),
-                                             static_cast<uint32_t>(std::max(bitDepth, 0)))
+                                             static_cast<uint32_t>(std::max(bitDepth, 0)),
+                                             static_cast<uint32_t>(std::max(fps, 0)))
                ? JNI_TRUE
                : JNI_FALSE;
 }
@@ -524,10 +528,10 @@ Java_com_rawr_camera_integration_NativePreviewEngine_setPersistZslRingEnabled(JN
     rawrcam::session::setPersistZslRingEnabled(handle(h), v == JNI_TRUE);
 }
 extern "C" JNIEXPORT jint JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_prepareExperimentalMultiframe(
-    JNIEnv*, jobject, jlong h, jint maxFrames, jint longFrames, jboolean rextureLongFrame) {
+    JNIEnv*, jobject, jlong h, jint maxFrames, jint longFrames, jboolean rextureLongFrame, jboolean quadMerge) {
     return static_cast<jint>(rawrcam::session::prepareExperimentalMultiframe(
         handle(h), static_cast<uint32_t>(std::clamp(maxFrames, 2, 90)), static_cast<uint32_t>(std::clamp(longFrames, 0, 88)),
-        rextureLongFrame == JNI_TRUE));
+        rextureLongFrame == JNI_TRUE, quadMerge == JNI_TRUE));
 }
 extern "C" JNIEXPORT void JNICALL
 Java_com_rawr_camera_integration_NativePreviewEngine_setFlashMode(JNIEnv*, jobject, jlong h, jint mode) {
@@ -887,7 +891,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_rawr_camera_integration_NativePrevie
                        deviceMake, deviceModel, jString(env, dngDisplayName));
     dng.compression = dngCompression == 1 ? rawrcam::encoding::dng::DngCompression::Uncompressed
                     : dngCompression == 2 ? rawrcam::encoding::dng::DngCompression::Linear16
-                                           : rawrcam::encoding::dng::DngCompression::LosslessJpeg;
+                                          : rawrcam::encoding::dng::DngCompression::LosslessJpeg;
     dng.processingRecipe = jString(env, captureRecipe);
     dng.gps = captureGps(env, gps);
     dng.level = captureLevel(env, level);
@@ -931,7 +935,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_rawr_camera_integration_NativePrevie
         deviceModel, jString(env, baseDngDisplayName));
     base.compression = dngCompression == 1 ? rawrcam::encoding::dng::DngCompression::Uncompressed
                      : dngCompression == 2 ? rawrcam::encoding::dng::DngCompression::Linear16
-                                            : rawrcam::encoding::dng::DngCompression::LosslessJpeg;
+                                           : rawrcam::encoding::dng::DngCompression::LosslessJpeg;
     base.sourceRole = "base";
     base.processingRecipe = jString(env, captureRecipe);
     base.gps = captureGps(env, gps);
@@ -1220,12 +1224,6 @@ extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_InternalTrace
         static_cast<int64_t>(bytes));
 }
 
-extern "C" JNIEXPORT jstring JNICALL Java_com_rawr_camera_integration_InternalTraceNative_copyInAppLogcat(
-    JNIEnv* env, jobject) {
-    const std::string text = rawrcam::diagnostics::copyInAppLogcat();
-    return env->NewStringUTF(text.c_str());
-}
-
 extern "C" JNIEXPORT jlong JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_recoverStill(
     JNIEnv* env, jobject, jlong h, jstring name, jboolean multiframe, jint dng, jint merged, jint jpeg) {
     return static_cast<jlong>(
@@ -1252,4 +1250,16 @@ Java_com_rawr_camera_integration_NativePreviewEngine_installVendorCameraGate(JNI
 extern "C" JNIEXPORT void JNICALL
 Java_com_rawr_camera_integration_NativePreviewEngine_installJavaCameraBackend(JNIEnv* env, jobject, jobject backend) {
     rawrcam::camera::installJavaCameraBackend(env, backend);
+}
+
+// Bracket preview (from apos-fandango's rawr-xiaomi14u): the held frame's EV from the meter (NaN = off).
+extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setBracketPreviewEv(
+    JNIEnv*, jobject, jfloat ev) {
+    x14u::bracketPreviewEv().store(float(ev), std::memory_order_relaxed);
+}
+
+extern "C" JNIEXPORT jstring JNICALL Java_com_rawr_camera_integration_InternalTraceNative_copyInAppLogcat(
+    JNIEnv* env, jclass) {
+    const std::string text = rawrcam::diagnostics::copyInAppLogcat();
+    return env->NewStringUTF(text.c_str());
 }

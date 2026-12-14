@@ -96,9 +96,9 @@ class SettingsModelTest {
         assertEquals(4, v.videoViewfinderDivisor)
         assertTrue(v.showDcpQuickSelect)
         // Output.
-        assertEquals("dng.linear16", v.dngCompressionId)
+        assertEquals("dng.lossless", v.dngCompressionId)
         assertEquals(98f, v.imageTone.jpegQuality)
-        assertEquals("png.444_16", v.imageTone.jpegChromaSubsamplingId)
+        assertEquals("jpeg.422", v.imageTone.jpegChromaSubsamplingId)
         assertTrue(v.ultraHdrEnabled)
         // Engine and develop.
         assertTrue(v.experimentalZeroCopyEnabled)
@@ -121,7 +121,7 @@ class SettingsModelTest {
 
     @Test fun dngCompressionDefaultsToLossless() {
         val controller = PersistentSettingsController()
-        assertEquals("dng.linear16", controller.state.value.values.dngCompressionId)
+        assertEquals("dng.lossless", controller.state.value.values.dngCompressionId)
     }
 
     @Test fun dngCompressionChoiceUpdatesPreferenceAndPublishes() {
@@ -138,7 +138,7 @@ class SettingsModelTest {
         var writes = 0
         val controller = PersistentSettingsController(onValuesChanged = { writes++ })
         controller.dispatch(SetChoice(ChoiceSelectorKind.DngCompression, "dng.invalid"))
-        assertEquals("dng.linear16", controller.state.value.values.dngCompressionId)
+        assertEquals("dng.lossless", controller.state.value.values.dngCompressionId)
         assertEquals(0, writes)
     }
 
@@ -216,7 +216,7 @@ class SettingsModelTest {
             controller.state.value.values.imageTone.outputColorSpaceId
         )
         assertEquals("transfer.srgb", controller.state.value.values.imageTone.transferFunctionId)
-        assertEquals("png.444_16", controller.state.value.values.imageTone.jpegChromaSubsamplingId)
+        assertEquals("jpeg.422", controller.state.value.values.imageTone.jpegChromaSubsamplingId)
         assertEquals(98f, controller.state.value.values.imageTone.jpegQuality)
     }
 

@@ -56,6 +56,7 @@ struct RobustPc {
     float alpha, beta;
     std::int32_t debug;
     float gain;
+    std::int32_t quad;
 };
 bool isShadowCompanion(float gain) { return gain > 0.0f && gain < 1.0f / 1.05f; }
 
@@ -244,6 +245,12 @@ RextureRecorder::RextureRecorder(ResourceArena& arena, VulkanExecutor& executor,
     if (!rawr::raw_merge_rexture_gpu::valid(config_)) throw std::invalid_argument("rexture recorder: invalid config");
 }
 
+VkImageView RextureRecorder::bayerBase(VkImageView rawU16) const {
+    if (!config_.quad) return rawU16;
+    if (!quadBase_) throw std::logic_error("rexture recorder: quad burst without the Bayer base (setQuadBase)");
+    return quadBase_;
+}
+
 void RextureRecorder::recordPrepare(VkCommandBuffer c, bool base, VkImageView rawU16,
                                     const MultiframeFrameParameters& f, float gain) const {
     if (!rawU16) throw std::invalid_argument("rexture recorder: null RAW16 view");
@@ -261,7 +268,7 @@ void RextureRecorder::recordPrepare(VkCommandBuffer c, bool base, VkImageView ra
     p.h = std::int32_t(l3.extent.height);
     p.l2w = std::int32_t(l2.extent.width);
     p.l2h = std::int32_t(l2.extent.height);
-    p.cfa = std::int32_t(config_.cfa);
+    p.cfa = rawCfa();
     p.isBase = base ? 1 : 0;
     p.alpha = config_.noiseAlpha;
     p.beta = config_.noiseBeta;
@@ -269,7 +276,7 @@ void RextureRecorder::recordPrepare(VkCommandBuffer c, bool base, VkImageView ra
     p.gain = base ? 1.0f : gain;
     ImageBinding raw{0, rawU16, VK_IMAGE_LAYOUT_GENERAL};
     // One workgroup per 16 x 16 guide positions (32 x 32 raw pixels).
-    executor_.record(c, ShaderId::RxFramePrep,
+    executor_.record(c, config_.quad ? ShaderId::RxFramePrepQuad : ShaderId::RxFramePrep,
                      {{raw, ib(1, l3), ib(2, l2), ib(3, arena_.image(who + "mean")), ib(4, arena_.image(who + "var")),
                        ib(5, arena_.image("rx_base_tensor"))},
                       {}},
@@ -278,7 +285,7 @@ void RextureRecorder::recordPrepare(VkCommandBuffer c, bool base, VkImageView ra
     if (mark_) mark_("prep");
     recordPyramid(c, base);
     if (base && config_.detailRestore) {
-        recordFit(c, 0, rawU16, f);
+        recordFit(c, 0, bayerBase(rawU16), f);
         if (mark_) mark_("fit_base");
     }
 }
@@ -480,7 +487,7 @@ constexpr std::uint32_t kRobustTile = 32;
 
 void RextureRecorder::recordRobustness(VkCommandBuffer c, bool debug, std::uint32_t slot, float gain, bool allowShadow) const {
     const auto& er = arena_.image(slot == 1 ? "rx_er_b" : "rx_er");
-    const RobustPc p{config_.noiseAlpha, config_.noiseBeta, debug ? 1 : 0, gain};
+    const RobustPc p{config_.noiseAlpha, config_.noiseBeta, debug ? 1 : 0, gain, config_.quad ? 1 : 0};
     const auto shader = config_.shadowWeighting && allowShadow && isShadowCompanion(gain) ? ShaderId::RxRobustShadow : ShaderId::RxRobust;
     const ArenaImage& dbgPre = debug ? arena_.image("rx_dbg_pre") : er;       // never written without debug
     const ArenaImage& dbgScale = debug ? arena_.image("rx_dbg_scale") : er;
@@ -509,7 +516,7 @@ void RextureRecorder::recordAccumulate(VkCommandBuffer c, VkImageView rawU16, co
     p.white = f.normalization.whiteLevel;
     p.w = std::int32_t(a.extent.width);
     p.h = std::int32_t(a.extent.height);
-    p.cfa = std::int32_t(config_.cfa);
+    p.cfa = rawCfa();
     p.debug = debug ? 1 : 0;
     p.frameWeight = 1.0f;
     p.frames = 1;
@@ -561,7 +568,7 @@ void RextureRecorder::recordFinalImage(VkCommandBuffer c, VkImageView rawU16, co
         recordRcd(c, arena_.image("rx_mcfa").view, f, 0, h, false, true, 0, h, true);
     } else {
         const FlagsPc fp{w, h};
-        executor_.record(c, ShaderId::RxFbFlags,
+        executor_.record(c, config_.quad ? ShaderId::RxFbFlagsQuad : ShaderId::RxFbFlags,
                          {{ib(0, arena_.image("rx_acc_a")), ib(1, arena_.image("rx_acc_b")), ib(2, arena_.image("rx_acc_c")),
                            ib(3, arena_.image("rx_support")), ib(4, tiles)},
                           {}},
@@ -574,7 +581,7 @@ void RextureRecorder::recordFinalImage(VkCommandBuffer c, VkImageView rawU16, co
     p.white = f.normalization.whiteLevel;
     p.w = w;
     p.h = h;
-    p.cfa = std::int32_t(config_.cfa);
+    p.cfa = rawCfa();
     p.debug = debug ? 1 : 0;
     ImageBinding raw{0, rawU16, VK_IMAGE_LAYOUT_GENERAL};
     const auto& accA = arena_.image("rx_acc_a");
@@ -610,10 +617,11 @@ void RextureRecorder::recordFinalImage(VkCommandBuffer c, VkImageView rawU16, co
         p.rcdPlanes = debug ? 0 : 1;
         for (int i = 0; i < 3; ++i) p.rcdBalance[i] = config_.whiteBalance[i];
         p.rcdBalance[3] = 1.0f;
-        executor_.record(c, ShaderId::RxFinalize,
+        executor_.record(c, config_.quad ? ShaderId::RxFinalizeQuad : ShaderId::RxFinalize,
                          {{raw, ib(1, arena_.image("rx_base_cov")), ib(2, accA), ib(3, arena_.image("rx_acc_b")), ib(4, accC),
                            ib(5, arena_.image("rx_support")), ib(6, work), ib(7, out), ib(8, dbgOut), ib(9, dbgPre),
-                           ib(10, noiseGrid), ib(11, tiles), ib(12, arena_.image("rx_mcfa"))},
+                           ib(10, noiseGrid), ib(11, tiles), ib(12, arena_.image("rx_mcfa")),
+                           ImageBinding{13, bayerBase(rawU16), VK_IMAGE_LAYOUT_GENERAL}},
                           {}},
                          &p, sizeof(p), divUp(std::uint32_t(w), 16), divUp(std::uint32_t(r1 - r0), 16));
         computeWriteBarrier(c);
@@ -624,13 +632,13 @@ void RextureRecorder::recordFinalImage(VkCommandBuffer c, VkImageView rawU16, co
 void RextureRecorder::recordRestoration(VkCommandBuffer c, VkImageView rawU16, const MultiframeFrameParameters& f) const {
     // The detail fit starts from the grain pass's output.
     if (config_.detailRestore) {
-        recordFit(c, 1, rawU16, f);
+        recordFit(c, 1, bayerBase(rawU16), f);
         if (mark_) mark_("fit");
-        recordFit(c, 2, rawU16, f);
+        recordFit(c, 2, bayerBase(rawU16), f);
         if (mark_) mark_("fit_add");
     }
     if (config_.movingRestore) {
-        recordMovingRestore(c, rawU16, f);
+        recordMovingRestore(c, bayerBase(rawU16), f);
         if (mark_) mark_("moving");
     }
 }
@@ -677,7 +685,7 @@ void RextureRecorder::recordFit(VkCommandBuffer c, std::int32_t op, VkImageView 
     p.white = f.normalization.whiteLevel;
     p.w = std::int32_t(out.extent.width);
     p.h = std::int32_t(out.extent.height);
-    p.cfa = std::int32_t(config_.cfa);
+    p.cfa = op == 3 ? rawCfa() : bayerCfa();   // op 3 reads a companion's raw frame, the others the Bayer base
     p.op = op;
     p.omega = rexture_fit::kOmega;
     p.delta = rexture_fit::kDelta;
@@ -688,6 +696,7 @@ void RextureRecorder::recordFit(VkCommandBuffer c, std::int32_t op, VkImageView 
     p.grainFloor = config_.fullDetailStep ? 1.0f : rexture_fit::kStepGrainFloor;
     p.grainLo = rexture_fit::kStepGrainLo;
     p.grainHi = rexture_fit::kStepGrainHi;
+    p.quad = config_.quad ? 1 : 0;
     const auto& weight = arena_.image(slot == 1 ? "rx_fit_w_b" : "rx_fit_w");
     const Extent2D grid = op == 3 ? weight.extent : out.extent;
     ImageBinding raw{0, rawU16, VK_IMAGE_LAYOUT_GENERAL};
@@ -754,7 +763,7 @@ namespace rawr::raw_gpu_pipeline {
 void RextureRecorder::recordBaseDemosaic(VkCommandBuffer c, VkImageView rawU16, const MultiframeFrameParameters& f) const {
     // Verification build only: RCD + bound of the whole frame, ungated, into the full-size work planes.
     const std::int32_t h = std::int32_t(arena_.image("rx_rcd_work").extent.height);
-    recordRcd(c, rawU16, f, 0, h, false, true, 0, h, false);
+    recordRcd(c, bayerBase(rawU16), f, 0, h, false, true, 0, h, false);
 }
 
 void RextureRecorder::recordMergedCfa(VkCommandBuffer c, VkImageView rawU16, const MultiframeFrameParameters& f, std::int32_t y0,
@@ -767,16 +776,16 @@ void RextureRecorder::recordMergedCfa(VkCommandBuffer c, VkImageView rawU16, con
     p.white = f.normalization.whiteLevel;
     p.w = std::int32_t(out.extent.width);
     p.h = std::int32_t(out.extent.height);
-    p.cfa = std::int32_t(config_.cfa);
+    p.cfa = rawCfa();
     p.mcfaY0 = y0;
     p.mcfaRows = rows;
     const auto& accA = arena_.image("rx_acc_a");
     // bindings of rx_finalize; the variant reads the sums and writes binding 12
-    executor_.record(c, ShaderId::RxMergedCfa,
+    executor_.record(c, config_.quad ? ShaderId::RxMergedCfaQuad : ShaderId::RxMergedCfa,
                      {{ImageBinding{0, rawU16, VK_IMAGE_LAYOUT_GENERAL}, ib(1, arena_.image("rx_base_cov")), ib(2, accA),
                        ib(3, arena_.image("rx_acc_b")), ib(4, arena_.image("rx_acc_c")), ib(5, arena_.image("rx_support")),
                        ib(6, arena_.image("rx_rcd_work")), ib(7, out), ib(8, accA), ib(9, accA), ib(10, arena_.image("rx_lc_m")),
-                       ib(11, arena_.image("rx_fb_tiles")), ib(12, mcfa)},
+                       ib(11, arena_.image("rx_fb_tiles")), ib(12, mcfa), ImageBinding{13, bayerBase(rawU16), VK_IMAGE_LAYOUT_GENERAL}},
                       {}},
                      &p, sizeof(p), divUp(std::uint32_t(p.w), 16), divUp(std::uint32_t(rows), 16));
     computeWriteBarrier(c);
@@ -861,7 +870,7 @@ void RextureRecorder::recordAccumulatePair(VkCommandBuffer c, VkImageView rawSlo
     p.white = f.normalization.whiteLevel;
     p.w = std::int32_t(a.extent.width);
     p.h = std::int32_t(a.extent.height);
-    p.cfa = std::int32_t(config_.cfa);
+    p.cfa = rawCfa();
     p.debug = 0;
     p.frameWeight = 1.0f;
     p.frames = 2;

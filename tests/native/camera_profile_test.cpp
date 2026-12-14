@@ -526,7 +526,7 @@ void testProfileJson() {
         assert(detail && detail->lenses[0].liveRemosaic == 3u && detail->lenses[0].photoRemosaic == 3u);
         assert(serializeCameraProfile(*parseCameraProfile(serializeCameraProfile(*detail))) ==
                serializeCameraProfile(*detail));
-        // Detail+ (Detail and the thin-feature stage) round-trips.
+        // Detail+ (Detail and the chroma stage) round-trips.
         const auto detailPlus =
             parseCameraProfile(R"({"lenses":[{"id":"d","cameraId":"5","cfa":{"block":2,"photo":"detail+"}}]})");
         assert(detailPlus && detailPlus->lenses[0].photoRemosaic == 4u);

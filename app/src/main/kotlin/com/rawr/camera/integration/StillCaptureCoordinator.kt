@@ -10,7 +10,6 @@ import com.rawr.camera.BuildConfig
 import androidx.core.content.ContextCompat
 import com.rawr.camera.model.CaptureOutputFormat
 import com.rawr.camera.settings.model.MultiframeMergeAlgorithm
-import com.rawr.camera.settings.model.MAX_BURST_FRAMES
 import com.rawr.camera.settings.model.SettingsValues
 import com.rawr.camera.settings.model.StillPath
 import com.rawr.camera.settings.model.activeMultiframeTuning
@@ -191,7 +190,8 @@ class StillCaptureCoordinator(
             "clickElapsedMs=${(workerStartedNs - input.requestedAtNs) / 1e6} monoMs=${System.nanoTime() / 1e6}")
         // Night (from apos-fandango's rawr-xiaomi14u): an armed Night run takes its planned frame count, merged whatever
         // the merge setting (HDR+ Bracketed's darker after-shutter frames and Rexture's long frames sit it out).
-        val nightFrames = com.rawr.camera.night.NightRun.takeFrames()
+        val nightShot = com.rawr.camera.night.NightRun.takeShot()
+        val nightFrames = nightShot?.frames
         val current = try { CaptureRecipe.freezeAssets(application, input.settings) }
             finally { input.releaseAssets() }
             .let { v ->
@@ -203,15 +203,24 @@ class StillCaptureCoordinator(
                         multiframeRextureLongFrame = false,
                         multiframeTuningByLens = v.lastLensId?.let { v.multiframeTuningByLens - it } ?: v.multiframeTuningByLens,
                         multiframeTuning = t.copy(
-                            maxFrames = nightFrames.coerceIn(2, MAX_BURST_FRAMES),
+                            maxFrames = nightFrames.coerceIn(2, 30),
                             mergeAlgorithm = if (t.mergeAlgorithm == MultiframeMergeAlgorithm.HdrPlusBracketed)
-                                MultiframeMergeAlgorithm.HdrPlusQuality else t.mergeAlgorithm
+                                MultiframeMergeAlgorithm.HdrPlusQuality else t.mergeAlgorithm,
+                            // LONG (from apos-fandango's rawr-xiaomi14u): Smooth / Light trails go to his CPU stacker;
+                            // daylight's short Smooth frames are handheld, lined up before averaging.
+                            stackerMerge = when (nightShot?.plan) {
+                                com.rawr.camera.night.NightPlan.Smooth -> if (nightShot?.handheld == true) 11 else 9
+                                com.rawr.camera.night.NightPlan.Trails -> 10
+                                else -> 0
+                            }
                         )
                     )
                 }
             }
             // Flash (from apos-fandango's rawr-xiaomi14u): with multiframe on, native takes a burst of flash-lit frames
             // and merges them (Ed's #202, prepareFlashBurst).
+            // Rawr 17U fork, DRIVE on BRACKET: each photo of a set is one frame at its own exposure, never a merge.
+            .let { v -> if (com.rawr.camera.burst.BurstDrive.bracketShooting) v.copy(experimentalMultiframeEnabled = false) else v }
         input.frozenAssetId = current.selectedUserLutProfileId
         val filmDescription =
             if (current.filmSimEnabled) current.filmSimLook.describeFilm() else null
@@ -226,10 +235,11 @@ class StillCaptureCoordinator(
                 val tuning = current.activeMultiframeTuning
                 preview.prepareExperimentalMultiframe(
                     tuning.zslFrames(), tuning.allPostShutterFrames(),
-                    current.multiframeRextureLongFrame && tuning.mergeAlgorithm == MultiframeMergeAlgorithm.Rexture
+                    current.multiframeRextureLongFrame && tuning.mergeAlgorithm == MultiframeMergeAlgorithm.Rexture,
+                    current.multiframeQuadMerge && tuning.mergeAlgorithm == MultiframeMergeAlgorithm.Rexture
                 ).also { frames ->
                     check(frames >= 0) { "Full-resolution acquisition failed; no replacement capture was submitted" }
-                }.coerceAtMost(MAX_BURST_FRAMES)
+                }.coerceAtMost(90)
             } else {
                 0
             }).also { nightFrameCount = it }

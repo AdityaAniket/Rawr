@@ -23,9 +23,10 @@ struct StripWindow {
 // `balanced`: once the window count is known, shrink the windows to the shortest that still cover the frame with
 // `minOverlap` rows between neighbours (the windows are otherwise as tall as `maxPixels` allows, which re-merges
 // far more overlap than needed when the frame only just exceeds one window).
+// `rowAlign` (a power of two, 2 or more): window starts are multiples of it (quad frames: 4, the colour period).
 inline std::vector<StripWindow> stripWindows(std::uint32_t width, std::uint32_t height, std::uint64_t maxPixels,
                                              std::uint32_t minOverlap = 256, std::uint32_t blendRows = 128,
-                                             bool balanced = false) {
+                                             bool balanced = false, std::uint32_t rowAlign = 2) {
     std::vector<StripWindow> out;
     if (!width || !height) return out;
     // Fits test before the 64-row rounding: a frame whose height is not a
@@ -43,9 +44,9 @@ inline std::vector<StripWindow> stripWindows(std::uint32_t width, std::uint32_t 
     }
     for (std::uint32_t k = 0; k < count; ++k) {
         const std::uint64_t start = std::uint64_t(k) * (height - rows) / (count - 1);
-        out.push_back({std::uint32_t(start) & ~1u, rows, 0, 0, 0});
+        out.push_back({std::uint32_t(start) & ~(rowAlign - 1u), rows, 0, 0, 0});
     }
-    out.back().y0 = height - rows;  // even: height and rows are
+    out.back().y0 = height - rows;  // aligned when height is: rows are a multiple of 64
     // Blend band centred in each overlap.
     for (std::size_t k = 1; k < out.size(); ++k) {
         const std::uint32_t overlapBegin = out[k].y0, overlapEnd = out[k - 1].y0 + rows;

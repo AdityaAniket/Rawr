@@ -12,6 +12,11 @@
 #include "color/ColorMath.h"
 #include "color/WhiteBalance.h"
 #include "geometry/CfaPattern.h"
+#include "imaging/CfaRemosaic.h"
+#include "imaging/QuadConvert.h"
+#include "imaging/QuadDisparity.h"
+#include "imaging/QuadGainField.h"
+#include "imaging/QuadHotPixel.h"
 #include "renderer/DngSource.h"
 #include "vk_test_common.hpp"
 #include "RextureStageObserver.h"
@@ -472,6 +477,21 @@ struct TuneOpts {
     bool rextureFullDetailStep = false;
     bool rextureMovingRestore = true;   // --rexture-moving 0|1 (moving-texture restore, on by default)
     bool rextureShadowWeighting = false;
+    // Quad (2x2 block CFA) input, experimental: frames get the app's gain field (fitted on frame 0) and disparity
+    // correction, then "detail"/"detailplus" remosaic every frame to Bayer (the app's burst path) while "direct"
+    // merges the quad frames as they are, with the reference remosaiced by --quad-fallback as the Bayer base.
+    std::string quad;                        // ""|direct|detail|detailplus
+    std::string quadFallback = "detailplus"; // detail|detailplus
+    std::string quadHotOrder = "after";      // --quad-hot-order before|after: hot pixel repair vs the disparity correction
+    std::string quadHotSteady = "count";     // --quad-hot-steady count|mean: how weak steady defects are found
+    int quadHotMin = 0;                      // --quad-hot-min N: frames a steady defect must be listed in (0: max(3, N/4))
+    float quadHotRelaxed = 4.0f;             // --quad-hot-relaxed S: sigmas of the relaxed per-frame test (count)
+    bool quadDisparity = true;               // --quad-disparity 0: skip the per-position disparity correction
+    bool quadPre = true;                     // --quad-pre 0: frames are already corrected (app RZSL dump)
+    int quadHot = -1;                        // --quad-hot 0|1: repair hot/dead quad pixels (default: on for direct only)
+    std::string crop;                        // "X,Y,W,H" (multiples of 4): raw-pixel inputs only, a test window
+    std::string writeRawburst;               // --write-rawburst DIR: the frames after the quad preprocessing (and, for
+                                             // --quad direct, base.raw16 = the Bayer base) for rexture_device_check; no merge
     rawr::raw_merge_hdrplus_gpu::Config hdrplus{};
 };
 
@@ -716,6 +736,23 @@ int replay(const std::string& path, const std::filesystem::path& outputDir, cons
                                : rawr::zsl_container::readBundle(path);
     const double loadMs = std::chrono::duration<double, std::milli>(Clock::now() - loadBegin).count();
     if (bundle.frames.size() < 2) throw std::runtime_error("bundle needs at least two frames");
+    if (!tune.crop.empty()) {
+        if (!isRawPixels) throw std::invalid_argument("--crop needs raw-pixel input");
+        std::uint32_t c[4];
+        if (std::sscanf(tune.crop.c_str(), "%u,%u,%u,%u", &c[0], &c[1], &c[2], &c[3]) != 4 || (c[0] | c[1] | c[2] | c[3]) & 3u)
+            throw std::invalid_argument("--crop X,Y,W,H with multiples of 4");
+        for (auto& f : bundle.frames) {
+            if (c[0] + c[2] > f.width || c[1] + c[3] > f.height) throw std::invalid_argument("--crop outside the frame");
+            const auto* src = reinterpret_cast<const std::uint16_t*>(f.gpuPacket.data());
+            std::vector<std::uint8_t> out(std::size_t(c[2]) * c[3] * 2u);
+            auto* dst = reinterpret_cast<std::uint16_t*>(out.data());
+            for (std::uint32_t y = 0; y < c[3]; ++y)
+                std::memcpy(dst + std::size_t(y) * c[2], src + std::size_t(c[1] + y) * f.width + c[0], c[2] * 2u);
+            f.gpuPacket.swap(out);
+            f.width = c[2];
+            f.height = c[3];
+        }
+    }
     const auto width = bundle.frames.front().width;
     const auto height = bundle.frames.front().height;
     for (const auto& frame : bundle.frames)
@@ -743,6 +780,147 @@ int replay(const std::string& path, const std::filesystem::path& outputDir, cons
     metadata.reserve(bundle.frames.size());
 
     const auto decodeBegin = Clock::now();
+    // Quad preprocessing (host, as the app's CPU path): field from frame 0, disparity, optional remosaic.
+    const bool quadMode = !tune.quad.empty();
+    if (quadMode && !isRawPixels) throw std::invalid_argument("--quad needs raw-pixel input (dng: or rawburst:)");
+    std::size_t quadRefHint = bundle.frames.size() / 2;
+    if (!tune.reference.empty() && std::isdigit(static_cast<unsigned char>(tune.reference[0])))
+        quadRefHint = std::stoul(tune.reference);
+    else if (quadMode && tune.reference != "middle")
+        throw std::invalid_argument("--quad needs --reference N or middle (the Bayer base is built during decode)");
+    std::vector<std::uint16_t> quadBaseHost;
+    rawrcam::imaging::QuadGainField quadField{};
+    const auto quadThreads = std::max(1u, std::thread::hardware_concurrency());
+    // Pass 1: gain field on every frame (and, for --quad-hot-steady mean, the burst mean for weak steady hot pixels).
+    // Then per frame: disparity and hot pixel repair (order: --quad-hot-order before|after the disparity correction).
+    // Steady defects: "count" = pixels a relaxed per-frame test lists in at least half the frames (the app's way: no
+    // frame-sized buffer), repaired in every frame afterwards; "mean" = the strict test on the burst mean.
+    const bool quadHot = quadMode && (tune.quadHot == 1 || (tune.quadHot < 0 && tune.quad == "direct"));
+    const bool hotAfter = tune.quadHotOrder != "before";
+    const bool steadyMean = tune.quadHotSteady == "mean";
+    std::vector<float> quadMean;
+    float quadBlack = 0.0f;
+    double hotMs = 0.0;
+    for (std::size_t fi = 0; quadMode && fi < bundle.frames.size(); ++fi) {
+        auto& frame = bundle.frames[fi];
+        const auto meta = frameMetadata(frame.metadata);
+        const float black = meta.blackLevelPhysicalRggb[0];
+        auto* raw = reinterpret_cast<std::uint16_t*>(frame.gpuPacket.data());
+        if (!tune.quadPre) break;
+        if (fi == 0) quadField = rawrcam::imaging::fitQuadGainField(raw, width, height, black, meta.effectiveWhiteLevel, quadThreads);
+        if (quadField.active) rawrcam::imaging::applyQuadGainField(raw, width, height, black, quadField, quadThreads);
+        if (!quadHot || !steadyMean) continue;
+        const auto meanBegin = Clock::now();
+        if (quadMean.empty()) quadMean.assign(std::size_t(width) * height, 0.0f), quadBlack = black;
+        const float inv = 1.0f / float(bundle.frames.size());
+        for (std::size_t i = 0; i < quadMean.size(); ++i) quadMean[i] += float(raw[i]) * inv;
+        hotMs += std::chrono::duration<double, std::milli>(Clock::now() - meanBegin).count();
+    }
+    std::vector<std::uint32_t> steadyHot;
+    if (quadHot && steadyMean) {
+        const auto steadyBegin = Clock::now();
+        steadyHot = rawrcam::imaging::findQuadHotPixels(quadMean.data(), width, height, quadBlack, quadField.noiseSlope,
+                                                       quadField.noiseFloor, 1.0f / float(bundle.frames.size()), quadThreads);
+        std::vector<float>().swap(quadMean);
+        hotMs += std::chrono::duration<double, std::milli>(Clock::now() - steadyBegin).count();
+        std::cerr << "quad_hot steady=" << steadyHot.size() << '\n';
+    }
+    std::vector<std::vector<std::uint32_t>> relaxedLists;
+    rawrcam::imaging::QuadHotOptions relaxed;
+    relaxed.sigmas = tune.quadHotRelaxed;
+    for (std::size_t fi = 0; quadMode && tune.quadPre && fi < bundle.frames.size(); ++fi) {
+        auto& frame = bundle.frames[fi];
+        const auto meta = frameMetadata(frame.metadata);
+        const float black = meta.blackLevelPhysicalRggb[0];
+        auto* raw = reinterpret_cast<std::uint16_t*>(frame.gpuPacket.data());
+        const auto order = bundle.cfa & 3u;
+        const auto repair = [&] {
+            const auto ownBegin = Clock::now();
+            const auto own = rawrcam::imaging::findQuadHotPixels(raw, width, height, black, quadField.noiseSlope,
+                                                                 quadField.noiseFloor, 1.0f, quadThreads);
+            if (!steadyMean)
+                relaxedLists.push_back(rawrcam::imaging::findQuadHotPixels(raw, width, height, black, quadField.noiseSlope,
+                                                                           quadField.noiseFloor, 1.0f, quadThreads, relaxed));
+            std::vector<std::uint32_t> all;
+            std::set_union(steadyHot.begin(), steadyHot.end(), own.begin(), own.end(), std::back_inserter(all));
+            rawrcam::imaging::repairQuadPixels(raw, width, all);
+            hotMs += std::chrono::duration<double, std::milli>(Clock::now() - ownBegin).count();
+            std::cerr << "quad_hot frame=" << fi << " own=" << own.size() << " relaxed="
+                      << (steadyMean ? 0 : relaxedLists.back().size()) << '\n';
+        };
+        if (quadHot && !hotAfter) repair();
+        if (tune.quadDisparity)
+            rawrcam::imaging::correctQuadDisparity(raw, width, height, order, black, quadField.noiseSlope,
+                                                   quadField.noiseFloor, quadThreads);
+        if (quadHot && hotAfter) repair();
+    }
+    if (quadHot && !steadyMean && tune.quadPre) {
+        const auto steadyBegin = Clock::now();
+        steadyHot = rawrcam::imaging::steadyQuadDefects(
+            relaxedLists, tune.quadHotMin > 0 ? std::uint32_t(tune.quadHotMin)
+                                              : std::max<std::uint32_t>(3u, std::uint32_t(bundle.frames.size() + 3) / 4u));
+        for (auto& frame : bundle.frames)
+            rawrcam::imaging::repairQuadPixels(reinterpret_cast<std::uint16_t*>(frame.gpuPacket.data()), width, steadyHot);
+        hotMs += std::chrono::duration<double, std::milli>(Clock::now() - steadyBegin).count();
+        std::cerr << "quad_hot steady=" << steadyHot.size() << '\n';
+    }
+    if (quadHot) std::cerr << "quad_hot_ms=" << hotMs << '\n';
+    // Pass 2: repair the defects, then remosaic (or keep quad and build the Bayer base).
+    for (std::size_t fi = 0; quadMode && fi < bundle.frames.size(); ++fi) {
+        auto& frame = bundle.frames[fi];
+        const auto meta = frameMetadata(frame.metadata);
+        const float black = meta.blackLevelPhysicalRggb[0];
+        const float white = meta.effectiveWhiteLevel;
+        auto* raw = reinterpret_cast<std::uint16_t*>(frame.gpuPacket.data());
+        const auto order = bundle.cfa & 3u;
+        const auto quadBegin = Clock::now();
+        (void)white;
+        const auto remosaic = [&](const std::string& quality, std::uint16_t* data) {
+            std::vector<std::uint16_t> quadCopy;
+            if (quality == "detailplus") quadCopy.assign(data, data + std::size_t(width) * height);
+            rawrcam::imaging::remosaicBlockCfa(data, width, height, 2, order, quadThreads,
+                                               rawrcam::imaging::CfaRemosaicQuality::Detail, 1.0f, black);
+            if (quality != "detailplus") return;
+            std::vector<std::uint16_t> out(quadCopy.size());
+            rawrcam::imaging::quadConvert(quadCopy.data(), data, out.data(), width, height, order, black,
+                                          quadField.noiseSlope, quadField.noiseFloor, quadThreads);
+            std::memcpy(data, out.data(), out.size() * sizeof(std::uint16_t));
+        };
+        if (tune.quad == "direct") {
+            if (fi == quadRefHint) {
+                quadBaseHost.assign(raw, raw + std::size_t(width) * height);
+                remosaic(tune.quadFallback, quadBaseHost.data());
+            }
+        } else remosaic(tune.quad, raw);
+        std::cerr << "quad frame=" << fi << " mode=" << tune.quad << " field=" << int(quadField.active)
+                  << " noise=" << quadField.noiseSlope << ',' << quadField.noiseFloor << " ms="
+                  << std::chrono::duration<double, std::milli>(Clock::now() - quadBegin).count() << '\n';
+    }
+    if (!tune.writeRawburst.empty()) {
+        if (!quadMode) throw std::invalid_argument("--write-rawburst needs --quad");
+        const std::filesystem::path out(tune.writeRawburst);
+        std::filesystem::create_directories(out);
+        const auto writeBytes = [&](const std::filesystem::path& file, const void* data, std::size_t bytes) {
+            std::ofstream f(file, std::ios::binary | std::ios::trunc);
+            f.write(static_cast<const char*>(data), static_cast<std::streamsize>(bytes));
+            if (!f) throw std::runtime_error("cannot write " + file.string());
+        };
+        for (std::size_t fi = 0; fi < bundle.frames.size(); ++fi) {
+            char name[32];
+            std::snprintf(name, sizeof(name), "frame_%02zu", fi);
+            const auto& frame = bundle.frames[fi];
+            writeBytes(out / (std::string(name) + ".raw16"), frame.gpuPacket.data(), std::size_t(width) * height * 2u);
+            const std::string meta = frame.metadata + "\nrawrReferenceIndex\t" + std::to_string(quadRefHint) + "\n";
+            writeBytes(out / (std::string(name) + ".meta"), meta.data(), meta.size());
+        }
+        if (!quadBaseHost.empty()) writeBytes(out / "base.raw16", quadBaseHost.data(), quadBaseHost.size() * 2u);
+        const std::string info = "width=" + std::to_string(width) + "\nheight=" + std::to_string(height) + "\ncfa=" +
+                                 std::to_string(bundle.cfa & 3u) + "\nframes=" + std::to_string(bundle.frames.size()) + "\n";
+        writeBytes(out / "bundle.txt", info.data(), info.size());
+        std::cerr << "wrote rawburst " << out << " frames=" << bundle.frames.size() << " ref=" << quadRefHint
+                  << " base=" << (quadBaseHost.empty() ? 0 : 1) << '\n';
+        return 0;
+    }
     for (auto& frame : bundle.frames) {
         images.push_back(vktest::mkImg(context.pd, context.dev, width, height, VK_FORMAT_R16_UINT,
                                       VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT));
@@ -827,7 +1005,10 @@ int replay(const std::string& path, const std::filesystem::path& outputDir, cons
         return out;
     }();
     const auto middleIndex = static_cast<std::uint32_t>(burst.size() / 2);
-    if (tune.reference == "middle") {
+    if (!tune.reference.empty() && std::isdigit(static_cast<unsigned char>(tune.reference[0]))) {
+        originalRef = std::stoul(tune.reference);
+        std::cerr << "reference_source=numeric ref=" << originalRef << '\n';
+    } else if (tune.reference == "middle") {
         originalRef = burst.size() / 2;
         std::cerr << "reference_source=middle_override ref=" << originalRef << '\n';
     } else if (tune.reference == "sharpest") {
@@ -1022,6 +1203,31 @@ int replay(const std::string& path, const std::filesystem::path& outputDir, cons
     coordinator.setRextureFullDetailStep(tune.rextureFullDetailStep);
     coordinator.setRextureMovingRestore(tune.rextureMovingRestore);
     coordinator.setRextureShadowWeighting(tune.rextureShadowWeighting);
+    vktest::Img quadBaseImage{};
+    if (tune.quad == "direct") {
+        if (originalRef != quadRefHint) throw std::invalid_argument("--quad direct: reference moved after decode");
+        quadBaseImage = vktest::mkImg(context.pd, context.dev, width, height, VK_FORMAT_R16_UINT,
+                                      VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        void* mapped = nullptr;
+        const VkDeviceSize bytes = quadBaseHost.size() * sizeof(std::uint16_t);
+        vktest::ck(vkMapMemory(context.dev, packetBuffer.m, 0, bytes, 0, &mapped), "map quad base");
+        std::memcpy(mapped, quadBaseHost.data(), bytes);
+        vkUnmapMemory(context.dev, packetBuffer.m);
+        commands.submit(context.q, [&](VkCommandBuffer command) {
+            imageBarrier(command, quadBaseImage.i, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+                         VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+            VkBufferImageCopy copy{};
+            copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            copy.imageExtent = {width, height, 1};
+            vkCmdCopyBufferToImage(command, packetBuffer.b, quadBaseImage.i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+            imageBarrier(command, quadBaseImage.i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+                         VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        });
+        std::vector<std::uint16_t>().swap(quadBaseHost);
+        coordinator.setRextureQuad(true, quadBaseImage.v);
+        std::cerr << "quad_direct base=" << tune.quadFallback << " ref=" << originalRef << '\n';
+    }
 #ifdef RAWR_HAVE_ALIGN_CPU
     std::unique_ptr<CpuAlignFeed> cpuFeed;
     std::vector<std::vector<std::uint16_t>> cpuHostRaw;   // the feed reads these for the whole run
@@ -1096,7 +1302,6 @@ int replay(const std::string& path, const std::filesystem::path& outputDir, cons
     if (!tune.exportMergedDng.empty()) {
         // The app's merged-DNG path: project_cfa_u16 from the R32F CFA plane
         // with the 16-bit code scale, black/white tags scaled to match.
-        if (!result.cfaImage) throw std::invalid_argument("--export-merged-dng requires an HDR+ merge");
         rawr::raw_multiframe_output::MultiframeOutputAdapter adapter;
         adapter.initialize(context.pd, context.dev, context.qf,
                            [&](const VkSubmitInfo& info, VkFence fence) {
@@ -1109,8 +1314,10 @@ int replay(const std::string& path, const std::filesystem::path& outputDir, cons
         projection.whiteLevel = refMeta.effectiveWhiteLevel;
         projection.cfa = bundle.cfa;
         projection.codeScale = rawr::raw_multiframe_output::sixteenBitCodeScale(projection.whiteLevel);
-        projection.sourceIsCfaR32f = true;
-        const auto packed = adapter.projectMerged(result.cfaImage, result.cfaView, projection);
+        // Rexture has no CFA plane: the app samples its RGB output at the CFA sites (MfsrCaptureJob projectMerged).
+        projection.sourceIsCfaR32f = result.cfaView != VK_NULL_HANDLE;
+        const auto packed = projection.sourceIsCfaR32f ? adapter.projectMerged(result.cfaImage, result.cfaView, projection)
+                                                       : adapter.projectMerged(result.output, result.outputView, projection);
         std::vector<std::uint16_t> codes(std::size_t(width) * height);
         for (std::uint32_t y = 0; y < height; ++y)
             std::memcpy(codes.data() + std::size_t(y) * width, packed.pixels.data() + std::size_t(y) * packed.rowStrideBytes,
@@ -1351,6 +1558,7 @@ int replay(const std::string& path, const std::filesystem::path& outputDir, cons
     coordinator.reset();
     decoder.reset();
     for (auto& image : images) vktest::delImg(context.dev, image);
+    if (quadBaseImage.i != VK_NULL_HANDLE) vktest::delImg(context.dev, quadBaseImage);
     vktest::delBuf(context.dev, packetBuffer);
     commands.reset();
     vktest::delCtx(context);
@@ -1415,6 +1623,17 @@ int main(int argc, char** argv) {
             else if (a == "--export-dng") { tune.exportDng = need(a.c_str()); tune.dumpAllSingles = true; }
             else if (a == "--reference") tune.reference = need(a.c_str());
             else if (a == "--merge") tune.mergeAlgorithm = need(a.c_str());
+            else if (a == "--quad") tune.quad = need(a.c_str());
+            else if (a == "--quad-fallback") tune.quadFallback = need(a.c_str());
+            else if (a == "--crop") tune.crop = need(a.c_str());
+            else if (a == "--write-rawburst") tune.writeRawburst = need(a.c_str());
+            else if (a == "--quad-disparity") tune.quadDisparity = std::stoi(need(a.c_str())) != 0;
+            else if (a == "--quad-pre") tune.quadPre = std::stoi(need(a.c_str())) != 0;
+            else if (a == "--quad-hot") tune.quadHot = std::stoi(need(a.c_str()));
+            else if (a == "--quad-hot-order") tune.quadHotOrder = need(a.c_str());
+            else if (a == "--quad-hot-steady") tune.quadHotSteady = need(a.c_str());
+            else if (a == "--quad-hot-min") tune.quadHotMin = std::stoi(need(a.c_str()));
+            else if (a == "--quad-hot-relaxed") tune.quadHotRelaxed = std::stof(need(a.c_str()));
             else if (a == "--dump-stages") tune.dumpStages = need(a.c_str());
             else if (a == "--rexture-strip-rows")   // test: the output must not depend on the grain pass's strip height
                 rawr::raw_gpu_pipeline::RextureRecorder::setStripRowsForTesting(std::uint32_t(std::stoul(need(a.c_str()))));
@@ -1439,8 +1658,15 @@ int main(int argc, char** argv) {
         if (tune.rextureShadowWeighting && tune.mergeAlgorithm != "rexture")
             throw std::invalid_argument("--rexture-shadow-weighting needs --merge rexture");
         if (tune.reference != "recorded" && tune.reference != "middle" && tune.reference != "sharpest" &&
-            tune.reference != "darkest")
-            throw std::invalid_argument("reference must be recorded, middle, sharpest, or darkest");
+            tune.reference != "darkest" &&
+            !(!tune.reference.empty() && tune.reference.find_first_not_of("0123456789") == std::string::npos))
+            throw std::invalid_argument("reference must be recorded, middle, sharpest, darkest, or a frame index");
+        if (!tune.quad.empty() && tune.quad != "direct" && tune.quad != "detail" && tune.quad != "detailplus")
+            throw std::invalid_argument("--quad must be direct, detail, or detailplus");
+        if (tune.quadFallback != "detail" && tune.quadFallback != "detailplus")
+            throw std::invalid_argument("--quad-fallback must be detail or detailplus");
+        if (tune.quad == "direct" && (tune.mergeAlgorithm != "rexture" || tune.maxFrames != 0))
+            throw std::invalid_argument("--quad direct needs --merge rexture and all frames");
         if (tune.repeat < 1 || tune.repeat > 100) throw std::invalid_argument("repeat must be 1..100");
         if (tune.maxFrames != 0 && (tune.maxFrames < 4 || tune.maxFrames > 30))
             throw std::invalid_argument("max-frames must be 4..30");

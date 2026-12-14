@@ -231,8 +231,10 @@ void SessionEngine::setPersistentEngineEnabled(bool enabled) {
     capture_.multiframe().setPersistentEngineEnabled(enabled);
     LOGI("PERSISTENT_ENGINE enabled=%s", enabled ? "true" : "false");
 }
-uint32_t SessionEngine::prepareExperimentalMultiframe(uint32_t maxFrames, uint32_t longFrames, bool rextureLongFrame) {
-    LOGI("MULTIFRAME_PREPARE maxFrames=%u longFrames=%u rextureLong=%d", maxFrames, longFrames, rextureLongFrame ? 1 : 0);
+uint32_t SessionEngine::prepareExperimentalMultiframe(uint32_t maxFrames, uint32_t longFrames, bool rextureLongFrame,
+                                                     bool quadMerge) {
+    LOGI("MULTIFRAME_PREPARE maxFrames=%u longFrames=%u rextureLong=%d quad=%d", maxFrames, longFrames,
+         rextureLongFrame ? 1 : 0, quadMerge ? 1 : 0);
     // HDR+ Bracketed: when the shutter/gain limits would leave the long
     // frames too dark to help (they would be skipped), freeze their slots as
     // burst frames instead. Checked outside mu_ like other camera calls.
@@ -262,7 +264,7 @@ uint32_t SessionEngine::prepareExperimentalMultiframe(uint32_t maxFrames, uint32
             LOGI("MULTIFRAME_FULL_SIZE_SINGLE limit=%u", cap);
             return 0u;
         }
-        return prepareFullSizeBurst(cap);
+        return prepareFullSizeBurst(cap, quadMerge);
     }
     // Rawr 17U fork: HDR+ Bracketed (longFrames > 0) plans its own post-shutter frames; Rexture's long frames (Ed's
     // #180, rextureLongFrame) are for Rexture only, so the two never meet.

@@ -89,6 +89,11 @@ jobs:
       # Saves the Gradle cache from every branch (by default only the default branch, main, saves it, so test
       # builds from yuv-probe started each time with an empty Gradle home).
       # Self-hosted: no GitHub cache, the Gradle home stays on the runner.
+      # PANO (OpenCV built once into build/opencv): the kept checkout must not hold OpenCV's sources, whose own
+      # Gradle wrapper fails the wrapper check below. Only the installed libraries stay.
+      - name: Drop OpenCV sources from the kept checkout
+        shell: bash
+        run: rm -rf build/opencv/opencv-* build/opencv/build-* build/opencv/*.tar.gz
       - uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: false

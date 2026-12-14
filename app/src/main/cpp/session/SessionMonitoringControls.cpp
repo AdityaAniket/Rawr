@@ -141,14 +141,9 @@ void SessionEngine::setPipelineDiagnostic(uint32_t mode) {
     LOGI("%s", d.str().c_str());
     appendDiagnostic(d.str());
     if (mode == 0u) {
-        if (realtime_.coordinator().experimentalZeroCopy()) {
-            appendDiagnostic(
-                "RAW_INGRESS_POLICY mode=production ingress=imported_AHB_STORAGE_direct zeroCopy=true");
-        } else {
-            appendDiagnostic(
-                "RAW_INGRESS_POLICY mode=production bridge=vkCmdCopyImage imported_AHB_TRANSFER_SRC->owned_R16_UINT "
-                "zeroCopy=false reason=experimental_zero_copy_disabled");
-        }
+        appendDiagnostic(
+            "RAW_INGRESS_POLICY mode=production bridge=vkCmdCopyImage imported_AHB_TRANSFER_SRC->owned_R16_UINT "
+            "zeroCopy=false reason=direct_storage_access_corrupt_on_target");
     } else if (mode == 10u) {
         appendDiagnostic(
             "RAW_INGRESS_POLICY mode=diagnostic_direct imported_AHB_STORAGE->raw_preview zeroCopy=true "

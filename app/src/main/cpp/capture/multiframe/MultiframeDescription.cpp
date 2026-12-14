@@ -44,7 +44,14 @@ std::string buildParametersBlock(const MultiframeTuningView& tuning, const Multi
         mp << std::fixed << std::setprecision(1) << megapixels;
         out << "- Output: " << outWidth << 'x' << outHeight << " (" << scale.str() << "x, ~" << mp.str() << " MP)\n";
     }
-    if (tuning.mergeAlgorithm == 4u) {
+    if (tuning.mergeAlgorithm == 9u) {
+        out << "- Merge: Long exposure, Smooth (frames averaged without alignment, hot pixels from the run)\n";
+    } else if (tuning.mergeAlgorithm == 10u) {
+        out << "- Merge: Long exposure, Light trails (each pixel's brightest moment where something passed, else the "
+               "average; no alignment; hot pixels from the run)\n";
+    } else if (tuning.mergeAlgorithm == 11u) {
+        out << "- Merge: Long exposure, Smooth handheld (frames aligned to the middle one, then averaged)\n";
+    } else if (tuning.mergeAlgorithm == 4u) {
         out << "- Merge: Rexture (kernel-regression merge of the whole burst; base = best of the last 0.25 s)\n";
     } else if (tuning.mergeAlgorithm == 3u) {
         const auto f3 = [](float v) {

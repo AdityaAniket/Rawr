@@ -1,3 +1,4 @@
+#include "pipeline/BracketPreview.h"
 #include "pipeline/FrameSubmitCoordinator.h"
 #include "pipeline/RingFillPolicy.h"
 
@@ -1296,6 +1297,24 @@ float FrameSubmitCoordinator::previewPostGain(const rawrcam::metadata::FrameMeta
     const float gain = lifecyclePort_.postGainFor(metadata);
     const double exposure = double(metadata.exposureTimeNs) * double(metadata.sensitivity);
     if (!(exposure > 0.0)) return gain;
+    // Bracket preview, from apos-fandango's rawr-xiaomi14u (BracketPreview.h): while a frame of the set is held, the
+    // viewfinder at that frame's exposure, its gain frozen at the press, so the picture shows the frame darker or
+    // brighter instead of being brought back to the meter's brightness (the repeating seed stays as it was).
+    {
+        const float previewEv = x14u::bracketPreviewEv().load(std::memory_order_relaxed);
+        const bool untagged = !metadata.optimizedStillRequestId || *metadata.optimizedStillRequestId == 0;
+        if (untagged && std::isfinite(previewEv)) {
+            if (!(bracketPreviewRefExposure_ > 0.0)) {
+                bracketPreviewRefExposure_ = lastRepeatingExposure_ > 0.0 ? lastRepeatingExposure_ : exposure;
+                bracketPreviewRefGain_ = lastRepeatingExposure_ > 0.0 ? lastRepeatingGain_ : gain;
+                LOGI("BRACKET_PREVIEW_START refExposureIso=%.0f refGain=%.3f", bracketPreviewRefExposure_ / 1000.0,
+                     double(bracketPreviewRefGain_));
+            }
+            const double wanted = bracketPreviewRefExposure_ * std::exp2(double(previewEv));
+            return std::clamp(float(double(bracketPreviewRefGain_) * wanted / exposure), 0.01f, tonemap::kMaxAePostGain);
+        }
+        if (untagged && bracketPreviewRefExposure_ > 0.0) bracketPreviewRefExposure_ = 0.0;
+    }
     // Rawr 17U fork, LOFIC photo (Paulo, Dec 8): the shutter takes its own exposure on the repeating frames (AE off,
     // ISO 469 0.8 ms -> ISO 50 23 ms here), and once it is given back the camera's AE re-converges for about a second
     // through a cycle of exposures (ISO 350 0.22 ms, 50 2.9 ms, 681 0.22 ms, 397 0.39 ms...) whose preview gain does

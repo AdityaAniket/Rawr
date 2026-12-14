@@ -1,3 +1,4 @@
+#include "video/VideoFilmScale.h"
 #include "capture/ReducedRaw.h"
 #include "capture/single/StillCfaRemosaic.h"
 #include "capture/ReducedRawMetadata.h"
@@ -307,7 +308,7 @@ bool SessionEngine::setSurface(JNIEnv* env, jobject surfaceObj, int displayRotat
 }
 
 bool SessionEngine::setVideoSurface(JNIEnv* env, jobject surfaceObj, uint32_t width, uint32_t height,
-                                    uint32_t bitDepth) {
+                                    uint32_t bitDepth, uint32_t fps) {
     // Reuse a prewarm that is still building instead of building a second copy.
     if (surfaceObj) waitForVideoPrewarmIdle();
     std::lock_guard<std::mutex> lock(mu_);
@@ -334,6 +335,34 @@ bool SessionEngine::setVideoSurface(JNIEnv* env, jobject surfaceObj, uint32_t wi
                                  renderLut ? &*renderLut : nullptr)) {
             restoreFilm();
             return false;
+        }
+        // Rawr 17U fork: film in video - with FILM on, the recording runs the frame through its own Spektrafilm
+        // engine (built here, ~1 s; the recording keeps the tonemap if it fails), with the effects this recording's
+        // size and frame rate can afford (VideoFilmScale.h). Above 30 fps: no film.
+        if (look_.requestedFilmEnabled() && !rawrcam::video::videoFilmAllowed(fps))
+            appendDiagnostic("VIDEO_FILM_OFF fps=" + std::to_string(fps));
+        if (look_.requestedFilmEnabled() && rawrcam::video::videoFilmAllowed(fps)) {
+            const auto extent = videoSession_.extent();
+            const auto filmT0 = std::chrono::steady_clock::now();
+            try {
+                // The engine runs at about 1536x864 (VideoFilmScale brings the film back up to the video's size).
+                const auto look = rawrcam::video::videoFilmLook(look_.filmLook());
+                const auto filmSize = rawrcam::video::videoFilmExtent(extent.width, extent.height, look);
+                bool cached = false;
+                videoSession_.setFilm(takeVideoFilm(look, filmSize.width, filmSize.height, cached), look, fps);
+                appendDiagnostic("VIDEO_FILM_CREATED out=" + std::to_string(extent.width) + "x" +
+                                 std::to_string(extent.height) + " film=" + std::to_string(filmSize.width) + "x" +
+                                 std::to_string(filmSize.height) + " fps=" + std::to_string(fps) +
+                                 " grain=" + std::to_string(look.grainEnabled ? 1 : 0) +
+                                 " dir=" + std::to_string(look.dirCouplersAmount) +
+                                 " diffusion=" + std::to_string(look.cameraDiffusionEnabled ? 1 : 0) +
+                                 " cached=" + std::to_string(cached ? 1 : 0) + " ms=" +
+                                 std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                    std::chrono::steady_clock::now() - filmT0)
+                                                    .count()));
+            } catch (const std::exception& error) {
+                appendDiagnostic(std::string("VIDEO_FILM_CREATE_FAIL ") + error.what());
+            }
         }
         std::array<VkImageView, rawrcam::imaging::kRealtimeFramesInFlight> monitorViews{};
         for (uint32_t i = 0; i < monitorViews.size(); ++i) monitorViews[i] = videoSession_.monitorView(i);
@@ -648,6 +677,7 @@ void SessionEngine::consumeIngress(imaging::FrameIngressQueue::Event event, imag
 }
 
 void SessionEngine::shutdown() {
+    dropVideoFilm();
     videoSession_.stopPrewarm();
     look_.stop();
     cameraControls_.shutdown();
@@ -683,8 +713,70 @@ void SessionEngine::requestVideoPrewarm(uint32_t width, uint32_t height, uint32_
         }
     }
     videoSession_.requestVideoPrewarm(width, height, bitDepth);
+    prewarmVideoFilm(width, height);
 }
-void SessionEngine::releaseVideoProcessing() { videoSession_.releaseVideoProcessing(); }
+void SessionEngine::releaseVideoProcessing() {
+    dropVideoFilm();
+    videoSession_.releaseVideoProcessing();
+}
+
+// Rawr 17U fork: film in video - the engine takes 1-3 s to build; built ahead it is ready when the recording starts.
+void SessionEngine::prewarmVideoFilm(uint32_t width, uint32_t height) {
+    spektrafilm_native::FilmLook look{};
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (!width || !height || !vulkanContext_.device() || !look_.requestedFilmEnabled()) return;
+        look = rawrcam::video::videoFilmLook(look_.filmLook());
+    }
+    const auto size = rawrcam::video::videoFilmExtent(width, height, look);
+    {
+        std::lock_guard<std::mutex> lock(videoFilmMu_);
+        if (videoFilmCache_ && pipeline::PreviewLookController::filmBakeMatches(videoFilmCacheLook_, look) &&
+            videoFilmCacheW_ >= size.width && videoFilmCacheH_ >= size.height)
+            return;
+    }
+    if (videoFilmThread_.joinable()) videoFilmThread_.join();
+    videoFilmThread_ = std::thread([this, look, size] {
+        try {
+            auto engine = look_.createVideoFilm(look, size.width, size.height);
+            std::lock_guard<std::mutex> lock(videoFilmMu_);
+            videoFilmCache_ = std::move(engine);
+            videoFilmCacheLook_ = look;
+            videoFilmCacheW_ = size.width;
+            videoFilmCacheH_ = size.height;
+        } catch (const std::exception& error) {
+            LOGE("VIDEO_FILM_PREWARM_FAIL %s", error.what());
+        }
+    });
+}
+
+std::shared_ptr<spektrafilm_native::SpektraFilm> SessionEngine::takeVideoFilm(
+    const spektrafilm_native::FilmLook& look, uint32_t width, uint32_t height, bool& cached) {
+    if (videoFilmThread_.joinable()) videoFilmThread_.join();
+    {
+        std::lock_guard<std::mutex> lock(videoFilmMu_);
+        if (videoFilmCache_ && pipeline::PreviewLookController::filmBakeMatches(videoFilmCacheLook_, look) &&
+            videoFilmCacheW_ >= width && videoFilmCacheH_ >= height) {
+            cached = true;
+            return videoFilmCache_;
+        }
+    }
+    cached = false;
+    auto engine = look_.createVideoFilm(look, width, height);
+    std::lock_guard<std::mutex> lock(videoFilmMu_);
+    videoFilmCache_ = engine;
+    videoFilmCacheLook_ = look;
+    videoFilmCacheW_ = width;
+    videoFilmCacheH_ = height;
+    return engine;
+}
+
+void SessionEngine::dropVideoFilm() {
+    if (videoFilmThread_.joinable()) videoFilmThread_.join();
+    std::lock_guard<std::mutex> lock(videoFilmMu_);
+    videoFilmCache_.reset();
+    videoFilmCacheW_ = videoFilmCacheH_ = 0;
+}
 void SessionEngine::markVideoPrewarmDirty() { videoSession_.markVideoPrewarmDirty(); }
 void SessionEngine::waitForVideoPrewarmIdle() { videoSession_.waitForVideoPrewarmIdle(); }
 }  // namespace rawrcam::session
@@ -814,7 +906,7 @@ void SessionEngine::observeFullSizeBurstFrame(const rawrcam::metadata::FrameMeta
     }
     fullSize_.arrived.notify_all();
 }
-uint32_t SessionEngine::prepareFullSizeBurst(uint32_t maxFrames) {
+uint32_t SessionEngine::prepareFullSizeBurst(uint32_t maxFrames, bool quadMerge) {
     auto* controller = cameraControls_.controller();
     if (!controller) return 0u;
     // Rawr 17U fork: corner-photo lenses take their own burst (session/SessionCornerBurst.cpp).
@@ -862,6 +954,33 @@ uint32_t SessionEngine::prepareFullSizeBurst(uint32_t maxFrames) {
     const bool reduced = capture::reducedRawRequested(*reducedContext);
     const auto output = reduced ? capture::reducedRawSize(*reducedContext, width, height) : capture::ReducedRawSize{width, height};
     const uint32_t outputWidth = output.width, outputHeight = output.height;
+    // Quad merge: the frames stay quad (gain field, disparity where the lens has it, hot pixels;
+    // capture::quadOutBlockCfaBuffer) for Rexture's quad mode. Only a full-resolution quad lens; anything else
+    // remosaics as before.
+    const bool quadOut = quadMerge && !reduced && !quadHalf && context->cfaBlock == 2u && width % 4u == 0 &&
+                         height % 4u == 0;
+
+    // The merge reads the quad samples themselves: without the per-position gain field the blocks' gain differences
+    // would print as a grid, and the hot pixel tests take their noise model from its fit. So quad merge applies the
+    // gain field whatever the lens's "Correct per-position response". The disparity correction still follows the
+    // lens's own setting (quadDisparity): it is for one lens per 2x2 block, and elsewhere it flattens the blocks along
+    // edges into stair steps the merge keeps. Only this burst's processing sees the forced setting: the frames keep the
+    // lens's own context (reducedContext, taken above). A separate pointer: `context` itself is the session identity
+    // the frame loop compares against.
+    const bool quadDisparity = capture::quadDisparityFor(*context);
+    if (quadMerge)
+        appendDiagnostic("QUAD_MERGE tag=" + std::to_string(tag) + " on=" + (quadOut ? "1" : "0") +
+                         " cfaBlock=" + std::to_string(context->cfaBlock) + " phaseFit=" +
+                         (context->photoPhaseFit ? "1" : "0") + " disparity=" + (quadDisparity ? "1" : "0") +
+                         " reduced=" + (reduced ? "1" : "0") + " half=" + (quadHalf ? "1" : "0"));
+    rawrcam::metadata::CameraContextMetadataPtr quadContext = context;
+    if (quadOut && !context->photoPhaseFit) {
+        auto corrected = std::make_shared<rawrcam::metadata::CameraContextMetadata>(*context);
+        corrected->photoPhaseFit = true;
+        quadContext = std::move(corrected);
+    }
+    // Per kept frame: the relaxed hot pixel test's pixels (steady defects are those listed in enough frames).
+    std::vector<std::vector<uint32_t>> quadCandidates;
     auto journal = std::make_shared<capture::persistence::AcquiredRawJournal>(
         filesDir_, size_t(outputWidth) * outputHeight * sizeof(uint16_t), count);
     // Camera frames the GPU reads in place (zero copy) stay leased until their slot is collected. Declared
@@ -928,7 +1047,7 @@ uint32_t SessionEngine::prepareFullSizeBurst(uint32_t maxFrames) {
     }};
     bool zeroCopy = fullResZeroCopyEnabled();  // off for the rest of the burst after a refusal
     // Debug check of one zero-copy frame against the copy path, compared once the burst is in.
-    const bool verifyPending = zeroCopy && fullResZeroCopyVerify();
+    const bool verifyPending = zeroCopy && fullResZeroCopyVerify() && !quadOut;
     struct ZeroCopyVerify {
         uint32_t frame = 0;
         bool copied = false;
@@ -1158,7 +1277,7 @@ uint32_t SessionEngine::prepareFullSizeBurst(uint32_t maxFrames) {
         // Rawr 17U fork: a quad "half" lens (50>25 Q) takes this path too, its remosaiced frame then going to the
         // Bayer reducer below instead of the journal: no CPU copy of the camera frame, no upload for the remosaic.
         if (zeroCopy && (quadHalf || (overlapWrites && !reducer)) && gpuRemosaic && context->cfaBlock > 1u &&
-            (gainField.has_value() || !(context->photoPhaseFit && context->cfaBlock == 2u)) && lease.fence() < 0 &&
+            (gainField.has_value() || !(quadContext->photoPhaseFit && context->cfaBlock == 2u)) && lease.fence() < 0 &&
             imaging::rawPixelFormatOf(lease.image()) == imaging::RawPixelFormat::Raw16 &&
             capture::BlockRemosaicGpu::supports(context->cfaBlock, capture::photoRemosaicQuality(*context))) {
             const auto sampled = imaging::sampleFullSizeBinnedCorner(
@@ -1186,16 +1305,23 @@ uint32_t SessionEngine::prepareFullSizeBurst(uint32_t maxFrames) {
                 std::vector<uint8_t>().swap(packedBuffers[writeSeq & 1u]);
                 zeroCopyBegin = std::chrono::steady_clock::now();
                 const auto quality = capture::photoRemosaicQuality(*context);
-                const bool disparity = capture::quadDisparityFor(*context);
+                const bool disparity = quadDisparity;
                 const auto& black = frames.back().metadata.blackLevelPhysicalRggb;
+                std::vector<uint32_t> candidates;
+                capture::BlockRemosaicGpu::QuadOut quadOutRun;
+                quadOutRun.candidates = &candidates;
                 try {
                     gpuRemosaic->runImported(lease.ahb(), sampled->rowStrideBytes, writeSeq & 1u, context->cfaBlock,
                                              context->rawPreviewCfa, quality,
                                              0.25f * (black[0] + black[1] + black[2] + black[3]),
                                              gainField ? &*gainField : nullptr, disparity,
-                                             capture::photoThinStage(*context));
+                                             capture::photoThinStage(*context), quadOut ? &quadOutRun : nullptr);
                 } catch (const std::exception& e) {
                     error = e.what();
+                }
+                if (error.empty() && quadOut) {
+                    quadCandidates.resize(frames.size());
+                    quadCandidates.back() = std::move(candidates);
                 }
                 if (error.empty()) {
                     costs[index].remosaic = msSince(zeroCopyBegin);
@@ -1365,12 +1491,27 @@ uint32_t SessionEngine::prepareFullSizeBurst(uint32_t maxFrames) {
                     }
                 }
                 // Ed's #164: white level and the quad per-position gain field (fitted on the first frame).
-                [[maybe_unused]] const bool onGpu = capture::remosaicBlockCfaBuffer(
-                    packed, width, height, *context, frames.back().metadata.blackLevelPhysicalRggb, gpuRemosaic.get(),
-                    frames.back().metadata.effectiveWhiteLevel, &gainField);
+                // Ed's #214: a quad merge keeps the frame quad (gain field, disparity and hot pixels corrected).
+                bool onGpu = false;
+                if (quadOut) {
+                    std::vector<uint32_t> candidates;
+                    onGpu = capture::quadOutBlockCfaBuffer(packed, width, height, *quadContext,
+                                                           frames.back().metadata.blackLevelPhysicalRggb, gpuRemosaic.get(),
+                                                           frames.back().metadata.effectiveWhiteLevel, &gainField,
+                                                           &candidates, quadDisparity);
+                    quadCandidates.resize(frames.size());
+                    quadCandidates.back() = std::move(candidates);
+                } else {
+                    onGpu = capture::remosaicBlockCfaBuffer(packed, width, height, *context,
+                                                            frames.back().metadata.blackLevelPhysicalRggb, gpuRemosaic.get(),
+                                                            frames.back().metadata.effectiveWhiteLevel, &gainField);
+                }
                 CAPTURE_DEBUG_LOG("FULLRES_REMOSAIC tag=%llu frame=%u block=%u quality=%s gpu=%d",
                                   static_cast<unsigned long long>(tag), index + 1, context->cfaBlock,
-                                  capture::remosaicQualityName(capture::photoRemosaicQuality(*context)), onGpu ? 1 : 0);
+                                  quadOut ? "quad-out"
+                                          : capture::remosaicQualityName(capture::photoRemosaicQuality(*context)),
+                                  onGpu ? 1 : 0);
+                (void)onGpu;
             }
             costs[index].remosaic = msSince(remosaicBegin);
         }
@@ -1378,6 +1519,38 @@ uint32_t SessionEngine::prepareFullSizeBurst(uint32_t maxFrames) {
     }
     waitWrite(0);
     waitWrite(1);
+    // Quad merge: the steady (weak, always-on) hot pixels are those the relaxed test listed in enough frames; they are
+    // repaired in every journaled frame, a block at a time in the file (no frame comes back into memory).
+    if (quadOut && !frames.empty()) {
+        const auto steadyBegin = std::chrono::steady_clock::now();
+        quadCandidates.resize(frames.size());
+        const auto minFrames = std::max<uint32_t>(3u, (static_cast<uint32_t>(frames.size()) + 3u) / 4u);
+        const auto steady = imaging::steadyQuadDefects(quadCandidates, minFrames);
+        size_t listed = 0, blocks = 0;
+        for (const auto& c : quadCandidates) listed += c.size();
+        try {
+            const uint32_t appended = journal->appended();
+            for (uint32_t k = 0; k < appended && !steady.empty(); ++k)
+                blocks += imaging::repairQuadPixelsBlockwise(
+                    width, steady, [&](uint32_t x0, uint32_t y0, uint16_t* codes, bool write) {
+                        for (uint32_t row = 0; row < 2u; ++row) {
+                            const uint64_t offset = (uint64_t(y0 + row) * width + x0) * sizeof(uint16_t);
+                            if (write)
+                                journal->writeAt(k, offset, codes + 2u * row, 2u * sizeof(uint16_t));
+                            else
+                                journal->readAt(k, offset, codes + 2u * row, 2u * sizeof(uint16_t));
+                        }
+                    });
+        } catch (const std::exception& e) {
+            // The frames are still the per-frame repaired quad samples: merge them without the steady repair.
+            appendDiagnostic("QUAD_MERGE_STEADY_FAILED tag=" + std::to_string(tag) + " error=" + e.what());
+        }
+        char line[200];
+        std::snprintf(line, sizeof line, "QUAD_MERGE_STEADY tag=%llu frames=%zu minFrames=%u listed=%zu steady=%zu blocks=%zu ms=%.1f",
+                      static_cast<unsigned long long>(tag), frames.size(), minFrames, listed, steady.size(), blocks,
+                      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - steadyBegin).count());
+        appendDiagnostic(line);
+    }
     {
         std::string line = "FULL_SIZE_BURST_COSTS tag=" + std::to_string(tag) + " frames(jwait/copy/remosaic/score/append)=";
         for (size_t i = 0; i < costs.size() && i < frames.size() + binnedCorners; ++i) {
@@ -1473,6 +1646,7 @@ uint32_t SessionEngine::prepareFullSizeBurst(uint32_t maxFrames) {
         pending->colors.push_back(f.color);
     }
     pending->acquiredJournal = std::move(journal);
+    pending->quadMerge = quadOut;
     // The sharpest frame just after the press is the base (FrozenBurst::pressWindowBase): the first frames are the
     // closest to the moment, but the press can shake them.
     std::vector<float> scores;

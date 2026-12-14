@@ -700,7 +700,7 @@ bool JpegCaptureWriter::startUltraHdr(std::uint64_t requestId, const void* rgba8
                                       std::uint32_t width, std::uint32_t height, const void* mapRgba8,
                                       std::size_t mapBytes, std::uint32_t mapWidth, std::uint32_t mapHeight,
                                       JpegCaptureContext context) {
-    if (!context.ultraHdr.enabled || isPngSubsampling(context.subsampling)) {
+    if (!context.ultraHdr.enabled) {
         return start(requestId, rgba8, rgbaBytes, width, height, std::move(context));
     }
     if (requestId == 0 || !rgba8 || width == 0 || height == 0 || !mapRgba8 || mapWidth == 0 || mapHeight == 0 ||

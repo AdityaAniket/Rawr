@@ -234,6 +234,8 @@ class InMemoryCaptureScreenController(
             }
 
             is com.rawr.camera.architecture.SetFlashMode, is com.rawr.camera.architecture.StartNight,
+            is com.rawr.camera.architecture.StartBracket,
+            is com.rawr.camera.architecture.PreviewBracketFrame,
             com.rawr.camera.architecture.StopNight -> Unit
         }
     }

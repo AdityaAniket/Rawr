@@ -225,6 +225,10 @@ bool RawVideoWriter::start(int fd, const std::string& headerJson, size_t maxFram
         lastArrivalNs_ = 0;
         skippedAtStart_ = 0;
         fps_ = fps > 0 ? fps : 30;
+        burstEvery_ = 1;
+        burstMax_ = 0;
+        burstKept_ = 0;
+        burstSeen_ = 0;
         keptRows_ = 0;
         cameraGaps_ = cameraMissed_ = 0;
         copyMsTotal_ = copyMsMax_ = 0;
@@ -333,6 +337,17 @@ void RawVideoWriter::offerFrame(AImage* image, AHardwareBuffer* ahb, int acquire
             }
             lastTs_ = timestampNs;
             if (firstTs_ == 0) firstTs_ = timestampNs;
+        }
+        // Photo's BURST drive: 1 frame in burstEvery_, burstMax_ at most.
+        {
+            const uint32_t every = burstEvery_.load(std::memory_order_relaxed);
+            const uint32_t max = burstMax_.load(std::memory_order_relaxed);
+            const uint32_t seen = burstSeen_.fetch_add(1, std::memory_order_relaxed);
+            if (every > 1 && seen % every != 0) return;
+            if (max != 0) {
+                if (burstKept_.load(std::memory_order_relaxed) >= max) return;
+                burstKept_.fetch_add(1, std::memory_order_relaxed);
+            }
         }
         ++received_;
         if (bits == 0) {
@@ -922,7 +937,7 @@ std::string RawVideoWriter::stats() const {
       << ",\"firstFrameNs\":" << firstTs_ << ",\"lastFrameNs\":" << lastTs_
       << ",\"copyMsAvg\":" << (copies_ ? copyMsTotal_ / double(copies_) : 0.0) << ",\"copyMsPeak\":" << copyMsMax_
       << ",\"workers\":" << workerCount_ << ",\"nice\":" << workerNice_ << ",\"perfHint\":" << (hintCreated_ ? 1 : 0)
-      << ",\"viewfinderEvery\":" << vfEvery_.load()
+      << ",\"viewfinderEvery\":" << vfEvery_.load() << ",\"burstKept\":" << burstKept_.load()
       << ",\"currentFps\":" << (seconds > 0 && received_ > 1 ? double(received_ - 1) / seconds : 0.0)
       << ",\"encoderLatencyMs\":" << encodeMsLast_ << ",\"encoderLatencyPeakMs\":" << encodeMsMax_
       << ",\"latencyMsAvg\":" << (encoded_ ? encodeMsTotal_ / double(encoded_) : 0.0)

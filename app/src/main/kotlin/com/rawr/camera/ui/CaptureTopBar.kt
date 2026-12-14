@@ -240,6 +240,21 @@ internal fun CaptureTopBar(
                     }
                 }
             }
+            // Rawr 17U fork: FILM in Video too (a recording runs the film, VideoFilmScale.h). In the Fn row until
+            // moved up with EDIT; Paulo, Dec 13: Video had no way to turn it on, only Photo's key.
+            if (dockSplit) cell("film") {
+                // On, but this video leaves it out: the reason in its place, unlit (LOG / HDR, more than 30 fps, a lens
+                // DCP profile - VideoRecorder's filmWanted).
+                val filmOut = if (state.videoLogEnabled) "LOG" else if (state.videoFps > 30) "30+"
+                    else if (DockDcp.current?.selectedFile != null) "DCP" else null
+                DockToggleCell("FILM", if (!state.filmSimEnabled) "OFF" else filmOut ?: "ON",
+                    state.filmSimEnabled && filmOut == null, o,
+                    onLongClick = {
+                        dockContext.startActivity(com.rawr.camera.settings.SettingsActivity.openIntent(
+                            dockContext, com.rawr.camera.settings.model.SettingsSection.FilmSim))
+                    }
+                ) { if (!videoLocked) dispatch(com.rawr.camera.architecture.ToggleFilmSim) }
+            }
         } else {
             cell("file") {
                 // A DNG-only (200 MP) lens pins the button to DNG; the saved choice returns on other lenses.
@@ -294,6 +309,19 @@ internal fun CaptureTopBar(
             }
             // NIGHT has no flash: no empty slot for it.
             val nightTab by com.rawr.camera.night.NightSettings.modeOn.collectAsState()
+            // Rawr 17U fork: DRIVE, SINGLE or BURST (burst/BurstDrive: a tap on the shutter takes FRAMES frames at FPS
+            // into one .rraw). Not in NIGHT / LONG.
+            val panoTab by com.rawr.camera.pano.PanoMode.on.collectAsState()
+            if (dockSplit && !nightTab && !panoTab) cell("drive") {
+                val burstOn by com.rawr.camera.burst.BurstDrive.on.collectAsState()
+                val intervalOn by com.rawr.camera.burst.BurstDrive.intervalOn.collectAsState()
+                val bracketOn by com.rawr.camera.burst.BurstDrive.bracketOn.collectAsState()
+                DockToggleCell("DRIVE", if (!burstOn) "SINGLE" else if (bracketOn) "BRACKET" else if (intervalOn) "INTERVAL" else "BURST", burstOn, o, onLongClick = {
+                    com.rawr.camera.burst.BurstViewerActivity.open(dockContext)  // a long press: the burst viewer
+                }) {
+                    com.rawr.camera.burst.BurstDrive.toggle()
+                }
+            }
             if (!nightTab) cell("flash") { FlashTopBarButton(state, o) }
             if (dockSplit) {
                 if (!DockLayout.fnShowsLook && !DockLayout.lookUnderFn) cell("look") { DockLookCell(o, dockContext) }

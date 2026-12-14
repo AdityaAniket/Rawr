@@ -9,6 +9,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.exp
+import kotlin.math.min
 import kotlin.math.round
 
 /**
@@ -41,6 +42,10 @@ internal class StabilizerSensor(context: Context) : SensorEventListener {
     // smoothed; NaN until the first gravity reading.
     @Volatile private var level = Float.NaN
     private var levelNanos = 0L
+    // Rawr 17U fork: with Level horizon, the gap between the gravity's roll and the gyro's integrated roll, followed
+    // slowly (~1 s): the turn is the gyro's roll plus this gap, so it levels like the gravity sensor and also takes
+    // out the hand's quick roll, which the gravity reading lags or smooths away (vfilm48). NaN until the first gap.
+    private var levelGap = Float.NaN
 
     private var lastNanos = 0L
     private val angle = FloatArray(3)
@@ -50,17 +55,19 @@ internal class StabilizerSensor(context: Context) : SensorEventListener {
     private var roomCountdown = 0
 
     @Synchronized
-    fun configure(on: Boolean, smoothingSeconds: Float, levelHorizon: Boolean = false) {
+    fun configure(on: Boolean, smoothingSeconds: Float, levelHorizon: Boolean = false, strongZoom: Boolean = false) {
         seconds = smoothingSeconds.coerceAtLeast(.05f)
         val want = on && gyro != null
         if (want != enabled) {
             lastNanos = 0L
             angle.fill(0f); smooth.fill(0f); velocity.fill(0f)
+            levelGap = Float.NaN
         }
         val wantHorizon = want && levelHorizon && gravity != null
         if (wantHorizon && !listeningGravity) {
             level = Float.NaN
             levelNanos = 0L
+            levelGap = Float.NaN
             listeningGravity = manager?.registerListener(this, gravity, 10_000) == true
         } else if (!wantHorizon && listeningGravity) {
             manager?.unregisterListener(this, gravity)
@@ -68,6 +75,7 @@ internal class StabilizerSensor(context: Context) : SensorEventListener {
         }
         horizon = wantHorizon
         runCatching { NativeStabilizer.setLevelHorizon(wantHorizon) }
+        runCatching { NativeStabilizer.setStrongZoom(want && strongZoom) }
         enabled = want
         runCatching { NativeStabilizer.setEnabled(want) }
         StabilizerState.setActive(want)
@@ -124,10 +132,13 @@ internal class StabilizerSensor(context: Context) : SensorEventListener {
         }
         // Device rates to camera axes (x right, y down, z forward in the image).
         val w = floatArrayOf(-event.values[1], -event.values[0], -event.values[2])
-        val alpha = 1f - exp(-dt / seconds)
-        val beta = alpha * alpha / (2f - alpha)
         val shake = FloatArray(3)
         for (i in 0..2) {
+            // Rawr 17U fork: the roll follows the hand faster (at most 0.3 s): only its quick shake is turned out,
+            // and a slow lean goes through as the camera's own move (vfilm49b: with the Strong time constant the
+            // roll to take out reached 2-3 degrees and used the margin the sideways shake needed).
+            val alpha = 1f - exp(-dt / (if (i == 2) min(seconds, .3f) else seconds))
+            val beta = alpha * alpha / (2f - alpha)
             angle[i] += w[i] * dt
             val predicted = smooth[i] + velocity[i] * dt
             val r = angle[i] - predicted
@@ -145,7 +156,12 @@ internal class StabilizerSensor(context: Context) : SensorEventListener {
         clampAxis(2, shake, room[2] * .9f)
         // Levelling: the window turns by the tilt (native turns by -roll), whatever the hand's smoothed roll.
         val tilt = level
-        if (horizon && !tilt.isNaN()) shake[2] = -tilt
+        if (horizon && !tilt.isNaN()) {
+            // The camera's roll from gravity is -tilt (the gyro's angle moves the other way: vfilm48, r = -0.88).
+            val gap = -tilt - angle[2]
+            levelGap = if (levelGap.isNaN()) gap else levelGap + (1f - exp(-dt / 1f)) * (gap - levelGap)
+            shake[2] = angle[2] + levelGap
+        }
         runCatching { NativeStabilizer.push(t, shake[0], shake[1], shake[2], angle[0], angle[1], angle[2]) }
     }
 

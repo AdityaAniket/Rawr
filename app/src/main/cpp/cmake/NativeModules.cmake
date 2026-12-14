@@ -72,13 +72,13 @@ rawrcam_module(diagnostics_logging
     diagnostics/logging/DiagnosticSink.cpp
     diagnostics/logging/RuntimeTraceRecorder.cpp
     diagnostics/logging/FrameAuditWriter.cpp
-    diagnostics/logging/InAppLogBuffer.cpp
 )
 
 rawrcam_module(diagnostics_timing
   DIRECTORY diagnostics/timing
   DEPENDS imaging
   SOURCES
+    diagnostics/logging/InAppLogBuffer.cpp
     diagnostics/timing/GpuTimingTracker.cpp
 )
 
@@ -185,6 +185,7 @@ rawrcam_module(video
   SOURCES
     video/VideoOutput.cpp
     video/VideoPip.cpp
+    video/VideoFilmScale.cpp
     video/VideoFastPath.cpp
     video/VideoProcessingResources.cpp
     video/VideoRecorder.cpp

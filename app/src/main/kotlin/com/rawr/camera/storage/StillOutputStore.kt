@@ -99,7 +99,7 @@ class StillOutputStore(
         recipe: String = "",
         pngOutput: Boolean = false
     ): PreparedCapture? {
-        val base = captureBaseName(wallClockMillis)
+        val base = captureBaseName(wallClockMillis) + CaptureFileNames.takeStillSuffix()  // Rawr 17U fork: PANO / BRACKET tags
         val destination = CaptureSaveLocation.fromId(saveLocationId)
         require(dngEnabled || jpegEnabled)
         val multiframe = multiframeFrames >= 2
@@ -416,8 +416,8 @@ class StillOutputStore(
                 0
             }
         }
-        val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date(wallClockMillis))
-        return if (seq == 0) "RAWR_$stamp" else "RAWR_${stamp}_$seq"
+        val base = CaptureFileNames.baseName(sec * 1000L)
+        return if (seq == 0) base else "${base}_$seq"
     }
 
     private fun prepareFile(displayName: String, mimeType: String, destination: CaptureSaveLocation): PreparedFile? {

@@ -248,8 +248,8 @@ private fun TonemapFixedRow(
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 10.sp,
                                     maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                    style = ViewfinderTextStyle
+                                    style = ViewfinderTextStyle,
+                                    modifier = Modifier.marqueeIfLong()
                                 )
                             }
                         }
@@ -880,8 +880,8 @@ private fun LookCard(top: String, name: String, selected: Boolean, enabled: Bool
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             fontSize = 11.sp,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            style = ViewfinderTextStyle
+            style = ViewfinderTextStyle,
+            modifier = Modifier.marqueeIfLong()
         )
     }
 }

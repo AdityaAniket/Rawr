@@ -282,6 +282,39 @@ internal fun HdrBracketedNotice(active: Boolean, orientation: Orientation, modif
 
 private const val HDR_BRACKETED_NOTICE_MS = 4_000L
 
+/**
+ * Rawr 17U fork: FILM is on in Video but this recording cannot run it - LOG or HDR (a film print is a display look,
+ * the recorder keeps the tonemap) or more than 30 fps (the film does not fit a frame's time). Shown for a moment when
+ * that becomes the case, as the HDR+ Bracketed notice.
+ */
+@Composable
+internal fun FilmNotRecordedNotice(text: String?, orientation: Orientation, modifier: Modifier = Modifier) {
+    var shown by remember { mutableStateOf<String?>(null) }
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(text) {
+        visible = text != null
+        if (text != null) {
+            shown = text
+            kotlinx.coroutines.delay(5_000L)
+            visible = false
+        }
+    }
+    AnimatedVisibility(visible = visible, enter = fadeIn(tween(250)), exit = fadeOut(tween(600)), modifier = modifier) {
+        Text(
+            com.rawr.camera.i18n.tr(shown ?: ""),
+            color = Color.White,
+            fontSize = 13.sp,
+            textAlign = TextAlign.Center,
+            style = ViewfinderTextStyle,
+            modifier = Modifier
+                .uprightInLandscape(orientation)
+                .widthIn(max = 320.dp)
+                .background(Color.Black.copy(alpha = .45f), RoundedCornerShape(12.dp))
+                .padding(horizontal = 14.dp, vertical = 8.dp)
+        )
+    }
+}
+
 /** Shown while the lens's camera never produced a frame and recovery gave up. */
 @Composable
 internal fun LensUnavailableNotice(orientation: Orientation, modifier: Modifier = Modifier) {

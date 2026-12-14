@@ -22,11 +22,13 @@
 #include <thread>
 #include <utility>
 
+#include <rawr/astro_stack/AstroStack.h>
 #include "capture/multiframe/BracketExposure.h"
 #include "capture/multiframe/MergeArenaEstimate.h"
 #include "capture/multiframe/MergedEdgeCrop.h"
 #include "capture/multiframe/MultiframeDescription.h"
 #include "capture/multiframe/MultiframeQueueHelpers.h"
+#include "capture/multiframe/RawBurstUpload.h"
 #include "capture/multiframe/RzslCaptureWriter.h"
 #include "capture/multiframe/StripMerge.h"
 #include "capture/multiframe/mfsr/MergeProcessor.h"
@@ -36,12 +38,12 @@
 #include "capture/single/SingleFrameCaptureContextBuilder.h"
 #include "capture/single/SingleFrameCaptureDevelop.h"
 #include "capture/single/SingleFrameCaptureOutputs.h"
+#include "capture/single/StillCfaRemosaic.h"
 #include "capture/single/StillEdgeCrop.h"
 #include "color/ColorMath.h"
 #include "color/FilmExposure.h"
 #include "color/WhiteBalance.h"
 #include "develop/DevelopContextBuilder.h"
-#include "develop/render/DenoiseProfile.h"
 #include "develop/demosaic/AmazeStillProcessor.h"
 #include "develop/demosaic/DualStillProcessor.h"
 #include "develop/demosaic/RcdStillProcessor.h"
@@ -224,20 +226,29 @@ void MfsrCaptureJob::runStages(Published& published) {
             }
         }
     }
-    const auto strips = job && job->setRowWindow
+    // Rawr 17U fork: LONG mode (Smooth / Light trails), from apos-fandango's rawr-xiaomi14u. His CPU stacker
+    // (native/astro_stack) reads the journal itself: no GPU merge, no strips. 1 average (tripod), 2 lighten (light
+    // trails), 3 average with each frame aligned to the middle one (handheld).
+    const bool stacker = isStackerMerge(work->tuning.mergeAlgorithm) && job && job->readRows;
+    const int motionCombine = work->tuning.mergeAlgorithm == kMergeAlgorithmMotionAverage   ? 1
+                              : work->tuning.mergeAlgorithm == kMergeAlgorithmMotionLighten ? 2
+                              : work->tuning.mergeAlgorithm == kMergeAlgorithmMotionAligned ? 3
+                                                                                            : 0;
+    const auto strips = job && job->setRowWindow && !stacker
                             ? stripWindows(ctx.rawWidth, ctx.rawHeight, stripPixels, 256, 128,
-                                           /*balanced=*/std::strcmp(stripReason, "memory") == 0)
+                                           /*balanced=*/std::strcmp(stripReason, "memory") == 0,
+                                           /*rowAlign=*/work->tuning.quadMerge ? 4u : 2u)
                             : std::vector<StripWindow>{};
     const bool stripMode = strips.size() > 1;
-    const bool jpegRequested = work->jpegRequested && !stripMode;
+    const bool jpegRequested = work->jpegRequested && !stripMode && !stacker;
     const bool wantLinearMergedDng =
-        mergedDng.outputFd.valid() && !stripMode &&
+        mergedDng.outputFd.valid() && !stripMode && !stacker &&
         mergedDng.compression == encoding::dng::DngCompression::Linear16;
     const bool runDevelopPipeline = jpegRequested || wantLinearMergedDng;
     // A frame split only to fit memory (<= 56 MP) still gets its JPEG: the stitched CFA is on the CPU at full size and
     // develops like a single still once the arena is released. Larger frames (vivo 200 MP) stay DNG-only.
     const bool stripJpeg =
-        stripMode && work->jpegRequested && std::uint64_t(ctx.rawWidth) * ctx.rawHeight <= kStripMergePixels;
+        (stripMode || stacker) && work->jpegRequested && std::uint64_t(ctx.rawWidth) * ctx.rawHeight <= kStripMergePixels;
     bool stripJpegPublished = !stripJpeg;
     // Rexture JPEG / Linear DNG from its own RGB (setting "JPEG demosaic: Rexture native").
     const bool nativeRgb = work->tuning.mergeAlgorithm == kMergeAlgorithmRexture && runDevelopPipeline &&
@@ -276,6 +287,10 @@ void MfsrCaptureJob::runStages(Published& published) {
                             : isExposureBracketed(job->metadata) ? bracketLiftEv(job->metadata, job->referenceIndex)
                                                                  : 0.0f;
     const float liftEv = headroomCapture ? 0.0f : dngLiftEv;
+    // Quad merge (FrozenBurst::quadMerge): the journal holds the corrected quad frames, merged as they are; the
+    // reference remosaiced to Bayer (quadMergeBayerBase) is the merge's base view and the base DNG.
+    const bool quadMerge = tuning.quadMerge != 0;
+    std::shared_ptr<std::vector<std::uint8_t>> quadBase;
     auto frozenTonemap = work->frozenTonemap;
     frozenTonemap.exposureEV += liftEv;
     if (liftEv > 0.0f) {
@@ -426,6 +441,12 @@ void MfsrCaptureJob::runStages(Published& published) {
         captured->sourceRowStrideBytes = static_cast<int32_t>(packed.rowStrideBytes);
         captured->sourcePixelStrideBytes = static_cast<int32_t>(sizeof(std::uint16_t));
         captured->metadata = job->referenceMetadata;
+        // LONG (from apos-fandango's rawr-xiaomi14u): the EXIF exposure time is the time the frames cover (editors and
+        // galleries show e.g. "5 s"), not one frame's shutter; short daylight frames come one per 1/30 s at least.
+        if (stacker && !job->frames.empty()) {
+            const std::int64_t frameNs = std::max<std::int64_t>(job->referenceMetadata.exposureTimeNs, 33'333'333);
+            captured->metadata.exposureTimeNs = frameNs * static_cast<std::int64_t>(job->frames.size());
+        }
         captured->colorState = job->referenceColor;
         captured->raw16 = std::move(packed.pixels);
         // Padded raw edges (lens profile image.cropEdges) leave the base,
@@ -520,7 +541,7 @@ void MfsrCaptureJob::runStages(Published& published) {
         return baseAdapter.readBase(job->frames[job->referenceIndex].raw.image);
     };
     if (baseRequested) try {
-            const bool baseFromJournal = multiframeCopyFixes() && static_cast<bool>(job->readJournalFrame);
+            const bool baseFromJournal = quadMerge || (multiframeCopyFixes() && static_cast<bool>(job->readJournalFrame));
             std::shared_ptr<rawrcam::imaging::RawSnapshot> baseFrame;
             if (!baseFromJournal) {
                 const auto baseReadBegin = std::chrono::steady_clock::now();
@@ -538,7 +559,12 @@ void MfsrCaptureJob::runStages(Published& published) {
                         packed.width = ctx.rawWidth;
                         packed.height = ctx.rawHeight;
                         packed.rowStrideBytes = ctx.rawWidth * static_cast<std::uint32_t>(sizeof(std::uint16_t));
-                        try {
+                        if (quadMerge) {
+                            // The journal's reference is quad: the DNG gets the Bayer base, never that frame.
+                            if (!quadBase) throw std::runtime_error("quad_base_missing");
+                            packed.pixels = std::move(*quadBase);
+                            quadBase.reset();
+                        } else try {
                             job->readJournalFrame(job->referenceIndex, packed.pixels);
                             if (packed.pixels.size() != std::size_t(packed.rowStrideBytes) * packed.height)
                                 throw std::runtime_error("journal frame size");
@@ -628,8 +654,12 @@ void MfsrCaptureJob::runStages(Published& published) {
         jpegContext.output.appliedFccSteps = jpegContext.develop.fccSteps;
         // The develop's stage timings: without them the TIMINGS Image Processing block reads all zeros.
         rawrcam::capture::applySingleFrameDevelopTimings(jpegContext.output, *result);
-        outputInfo.demosaicLabel = "single-frame demosaic on the stitched merge";
-        outputInfo.jpegInput = "stitched strip merge CFA";
+        outputInfo.demosaicLabel = stacker ? "single-frame demosaic on the long-exposure stack"
+                                           : "single-frame demosaic on the stitched merge";
+        outputInfo.jpegInput = !stacker             ? "stitched strip merge CFA"
+                               : motionCombine == 1 ? "long-exposure stack CFA (Smooth: frames averaged)"
+                               : motionCombine == 2 ? "long-exposure stack CFA (Light trails: brightest moments)"
+                                                    : "long-exposure stack CFA (Smooth handheld: frames aligned, then averaged)";
         {
             const bool filmActual = completed.filmRendered && !jpegContext.output.filmDescription.empty();
             jpegContext.output.imageDescription =
@@ -685,6 +715,63 @@ void MfsrCaptureJob::runStages(Published& published) {
     };
     try {
         auto& coordinator = ctx.burstCoordinator;
+        // Quad merge: the Bayer base, built once from the journal's reference; each merge (window) gets its rows.
+        std::optional<RawBurstUpload> quadBaseUpload;
+        rawr::zsl_ring::GpuRawImageView quadBaseView{};
+        struct QuadBaseReset {
+            rawr::raw_gpu_pipeline::AndroidBurstCoordinator& coordinator;
+            ~QuadBaseReset() { coordinator.setRextureQuad(false, VK_NULL_HANDLE); }
+        } quadBaseReset{coordinator};  // declared after the upload: the view is cleared before the image goes
+        if (quadMerge) {
+            if (tuning.mergeAlgorithm != kMergeAlgorithmRexture || !job->readJournalFrame ||
+                !job->referenceMetadata.cameraContext)
+                throw std::runtime_error("quad_merge_needs_rexture_journal");
+            if (work->awaitDurable) work->awaitDurable();  // the reference is read from the journal
+            const auto begin = std::chrono::steady_clock::now();
+            auto base = std::make_shared<std::vector<std::uint8_t>>();
+            job->readJournalFrame(job->referenceIndex, *base);
+            if (base->size() != std::size_t(ctx.rawWidth) * ctx.rawHeight * sizeof(std::uint16_t))
+                throw std::runtime_error("quad_base_journal_frame_size");
+            const auto& black = job->referenceMetadata.blackLevelPhysicalRggb;
+            const float blackMean = 0.25f * (black[0] + black[1] + black[2] + black[3]);
+            bool onGpu = false;
+            {
+                std::unique_ptr<BlockRemosaicGpu> gpu;
+                try {
+                    gpu = std::make_unique<BlockRemosaicGpu>(ctx.vulkan, ctx.rawWidth, ctx.rawHeight);
+                } catch (const std::exception& e) {
+                    LOGE("QUAD_MERGE_BASE_GPU_UNAVAILABLE %s", e.what());
+                }
+                onGpu = quadMergeBayerBase(*base, ctx.rawWidth, ctx.rawHeight, *job->referenceMetadata.cameraContext,
+                                           blackMean, gpu.get());
+            }
+            quadBase = std::move(base);
+            quadBaseUpload.emplace().initialize(ctx.vulkan, std::size_t(ctx.rawWidth) *
+                                                      (stripMode ? strips.front().rows : ctx.rawHeight) *
+                                                      sizeof(std::uint16_t));
+            LOGI("QUAD_MERGE_BASE requestId=%llu ref=%u gpu=%d ms=%.1f", static_cast<unsigned long long>(requestId),
+                 job->referenceIndex, onGpu ? 1 : 0, wallMs(begin));
+        }
+        // The Bayer base rows [y0, y0 + rows) as the merge's base view (replacing the previous window's).
+        const auto setQuadBaseRows = [&](std::uint32_t y0, std::uint32_t rows) {
+            if (!quadMerge) return;
+            coordinator.setRextureQuad(false, VK_NULL_HANDLE);
+            if (quadBaseView.image) quadBaseUpload->release(quadBaseView);
+            quadBaseView = {};
+            const std::size_t rowBytes = std::size_t(ctx.rawWidth) * sizeof(std::uint16_t);
+            quadBaseView = quadBaseUpload->addFilled(ctx.vulkan, ctx.queue0Mutex, ctx.rawWidth, rows,
+                                                    job->referenceMetadata.timestampNs, [&](std::uint8_t* dst) {
+                                                        std::memcpy(dst, quadBase->data() + std::size_t(y0) * rowBytes,
+                                                                    std::size_t(rows) * rowBytes);
+                                                    });
+            coordinator.setRextureQuad(true, quadBaseView.view);
+        };
+        // After the last merge: the base image and its staging buffer go before the outputs develop.
+        const auto releaseQuadBase = [&] {
+            coordinator.setRextureQuad(false, VK_NULL_HANDLE);
+            quadBaseView = {};
+            quadBaseUpload.reset();
+        };
         if (stripMode) {
             // Each window: its rows of every frame from the journal, merged and
             // projected like a whole burst, then crossfaded into the full CFA.
@@ -702,6 +789,7 @@ void MfsrCaptureJob::runStages(Published& published) {
                 CAPTURE_DEBUG_LOG("MERGE_STRIP_BEGIN requestId=%llu y0=%u rows=%u frames=%zu algorithm=%u",
                      static_cast<unsigned long long>(requestId), window.y0, window.rows, job->frames.size(), tuning.mergeAlgorithm);
                 job->setRowWindow(window.y0, window.rows);
+                setQuadBaseRows(window.y0, window.rows);
                 auto& stripHot = job->referenceMetadata.hotPixelMap;
                 stripHot.clear();
                 for (std::size_t i = 0; i + 1 < hotPixels.size(); i += 2)
@@ -755,10 +843,51 @@ void MfsrCaptureJob::runStages(Published& published) {
             }
             job->referenceMetadata.hotPixelMap = hotPixels;
             job->setRowWindow(0, 0);
+            releaseQuadBase();
             mergeResult->timings = total;
             mergeResult->outputExtent = {ctx.rawWidth, ctx.rawHeight};
             stitched = std::move(packed);
             LOGI("MULTIFRAME_STRIPS count=%zu totalMs=%.1f", strips.size(), wallMs(stripsBegin));
+        } else if (stacker) {
+            // Rawr 17U fork: LONG mode, from apos-fandango's rawr-xiaomi14u (MfsrCaptureJob's stacker branch, Motion
+            // only: no stars, no look, no flat).
+            diagnostics::CaptureStageTimer stackTiming("long_stack", requestId);
+            rawr::astro_stack::Config cfg;
+            cfg.width = ctx.rawWidth;
+            cfg.height = ctx.rawHeight;
+            const auto blackByPhase =
+                rawrcam::geometry::reorderRggbByCode(job->referenceMetadata.blackLevelPhysicalRggb, ctx.cfa);
+            for (int i = 0; i < 4; ++i) cfg.black[i] = float(blackByPhase[std::size_t(i)]);
+            cfg.white = float(job->referenceMetadata.effectiveWhiteLevel);
+            // The merged DNG's widened 16-bit codes, as the strip merge writes them.
+            cfg.outputScale = rawr::raw_multiframe_output::sixteenBitCodeScale(job->referenceMetadata.effectiveWhiteLevel);
+            const auto frameCount = static_cast<std::uint32_t>(job->frames.size());
+            cfg.reference = frameCount / 2;  // handheld: the frames are aligned to the middle one
+            cfg.combine = motionCombine;
+            cfg.look = false;
+            cfg.clipSoft = true;  // Smooth: no hard-edged white shapes where moving water clips in some frames
+            auto stacked = rawr::astro_stack::stack(
+                cfg, frameCount,
+                [&](std::uint32_t i, std::uint32_t y0, std::uint32_t rows, std::uint16_t* dst) {
+                    job->readRows(i, y0, rows, dst);
+                },
+                [](const std::string& line) { LOGI("%s", line.c_str()); });
+            rawr::raw_multiframe_output::PackedRaw16 packed;
+            packed.width = ctx.rawWidth;
+            packed.height = ctx.rawHeight;
+            packed.rowStrideBytes = ctx.rawWidth * sizeof(std::uint16_t);
+            packed.pixels.resize(std::size_t(packed.rowStrideBytes) * ctx.rawHeight);
+            std::memcpy(packed.pixels.data(), stacked.cfa.data(), packed.pixels.size());
+            stitched = std::move(packed);
+            rawr::raw_gpu_pipeline::BurstRunResult r{};
+            r.referenceIndex = cfg.reference;
+            r.frameCount = frameCount;
+            r.outputExtent = {ctx.rawWidth, ctx.rawHeight};
+            r.timings.totalMs = stacked.totalMs;
+            mergeResult = std::move(r);
+            LOGI("LONG_STACK requestId=%llu combine=%d frames=%u aligned=%u hot=%u clippedOut=%u readMB=%.0f totalMs=%.0f",
+                 static_cast<unsigned long long>(requestId), motionCombine, frameCount, stacked.alignedFrames,
+                 stacked.hotPixels, stacked.clippedOut, double(stacked.bytesRead) / 1048576.0, stacked.totalMs);
         } else {
             if (jpegRequested && !nativeRgb && multiframePrewarmDemosaic() && job->referenceMetadata.cameraContext)
                 try {
@@ -815,9 +944,11 @@ void MfsrCaptureJob::runStages(Published& published) {
                     mergedDualSlot.reset();
                 }
             diagnostics::CaptureStageTimer mergeTiming("merge_whole_compute_and_load", requestId);
+            setQuadBaseRows(0, ctx.rawHeight);
             mergeResult = MergeProcessor::run(ctx.vulkan, coordinator, *job, ctx.rawWidth, ctx.rawHeight, ctx.cfa,
                                               job->referenceColor.baselineWbRggb, tuning, dumpRzslRequested, queueSubmit,
                                               mergeSubmit);
+            releaseQuadBase();
         }
         if (work->awaitDurable) work->awaitDurable();  // outputs follow: the journal must be durable first
         if (startBaseDng) std::exchange(startBaseDng, {})();
@@ -1037,7 +1168,8 @@ void MfsrCaptureJob::runStages(Published& published) {
                 // With a highlight layer (outputScaleEv > 0) the pixels the reference clipped hold real data from the under
                 // frames, so the reference's clip mask would send them through highlight reconstruction: the merged data's own
                 // clip state is right instead (the output is scaled so the under frames' clip point lands at white).
-                if (job->referenceIndex < job->frames.size() &&
+                // Not for a quad merge: its reference is the quad frame, not the merged grid's mosaic.
+                if (!quadMerge && job->referenceIndex < job->frames.size() &&
                     job->frames[job->referenceIndex].raw.view != VK_NULL_HANDLE && !(mergeResult->outputScaleEv > 0.0f)) {
                     sensorClip.refRawView = job->frames[job->referenceIndex].raw.view;
                     sensorClip.refWidth = ctx.rawWidth;
@@ -1337,10 +1469,16 @@ void MfsrCaptureJob::runStages(Published& published) {
                         renderedContext.denoiseStrength = 1.0f;
                         renderedContext.denoiseDetail = 1.0f;
                         renderedContext.denoiseForceY = 0.0f;
+                        // 5 wavelet scales (about 1 to 32 px), not 7: the 64 and 128 px scales cost about half the denoise
+                        // (12 MP on the Mac: 142 -> 69 ms) and change nothing visible on 2-4 frame ISO 700-1300 bursts (large
+                        // flat areas 2-5 % more colour variation, chart noise within 3 %, colour kept and edges slightly better).
                         renderedContext.denoiseMaxScale = maxScale;
                         renderedContext.denoiseWbColourAxes = true;
                         renderedContext.denoiseNoiseThresholdUv = thresholdUv;
                         renderedContext.denoiseGarrote = true;
+                        // The merged image reaching the render carries lens shading (prepareRgb / preparePackedCfa apply
+                        // renderedContext.lensShading): a corner with gain g holds g to g^2 times the noise variance the
+                        // burst model gives, and was left blotchy. Scale the model by the gain.
                         renderedContext.denoiseShadingAware = true;
                         renderedContext.denoiseEdgeK = 0.2f;
                         renderedContext.denoiseNoiseA = a;

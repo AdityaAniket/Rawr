@@ -313,7 +313,7 @@ bool RealtimePipeline::configureGeometry(uint64_t generation, uint32_t width, ui
         const uint32_t diagMode = realtime_.diagnosticMode();
         // Multiframe needs it only for frames without an import buffer (allocated on the first such frame).
         const bool bridgeNeeded = !realtime_.experimentalZeroCopy() || !bufferImportCapable ||
-                                  capturePort_.multiframeEnabled() || diagMode == 6u ||
+                                  (capturePort_.multiframeEnabled() && !ringSkipsBridge()) || diagMode == 6u ||
                                   diagMode == 9u || (diagMode >= 11u && diagMode <= 16u);
         if (audit_) {
             audit_(std::string("FRAME_SLOTS_BRIDGE_COPY ") + (bridgeNeeded ? "retained" : "released") +

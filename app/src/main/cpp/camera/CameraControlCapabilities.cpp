@@ -354,7 +354,7 @@ std::string describeCameraControlCapabilities(const CameraControlState& state) {
          << " manualExposure=" << c.manualExposureSupported << " shutterPriority=" << c.shutterPrioritySupported
          << " isoPriority=" << c.isoPrioritySupported << " tapAf=" << c.tapAfSupported
          << " faceDetect=" << c.faceDetectSupported << (c.faceDetectFullMode ? "(full)" : "(simple)")
-          << " manualFocus=" << c.manualFocusSupported << " minFocus=" << c.minimumFocusDistance << " focusCalibrated=" << c.focusDistanceReadoutTrustworthy
+          << " manualFocus=" << c.manualFocusSupported << " focusCalibrated=" << c.focusDistanceReadoutTrustworthy
          << " ois=" << c.oisSupported << " awbModes=[";
     for (size_t i = 0; i < c.supportedAwbModes.size(); ++i) {
         if (i) out << ',';

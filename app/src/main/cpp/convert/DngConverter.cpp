@@ -905,3 +905,268 @@ ConvertResult writeLinearDng(const std::string& sourcePath, const LinearImage& i
 }
 
 }  // namespace rawrcam::convert
+
+// ---- X14U exposure bracket RAW merge (Dec 13) ----------------------------------------------------------------------
+// Each frame's codes become scene light relative to the reference frame ((code - black) / (white - black) / its
+// exposure ratio) and are averaged with weights: the brighter a frame the cleaner its shadows (weight = its exposure
+// ratio), fading out as a pixel nears clipping (85-95 % of white, judged on the largest tap used). The darkest frame
+// keeps a tiny weight everywhere, so what clips in every frame comes out as its clipped value, not black. Frames are
+// resampled onto the reference per CFA site (bicubic within the same colour's 2x2 lattice). Written as a 16-bit CFA
+// DNG: a 256 black pedestal (noise stays symmetric), white 65535 = the darkest frame's white, BaselineExposure
+// raised by the headroom so the file opens at the reference's brightness.
+namespace rawrcam::convert {
+namespace {
+
+struct BracketInfo {
+    double black[4] = {0, 0, 0, 0};  // buffer phase
+    double white = 0;
+    double exposure = 0;
+};
+
+bool bracketInfo(const Source& source, BracketInfo* out, std::string* error) {
+    const tinydng_raw_info& raw = source.info->raw;
+    if (raw.linearization_table && raw.linearization_table_count) return Source::fail(error, "DNGs with a linearization table aren't supported");
+    double anchored[4];
+    if (!blackByPhase(raw, anchored, error)) return false;
+    const uint32_t top = raw.has_active_area ? raw.active_area[0] : 0, left = raw.has_active_area ? raw.active_area[1] : 0;
+    reanchor(anchored, out->black, top, left);
+    out->white = raw.white_level_present ? raw.white_level[0] : double((1u << source.info->bits_per_sample) - 1u);
+    for (double b : out->black)
+        if (out->white <= b + 16) return Source::fail(error, "Invalid WhiteLevel");
+    const tinydng_exif* e = &source.info->exif;
+    if (!e->has_exposure_time) e = tinydng_document_exif(source.doc);
+    if (e && e->has_exposure_time && e->exposure_time[1] > 0 && e->exposure_time[0] > 0) {
+        const double iso = e->has_iso && e->iso > 0 ? double(e->iso) : 100.0;
+        out->exposure = double(e->exposure_time[0]) / double(e->exposure_time[1]) * iso / 100.0;
+    }
+    return true;
+}
+
+// Catmull-Rom weights for a fractional offset t in [0, 1).
+inline void cubicWeights(double t, double w[4]) {
+    const double t2 = t * t, t3 = t2 * t;
+    w[0] = -0.5 * t3 + t2 - 0.5 * t;
+    w[1] = 1.5 * t3 - 2.5 * t2 + 1.0;
+    w[2] = -1.5 * t3 + 2.0 * t2 + 0.5 * t;
+    w[3] = 0.5 * t3 - 0.5 * t2;
+}
+
+}  // namespace
+
+bool readBracketGreen(const std::string& path, BracketGreen* out, std::string* error) {
+    Source source;
+    if (!source.open(path, error)) return false;
+    BracketInfo info;
+    if (!bracketInfo(source, &info, error)) return false;
+    uint8_t anchoredColors[4], colors[4];
+    if (!bayerColors(source.info->cfa, anchoredColors)) return Source::fail(error, "Needs an RGB Bayer pattern");
+    const tinydng_raw_info& raw = source.info->raw;
+    reanchor(anchoredColors, colors, raw.has_active_area ? raw.active_area[0] : 0, raw.has_active_area ? raw.active_area[1] : 0);
+    const uint32_t w = source.info->width, h = source.info->height;
+    std::vector<uint16_t> codes;
+    if (!decode(source, 0, 0, w, h, &codes, error)) return false;
+    out->width = w / 2;
+    out->height = h / 2;
+    out->exposure = info.exposure;
+    out->green.assign(size_t(out->width) * out->height, 0.f);
+    for (uint32_t y = 0; y < out->height; ++y) {
+        for (uint32_t x = 0; x < out->width; ++x) {
+            double sum = 0;
+            int n = 0;
+            for (int p = 0; p < 4; ++p) {
+                if (colors[p] != 1) continue;
+                const uint32_t sx = 2 * x + uint32_t(p & 1), sy = 2 * y + uint32_t(p >> 1);
+                sum += (double(codes[size_t(sy) * w + sx]) - info.black[p]) / (info.white - info.black[p]);
+                ++n;
+            }
+            out->green[size_t(y) * out->width + x] = float(n ? sum / n : 0.0);
+        }
+    }
+    return true;
+}
+
+BracketMergeResult mergeBracketDng(const std::vector<std::string>& paths, const std::vector<double>& exposures,
+                                   const std::vector<std::array<double, 9>>& refToFrame, size_t ref,
+                                   const std::string& destination, const ConvertProgress& progress,
+                                   const ConvertCancelled& cancelled, const ConvertOptions& options,
+                                   const std::vector<std::vector<float>>* ghost, uint32_t ghostWidth,
+                                   uint32_t ghostHeight) {
+    BracketMergeResult result;
+    const size_t count = paths.size();
+    if (count < 2 || exposures.size() != count || refToFrame.size() != count || ref >= count) {
+        result.error = "Needs at least 2 frames";
+        return result;
+    }
+    double darkest = exposures[0];
+    size_t darkestIndex = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (!(exposures[i] > 0)) {
+            result.error = "A frame's exposure is unknown";
+            return result;
+        }
+        if (exposures[i] < darkest) { darkest = exposures[i]; darkestIndex = i; }
+    }
+    const double headroom = std::max(1.0, exposures[ref] / darkest);
+    Source refSource;
+    if (!refSource.open(paths[ref], &result.error)) return result;
+    const uint32_t w = refSource.info->width, h = refSource.info->height;
+    std::vector<float> sum(size_t(w) * h, 0.f), weight(size_t(w) * h, 0.f);
+    const unsigned workers = std::clamp(std::thread::hardware_concurrency(), 1u, 6u);
+    for (size_t k = 0; k < count; ++k) {
+        if (cancelled && cancelled()) {
+            result.cancelled = true;
+            result.error = "Stopped";
+            return result;
+        }
+        Source source;
+        if (!source.open(paths[k], &result.error)) return result;
+        if (source.info->width != w || source.info->height != h) {
+            result.error = "The frames' sizes differ";
+            return result;
+        }
+        BracketInfo info;
+        if (!bracketInfo(source, &info, &result.error)) return result;
+        std::vector<uint16_t> codes;
+        if (!decode(source, 0, 0, w, h, &codes, &result.error)) return result;
+        const double ratio = exposures[k] / exposures[ref];  // > 1: brighter than the reference
+        const double base = ratio;                             // shadows: the brighter, the cleaner
+        const double floorWeight = k == darkestIndex ? 1e-4 : 0.0;
+        const auto& m = refToFrame[k];
+        const std::vector<float>* moved =
+            ghost && k < ghost->size() && (*ghost)[k].size() == size_t(ghostWidth) * ghostHeight && ghostWidth && ghostHeight
+                ? &(*ghost)[k] : nullptr;
+        const bool identity = m[0] == 1 && m[1] == 0 && m[2] == 0 && m[3] == 0 && m[4] == 1 && m[5] == 0 &&
+                              m[6] == 0 && m[7] == 0 && m[8] == 1;
+        std::vector<std::thread> threads;
+        for (unsigned t = 0; t < workers; ++t) {
+            threads.emplace_back([&, t] {
+                for (uint32_t y = t; y < h; y += workers) {
+                    for (uint32_t x = 0; x < w; ++x) {
+                        const int phase = int((y & 1u) * 2 + (x & 1u));
+                        const double black = info.black[phase], range = info.white - black;
+                        double value, peak;
+                        if (identity) {
+                            value = (double(codes[size_t(y) * w + x]) - black) / range;
+                            peak = value;
+                        } else {
+                            const double d = m[6] * x + m[7] * y + m[8];
+                            if (std::abs(d) < 1e-9) continue;
+                            const double fx = (m[0] * x + m[1] * y + m[2]) / d, fy = (m[3] * x + m[4] * y + m[5]) / d;
+                            // The same colour's lattice: sites at px + 2i, py + 2j.
+                            const double lx = (fx - double(x & 1u)) / 2.0, ly = (fy - double(y & 1u)) / 2.0;
+                            const double ix = std::floor(lx), iy = std::floor(ly);
+                            double wx[4], wy[4];
+                            cubicWeights(lx - ix, wx);
+                            cubicWeights(ly - iy, wy);
+                            const int64_t maxI = int64_t(w / 2) - 1, maxJ = int64_t(h / 2) - 1;
+                            double acc = 0;
+                            peak = 0;
+                            for (int j = 0; j < 4; ++j) {
+                                const int64_t sj = std::clamp(int64_t(iy) - 1 + j, int64_t(0), maxJ);
+                                const size_t row = size_t(2 * sj + int64_t(y & 1u)) * w;
+                                double line = 0;
+                                for (int i = 0; i < 4; ++i) {
+                                    const int64_t si = std::clamp(int64_t(ix) - 1 + i, int64_t(0), maxI);
+                                    const double c = double(codes[row + size_t(2 * si + int64_t(x & 1u))]);
+                                    line += wx[i] * c;
+                                    if ((i == 1 || i == 2) && (j == 1 || j == 2)) peak = std::max(peak, c);
+                                }
+                                acc += wy[j] * line;
+                            }
+                            value = (acc - black) / range;
+                            peak = (peak - black) / range;
+                        }
+                        double fade = peak <= 0.85 ? 1.0 : peak >= 0.95 ? 0.0 : (0.95 - peak) / 0.10;
+                        double keep = 1.0;
+                        if (moved) {
+                            const uint32_t gx = std::min(x / 2, ghostWidth - 1), gy = std::min(y / 2, ghostHeight - 1);
+                            keep = 1.0 - double((*moved)[size_t(gy) * ghostWidth + gx]);
+                        }
+                        const double wgt = base * fade * keep + floorWeight;
+                        if (wgt <= 0) continue;
+                        const size_t at = size_t(y) * w + x;
+                        sum[at] += float(wgt * value / ratio);
+                        weight[at] += float(wgt);
+                    }
+                }
+            });
+        }
+        for (auto& thread : threads) thread.join();
+        if (progress) progress(uint32_t(k + 1), uint32_t(count + 1));
+    }
+    // Light relative to the reference's white -> codes over a 256 pedestal, the darkest frame's white at 65535.
+    constexpr double kPedestal = 256.0;
+    const double scale = (65535.0 - kPedestal) / headroom;
+    std::vector<uint16_t> outCodes(size_t(w) * h);
+    size_t clipped = 0;
+    for (size_t i = 0; i < outCodes.size(); ++i) {
+        const double v = weight[i] > 0 ? double(sum[i]) / double(weight[i]) : 0.0;
+        if (weight[i] < 1e-3f) ++clipped;
+        outCodes[i] = uint16_t(std::clamp(std::lround(kPedestal + v * scale), 0L, 65535L));
+    }
+    sum.clear();
+    sum.shrink_to_fit();
+    weight.clear();
+    weight.shrink_to_fit();
+    // The reference's metadata, black and white for the new codes, the headroom in BaselineExposure.
+    tinydng_raw_info raw = refSource.info->raw;
+    refSource.preserveLensInfo(raw);
+    double pedestal[4] = {kPedestal, kPedestal, kPedestal, kPedestal};
+    ensureExactBlack(raw, pedestal);
+    for (int i = 0; i < 4; ++i) raw.white_level[i] = 65535;
+    raw.white_level_present = 1;
+    raw.baseline_exposure = (raw.has_baseline_exposure ? raw.baseline_exposure : 0.0) + std::log2(headroom);
+    raw.has_baseline_exposure = 1;
+    // Noise is lower and no longer the single frame's model.
+    raw.noise_profile_count = 0;
+    tinydng_exif exif = refSource.exif(options);
+    tinydng_write_image image{};
+    image.width = w;
+    image.height = h;
+    image.samples_per_pixel = 1;
+    image.bits_per_sample = 16;
+    image.sample_format = 1;
+    image.cfa = &refSource.info->cfa;
+    image.raw = &raw;
+    image.exif = &exif;
+    image.gps = refSource.gps.gps ? &*refSource.gps.gps : nullptr;
+    const uint32_t across = (w + kRecompressTile - 1) / kRecompressTile;
+    const uint32_t down = (h + kRecompressTile - 1) / kRecompressTile;
+    std::vector<uint16_t> tile;
+    auto cut = [&](uint32_t x, uint32_t y, uint32_t tw, uint32_t th) {
+        tile.resize(size_t(tw) * th);
+        for (uint32_t r = 0; r < th; ++r)
+            std::memcpy(tile.data() + size_t(r) * tw, outCodes.data() + size_t(y + r) * w + x, size_t(tw) * 2);
+    };
+    {
+        const uint32_t sw = std::min(kRecompressTile, w) & ~1u, sh = std::min(kRecompressTile, h) & ~1u;
+        cut(((w - sw) / 2) & ~1u, ((h - sh) / 2) & ~1u, sw, sh);
+        const uint8_t predictor = choosePredictor(refSource.ctx, tile.data(), sw, sh);
+        Writer writer;
+        if (!writer.create(refSource.ctx, destination, image, predictor, kRecompressTile, &result.error)) {
+            std::remove(destination.c_str());
+            return result;
+        }
+        for (uint32_t ty = 0; ty < down; ++ty) {
+            for (uint32_t tx = 0; tx < across; ++tx) {
+                const uint32_t x = tx * kRecompressTile, y = ty * kRecompressTile;
+                cut(x, y, std::min(kRecompressTile, w - x), std::min(kRecompressTile, h - y));
+                if (!writer.tile(ty * across + tx, tile.data(), &result.error)) {
+                    std::remove(destination.c_str());
+                    return result;
+                }
+            }
+        }
+        if (!writer.finish(&result.error)) {
+            std::remove(destination.c_str());
+            return result;
+        }
+    }
+    if (progress) progress(uint32_t(count + 1), uint32_t(count + 1));
+    result.ok = true;
+    result.headroomEv = std::log2(headroom);
+    result.clippedPercent = 100.0 * double(clipped) / double(outCodes.size());
+    return result;
+}
+
+}  // namespace rawrcam::convert

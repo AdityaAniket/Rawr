@@ -344,7 +344,9 @@ class MainActivity : ComponentActivity() {
                         )
                     },
                     latestImageUri = latestGalleryImage,
-                    onOpenLatestImage = { latestGalleryImage?.let(::openGalleryImage) },
+                    // Rawr 17U fork (Paulo, Dec 14): with no Rawr photo to show (none yet, or all in the trash) the
+                    // button opened nothing; it opens the phone's gallery app then.
+                    onOpenLatestImage = { latestGalleryImage?.let(::openGalleryImage) ?: openGalleryApp() },
                     onOpenRenderer = { startActivity(Intent(this@MainActivity, com.rawr.camera.renderer.RendererActivity::class.java)) },
                     filmQuick = filmSimQuick,
                     onFilmEvent = captureViewModel::onFilmEvent,
@@ -483,6 +485,13 @@ class MainActivity : ComponentActivity() {
                 }
                 android.util.Log.e("RawrCamReplay", "HIGHLIGHT_REPLAY_FAIL camera_not_ready")
             }
+        }
+    }
+
+    private fun openGalleryApp() {
+        runCatching {
+            startActivity(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_GALLERY)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT))
         }
     }
 
@@ -1004,6 +1013,12 @@ class MainActivity : ComponentActivity() {
             // NIGHT (from apos-fandango's rawr-xiaomi14u): a shutter key takes the planned shot, or stops a run going
             // (the frames in are merged).
             captureViewModel.controller.dispatch(com.rawr.camera.night.NightControl.pressAction())
+        } else if (com.rawr.camera.pano.PanoMode.press()) {
+            // Rawr 17U fork: PANO - a shutter key starts or ends the set.
+        } else if (com.rawr.camera.burst.BurstDrive.on.value) {
+            // Rawr 17U fork: DRIVE on BURST: a shutter key starts the burst, or stops the one running.
+            com.rawr.camera.burst.BurstDrive.shutterAction()?.let { captureViewModel.controller.dispatch(it) }
+                ?: com.rawr.camera.burst.BurstDrive.press()
         } else {
             captureViewModel.controller.dispatch(TriggerCapture)
         }

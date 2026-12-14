@@ -221,10 +221,10 @@ embed_shader(raw_preview_coloropp_tone ${RAW_HIGHLIGHT_SHADER_DIR}/coloropp_tone
 # Still and preview engines bind a pipeline per render path (specializeRenderPath).
 set(EMBED_FLAGS_tonemap -DRAWR_TONEMAP_RENDER_PATH=1)
 embed_shader(tonemap ${TONEMAP_SHADER} tonemap_spv ${TONEMAP_CST_SHADER} ${TONEMAP_LUT_SHADER})
-embed_shader(gainmap_fit ${CMAKE_CURRENT_SOURCE_DIR}/develop/render/shaders/gainmap_fit.comp gainmap_fit_spv)
-embed_shader(dcp ${CMAKE_CURRENT_SOURCE_DIR}/develop/render/shaders/dcp.comp dcp_spv)
 set(EMBED_FLAGS_tonemap_still_rgba16f -DRAWR_TONEMAP_OUTPUT_RGBA16F=1)
 embed_shader(tonemap_still_rgba16f ${TONEMAP_SHADER} tonemap_still_rgba16f_spv ${TONEMAP_CST_SHADER} ${TONEMAP_LUT_SHADER})
+embed_shader(gainmap_fit ${CMAKE_CURRENT_SOURCE_DIR}/develop/render/shaders/gainmap_fit.comp gainmap_fit_spv)
+embed_shader(dcp ${CMAKE_CURRENT_SOURCE_DIR}/develop/render/shaders/dcp.comp dcp_spv)
 set(EMBED_FLAGS_tonemap_video_linear -DRAWR_TONEMAP_OUTPUT_RGBA16F=1 -DRAWR_TONEMAP_VIDEO_MONITOR=1 -DLOCAL_X=8 -DLOCAL_Y=8)
 embed_shader(tonemap_video_linear ${TONEMAP_SHADER} tonemap_video_linear_spv ${TONEMAP_CST_SHADER} ${TONEMAP_LUT_SHADER})
 # 8-bit recording writes dithered RGBA8 straight into the encoder Surface.
@@ -264,6 +264,11 @@ embed_shader(video_pip_nv12 ${CMAKE_CURRENT_SOURCE_DIR}/video/shaders/video_pip.
   ${TONEMAP_SHADER_DIR}/color/cst.glsl)
 # DUAL: the main picture centred in its half (word copy, P010 and NV12 alike).
 embed_shader(video_pip_shift ${CMAKE_CURRENT_SOURCE_DIR}/video/shaders/video_pip_shift.comp video_pip_shift_spv)
+# Rawr 17U fork: film in 4K video - the half-size input and the film's way back to full size (VideoFilmScale).
+set(EMBED_FLAGS_video_film_scale_10 -DOUT_10BIT=1)
+embed_shader(video_film_scale_10 ${CMAKE_CURRENT_SOURCE_DIR}/video/shaders/video_film_scale.comp video_film_scale_10_spv)
+set(EMBED_FLAGS_video_film_scale_8 -DOUT_10BIT=0)
+embed_shader(video_film_scale_8 ${CMAKE_CURRENT_SOURCE_DIR}/video/shaders/video_film_scale.comp video_film_scale_8_spv)
 # 17U fast path: quad demosaic + WB + baked render LUT + P010 in one dispatch.
 foreach(FAST_YUV p010 nv12)
   if(FAST_YUV STREQUAL "p010")
@@ -281,7 +286,53 @@ foreach(FAST_YUV p010 nv12)
     video_fast_turn_${FAST_YUV}_spv
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../../native/video_pipeline/shaders/video_quad_core.glsl ${RAW_LSC_SHADER}
     ${RAW_CFA_COMMON})
+  # Rawr 17U fork: film in video inside the fast pass (the engine's film sampled in place of the tone LUT).
+  set(EMBED_FLAGS_video_fast_film_${FAST_YUV} ${EMBED_FLAGS_video_fast_yuv_${FAST_YUV}} -DVIDEO_FAST_FILM=1)
+  embed_shader(video_fast_film_${FAST_YUV} ${CMAKE_CURRENT_SOURCE_DIR}/video/shaders/video_fast_yuv.comp
+    video_fast_film_${FAST_YUV}_spv
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../native/video_pipeline/shaders/video_quad_core.glsl ${RAW_LSC_SHADER}
+    ${RAW_CFA_COMMON})
+  # Rawr 17U fork: the 2x reduced recording (1080p from the 4K crop) in one pass, without and with the film.
+  set(EMBED_FLAGS_video_fast_half_${FAST_YUV} ${EMBED_FLAGS_video_fast_yuv_${FAST_YUV}} -DVIDEO_FAST_HALF=1)
+  embed_shader(video_fast_half_${FAST_YUV} ${CMAKE_CURRENT_SOURCE_DIR}/video/shaders/video_fast_yuv.comp
+    video_fast_half_${FAST_YUV}_spv
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../native/video_pipeline/shaders/video_quad_core.glsl ${RAW_LSC_SHADER}
+    ${RAW_CFA_COMMON})
+  # Horizon levelling in the 2x pass (Paulo, Dec 13: 1080p recordings were not levelled).
+  set(EMBED_FLAGS_video_fast_halfturn_${FAST_YUV} ${EMBED_FLAGS_video_fast_yuv_${FAST_YUV}} -DVIDEO_FAST_HALF=1 -DVIDEO_FAST_WARP=1 -DVIDEO_FAST_WARP_TURN=1)
+  embed_shader(video_fast_halfturn_${FAST_YUV} ${CMAKE_CURRENT_SOURCE_DIR}/video/shaders/video_fast_yuv.comp
+    video_fast_halfturn_${FAST_YUV}_spv
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../native/video_pipeline/shaders/video_quad_core.glsl ${RAW_LSC_SHADER}
+    ${RAW_CFA_COMMON})
+  # Film with horizon levelling (turned and zoomed), full size and 2x.
+  set(EMBED_FLAGS_video_fast_filmturn_${FAST_YUV} ${EMBED_FLAGS_video_fast_yuv_${FAST_YUV}} -DVIDEO_FAST_FILM=1 -DVIDEO_FAST_WARP=1 -DVIDEO_FAST_WARP_TURN=1)
+  embed_shader(video_fast_filmturn_${FAST_YUV} ${CMAKE_CURRENT_SOURCE_DIR}/video/shaders/video_fast_yuv.comp
+    video_fast_filmturn_${FAST_YUV}_spv
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../native/video_pipeline/shaders/video_quad_core.glsl ${RAW_LSC_SHADER}
+    ${RAW_CFA_COMMON})
+  set(EMBED_FLAGS_video_fast_halffilmturn_${FAST_YUV} ${EMBED_FLAGS_video_fast_yuv_${FAST_YUV}} -DVIDEO_FAST_HALF=1 -DVIDEO_FAST_FILM=1 -DVIDEO_FAST_WARP=1 -DVIDEO_FAST_WARP_TURN=1)
+  embed_shader(video_fast_halffilmturn_${FAST_YUV} ${CMAKE_CURRENT_SOURCE_DIR}/video/shaders/video_fast_yuv.comp
+    video_fast_halffilmturn_${FAST_YUV}_spv
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../native/video_pipeline/shaders/video_quad_core.glsl ${RAW_LSC_SHADER}
+    ${RAW_CFA_COMMON})
+  set(EMBED_FLAGS_video_fast_halffilm_${FAST_YUV} ${EMBED_FLAGS_video_fast_yuv_${FAST_YUV}} -DVIDEO_FAST_HALF=1 -DVIDEO_FAST_FILM=1)
+  embed_shader(video_fast_halffilm_${FAST_YUV} ${CMAKE_CURRENT_SOURCE_DIR}/video/shaders/video_fast_yuv.comp
+    video_fast_halffilm_${FAST_YUV}_spv
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../native/video_pipeline/shaders/video_quad_core.glsl ${RAW_LSC_SHADER}
+    ${RAW_CFA_COMMON})
 endforeach()
+# The small linear image the engine films (RAW binned per colour).
+set(EMBED_FLAGS_video_fast_film_low -DYUV_10BIT=1 -DVIDEO_FAST_FILM_LOW=1)
+embed_shader(video_fast_film_low ${CMAKE_CURRENT_SOURCE_DIR}/video/shaders/video_fast_yuv.comp
+  video_fast_film_low_spv
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../../../native/video_pipeline/shaders/video_quad_core.glsl ${RAW_LSC_SHADER}
+  ${RAW_CFA_COMMON})
+# Rawr 17U fork: the same small image before white balance, for the scene meter (auto exposure while recording).
+set(EMBED_FLAGS_video_fast_meter_low -DYUV_10BIT=1 -DVIDEO_FAST_FILM_LOW=1 -DVIDEO_FAST_METER_LOW=1)
+embed_shader(video_fast_meter_low ${CMAKE_CURRENT_SOURCE_DIR}/video/shaders/video_fast_yuv.comp
+  video_fast_meter_low_spv
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../../../native/video_pipeline/shaders/video_quad_core.glsl ${RAW_LSC_SHADER}
+  ${RAW_CFA_COMMON})
 embed_shader(sensor_clip_pack ${CMAKE_CURRENT_SOURCE_DIR}/../../../../native/raw_demosaic/common/shaders/sensor_clip_pack.comp sensor_clip_pack_spv ${RAW_LSC_SHADER} ${RAW_CFA_COMMON})
 embed_shader(replay_tagged_decode ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/replay/shaders/replay_tagged_decode.comp replay_tagged_decode_spv)
 embed_shader(monitor_raw_state ${CMAKE_CURRENT_SOURCE_DIR}/../../../../native/monitoring_overlays/shaders/raw_state_overlay.comp monitor_raw_state_spv)
@@ -390,6 +441,9 @@ add_subdirectory(../../../../native/zsl_container ${CMAKE_CURRENT_BINARY_DIR}/zs
 set(RAW_SHARPNESS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(RAW_SHARPNESS_BUILD_VULKAN ON CACHE BOOL "" FORCE)
 add_subdirectory(../../../../native/multiframe ${CMAKE_CURRENT_BINARY_DIR}/multiframe)
+# Rawr 17U fork: apos-fandango's CPU stacker (rawr-xiaomi14u native/astro_stack), used by LONG (Smooth / Light trails).
+set(ASTRO_STACK_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+add_subdirectory(../../../../native/astro_stack ${CMAKE_CURRENT_BINARY_DIR}/astro_stack)
 
 set(IMAGE_SCOPES_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(IMAGE_SCOPES_BUILD_BENCHMARK OFF CACHE BOOL "" FORCE)
@@ -427,8 +481,8 @@ target_compile_options(rawrcam_dng_convert PRIVATE -Wall -Wextra -Wpedantic -Wer
 
 add_library(rawrcam_backend_options INTERFACE)
 target_include_directories(rawrcam_backend_options INTERFACE ${GEN} ${CMAKE_CURRENT_SOURCE_DIR} ../../../../native/libjpeg-turbo/src ../../../../native/raw_preview/include ../../../../native/tonemap_engine/include ../../../../native/gainmap/include ../../../../native/spektrafilm/include ../../../../native/raw_denoise/include ../../../../native/image_scopes/include ../../../../native/monitoring_overlays/include ../../../../native/false_color_correction/include ../../../../native/zsl_codec/include ../../../../native/zsl_ring/include ../../../../native/zsl_container/include)
-target_link_libraries(rawrcam_backend_options INTERFACE raw_demosaic::embedded_shaders rawr::post_demosaic rawr::local_tone rawr::capture_sharpening rawr::video_pipeline rawr::raw_ingress rawr::vk_common rawr::shader_common raw_highlight::raw_highlight rawr_tinydng adrenotools raw_preview::raw_preview amaze::amaze rcd::rcd vng4::vng4 dual::dual_demosaic quadfix::quadfix fcc::false_color_correction TonemapEngine::Vulkan Gainmap::Compute spektrafilm::spektrafilm raw_sharpness::raw_sharpness raw_denoise::raw_denoise image_scopes::image_scopes monitoring_overlays::vulkan rawr::zsl_codec rawr::zsl_ring rawr::zsl_container raw_gpu_pipeline raw_multiframe_output raw_align_cpu rawrcam_turbojpeg ${VULKAN_LIB} ${ANDROID_LIB} ${LOG_LIB} ${MEDIA_LIB} ${AAUDIO_LIB} ${CAMERA2NDK_LIB} ${EGL_LIB} ${GLES3_LIB} ${CMAKE_DL_LIBS})
-add_custom_target(rawrcam_shader_headers DEPENDS ${gainmap_fit_HDR} ${raw_video_lj92_count_HDR} ${raw_video_lj92_scan_HDR} ${raw_video_lj92_emit_HDR} ${dcp_HDR} ${raw_preview_HDR} ${raw_preview_cfa_state_HDR} ${raw_preview_highlight_guide_seed_HDR} ${raw_preview_highlight_guide_control_HDR} ${raw_preview_highlight_guide_propagate_HDR} ${raw_preview_highlight_guide_smooth_HDR} ${raw_preview_highlight_apply_HDR} ${raw_preview_coloropp_HDR} ${raw_preview_coloropp_tone_HDR} ${raw_zsl_codec_analyze_HDR} ${raw_zsl_codec_pack_HDR} ${raw_zsl_codec_verify_HDR} ${raw_zsl_codec_decode_HDR} ${monitor_raw_state_HDR} ${monitor_focus_HDR} ${monitor_false_color_HDR} ${monitor_tonemap_shadow_HDR} ${monitor_combined_HDR} ${tonemap_HDR} ${tonemap_still_rgba16f_HDR} ${tonemap_video_linear_HDR} ${tonemap_video_rgba8_HDR} ${tonemap_video_rgb10a2_HDR} ${tonemap_video_linear_texture_HDR} ${tonemap_video_rgba8_texture_HDR} ${tonemap_video_rgb10a2_texture_HDR} ${video_yuv_pack_p010_HDR} ${video_yuv_pack_nv12_HDR} ${video_pip_p010_HDR} ${video_pip_nv12_HDR} ${video_pip_shift_HDR} ${video_fast_yuv_p010_HDR} ${video_fast_yuv_nv12_HDR} ${video_fast_turn_p010_HDR} ${video_fast_turn_nv12_HDR} ${tonemap_video_linear_usertex_HDR} ${tonemap_video_linear_userlinear_HDR} ${tonemap_video_rgba8_usertex_HDR} ${tonemap_video_rgba8_userlinear_HDR} ${tonemap_video_rgb10a2_usertex_HDR} ${tonemap_video_rgb10a2_userlinear_HDR} ${video_demosaic_HDR} ${film_input_HDR} ${film_exposure_HDR} ${film_develop_HDR} ${film_grain_HDR} ${film_dir_HDR} ${film_halation_HDR} ${film_diffusion_HDR} ${film_scanner_HDR} ${film_printscan_HDR} ${film_output_HDR} ${film_output_half_HDR} ${film_boost_milestone_HDR} ${film_glow_ratio_HDR} ${sensor_clip_pack_HDR} ${replay_tagged_decode_HDR} ${present_vert_HDR} ${present_frag_HDR} ${encoder_ab_pattern_HDR} ${raw_integrity_probe_HDR} ${raw_zero_copy_full_compare_HDR} ${raw_zero_copy_paths_HDR} ${raw_zero_copy_external_compare_HDR} ${raw_zero_copy_buffer_preview_HDR} ${raw_zero_copy_buffer_import_HDR} ${diagnostic_linear_pattern_HDR} ${diagnostic_tone_pattern_HDR} ${diagnostic_raw_copy_HDR} ${diagnostic_raw_storage_viz_HDR} ${diagnostic_raw_sampled_viz_HDR} ${gainmap_HDR} ${gainmap_plain_HDR} ${gainmap_blur_HDR})
+target_link_libraries(rawrcam_backend_options INTERFACE raw_demosaic::embedded_shaders rawr::post_demosaic rawr::local_tone rawr::capture_sharpening rawr::video_pipeline rawr::raw_ingress rawr::vk_common rawr::shader_common raw_highlight::raw_highlight rawr_tinydng adrenotools raw_preview::raw_preview amaze::amaze rcd::rcd vng4::vng4 dual::dual_demosaic quadfix::quadfix fcc::false_color_correction TonemapEngine::Vulkan Gainmap::Compute spektrafilm::spektrafilm raw_sharpness::raw_sharpness raw_denoise::raw_denoise image_scopes::image_scopes monitoring_overlays::vulkan rawr::zsl_codec rawr::zsl_ring rawr::zsl_container raw_gpu_pipeline raw_multiframe_output raw_align_cpu rawr::astro_stack rawrcam_turbojpeg ${VULKAN_LIB} ${ANDROID_LIB} ${LOG_LIB} ${MEDIA_LIB} ${AAUDIO_LIB} ${CAMERA2NDK_LIB} ${EGL_LIB} ${GLES3_LIB} ${CMAKE_DL_LIBS})
+add_custom_target(rawrcam_shader_headers DEPENDS ${gainmap_fit_HDR} ${raw_video_lj92_count_HDR} ${raw_video_lj92_scan_HDR} ${raw_video_lj92_emit_HDR} ${dcp_HDR} ${raw_preview_HDR} ${raw_preview_cfa_state_HDR} ${raw_preview_highlight_guide_seed_HDR} ${raw_preview_highlight_guide_control_HDR} ${raw_preview_highlight_guide_propagate_HDR} ${raw_preview_highlight_guide_smooth_HDR} ${raw_preview_highlight_apply_HDR} ${raw_preview_coloropp_HDR} ${raw_preview_coloropp_tone_HDR} ${raw_zsl_codec_analyze_HDR} ${raw_zsl_codec_pack_HDR} ${raw_zsl_codec_verify_HDR} ${raw_zsl_codec_decode_HDR} ${monitor_raw_state_HDR} ${monitor_focus_HDR} ${monitor_false_color_HDR} ${monitor_tonemap_shadow_HDR} ${monitor_combined_HDR} ${tonemap_HDR} ${tonemap_still_rgba16f_HDR} ${tonemap_video_linear_HDR} ${tonemap_video_rgba8_HDR} ${tonemap_video_rgb10a2_HDR} ${tonemap_video_linear_texture_HDR} ${tonemap_video_rgba8_texture_HDR} ${tonemap_video_rgb10a2_texture_HDR} ${video_yuv_pack_p010_HDR} ${video_yuv_pack_nv12_HDR} ${video_pip_p010_HDR} ${video_pip_nv12_HDR} ${video_pip_shift_HDR} ${video_film_scale_10_HDR} ${video_film_scale_8_HDR} ${video_fast_yuv_p010_HDR} ${video_fast_yuv_nv12_HDR} ${video_fast_turn_p010_HDR} ${video_fast_turn_nv12_HDR} ${video_fast_film_p010_HDR} ${video_fast_film_nv12_HDR} ${video_fast_film_low_HDR} ${video_fast_meter_low_HDR} ${video_fast_half_p010_HDR} ${video_fast_half_nv12_HDR} ${video_fast_halfturn_p010_HDR} ${video_fast_halfturn_nv12_HDR} ${video_fast_filmturn_p010_HDR} ${video_fast_filmturn_nv12_HDR} ${video_fast_halffilmturn_p010_HDR} ${video_fast_halffilmturn_nv12_HDR} ${video_fast_halffilm_p010_HDR} ${video_fast_halffilm_nv12_HDR} ${tonemap_video_linear_usertex_HDR} ${tonemap_video_linear_userlinear_HDR} ${tonemap_video_rgba8_usertex_HDR} ${tonemap_video_rgba8_userlinear_HDR} ${tonemap_video_rgb10a2_usertex_HDR} ${tonemap_video_rgb10a2_userlinear_HDR} ${video_demosaic_HDR} ${film_input_HDR} ${film_exposure_HDR} ${film_develop_HDR} ${film_grain_HDR} ${film_dir_HDR} ${film_halation_HDR} ${film_diffusion_HDR} ${film_scanner_HDR} ${film_printscan_HDR} ${film_output_HDR} ${film_output_half_HDR} ${film_boost_milestone_HDR} ${film_glow_ratio_HDR} ${sensor_clip_pack_HDR} ${replay_tagged_decode_HDR} ${present_vert_HDR} ${present_frag_HDR} ${encoder_ab_pattern_HDR} ${raw_integrity_probe_HDR} ${raw_zero_copy_full_compare_HDR} ${raw_zero_copy_paths_HDR} ${raw_zero_copy_external_compare_HDR} ${raw_zero_copy_buffer_preview_HDR} ${raw_zero_copy_buffer_import_HDR} ${diagnostic_linear_pattern_HDR} ${diagnostic_tone_pattern_HDR} ${diagnostic_raw_copy_HDR} ${diagnostic_raw_storage_viz_HDR} ${diagnostic_raw_sampled_viz_HDR} ${gainmap_HDR} ${gainmap_plain_HDR} ${gainmap_blur_HDR})
 
 function(rawrcam_module name)
   cmake_parse_arguments(MODULE "" "DIRECTORY" "DEPENDS;SOURCES" ${ARGN})
@@ -456,7 +510,7 @@ include(cmake/NativeModules.cmake)
 target_sources(rawrcam_encoding PRIVATE ../../../../native/libjpeg-turbo/src/spng/spng.c)
 set_source_files_properties(../../../../native/libjpeg-turbo/src/spng/spng.c PROPERTIES COMPILE_OPTIONS "-w;-O3")
 target_include_directories(rawrcam_encoding PRIVATE ../../../../native/libjpeg-turbo/src/spng)
-target_link_libraries(rawrcam_encoding PUBLIC rawrcam_dng_capture PRIVATE z)
+target_link_libraries(rawrcam_encoding PUBLIC rawrcam_dng_capture)
 # WarpRectilinear fit (geometry/LensDistortion.cpp).
 target_link_libraries(rawrcam_dng_capture PRIVATE rawrcam_geometry)
 
@@ -484,11 +538,82 @@ add_library(rawrcam_native SHARED
 target_include_directories(rawrcam_native PRIVATE ../../../../native/tinydng)
 target_link_libraries(rawrcam_native PRIVATE rawr_tinydng)
 set_source_files_properties(video/RawVideoWriter.cpp video/RawVideoConvert.cpp video/RawVideoGpu.cpp PROPERTIES COMPILE_OPTIONS "-O3")
+
+# Rawr 17U fork: PANO and the BRACKET HDR merge, from apos-fandango's rawr-xiaomi14u (his pano/ sources and this
+# build of OpenCV as he set it up). X14U Pano merge: OpenCV's stitcher in its own library (librawrcam_pano), loaded only when a set is merged, so the
+# camera never depends on it. The official Android package leaves stitching out, so a slim static OpenCV (only the
+# modules the stitcher needs) is built once at configure time into build/opencv (kept between CI runs by a cache).
+if(ANDROID)
+  set(X14U_OPENCV_VERSION 4.10.0)
+  set(X14U_OPENCV_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../../build/opencv)
+  set(X14U_OPENCV_INSTALL ${X14U_OPENCV_DIR}/${X14U_OPENCV_VERSION}-${ANDROID_ABI})
+  if(NOT EXISTS ${X14U_OPENCV_INSTALL}/.done)
+    set(_src ${X14U_OPENCV_DIR}/opencv-${X14U_OPENCV_VERSION})
+    if(NOT EXISTS ${_src}/CMakeLists.txt)
+      file(DOWNLOAD https://github.com/opencv/opencv/archive/refs/tags/${X14U_OPENCV_VERSION}.tar.gz
+        ${X14U_OPENCV_DIR}/opencv-${X14U_OPENCV_VERSION}.tar.gz STATUS _dl SHOW_PROGRESS)
+      list(GET _dl 0 _dl_code)
+      if(NOT _dl_code EQUAL 0)
+        message(FATAL_ERROR "OpenCV download failed: ${_dl}")
+      endif()
+      file(ARCHIVE_EXTRACT INPUT ${X14U_OPENCV_DIR}/opencv-${X14U_OPENCV_VERSION}.tar.gz DESTINATION ${X14U_OPENCV_DIR})
+    endif()
+    set(_bld ${X14U_OPENCV_DIR}/build-${X14U_OPENCV_VERSION}-${ANDROID_ABI})
+    message(STATUS "X14U: building OpenCV ${X14U_OPENCV_VERSION} (stitching) for ${ANDROID_ABI}")
+    execute_process(
+      COMMAND ${CMAKE_COMMAND} -S ${_src} -B ${_bld} -G Ninja
+        -DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}
+        -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}
+        -DANDROID_ABI=${ANDROID_ABI} -DANDROID_PLATFORM=${ANDROID_PLATFORM} -DANDROID_STL=c++_static
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=${X14U_OPENCV_INSTALL}
+        -DBUILD_LIST=core,imgproc,imgcodecs,features2d,flann,calib3d,stitching
+        -DBUILD_SHARED_LIBS=OFF -DBUILD_opencv_world=OFF -DBUILD_JAVA=OFF -DBUILD_opencv_java=OFF
+        -DBUILD_ANDROID_PROJECTS=OFF -DBUILD_ANDROID_EXAMPLES=OFF -DBUILD_ANDROID_SERVICE=OFF
+        -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_DOCS=OFF -DBUILD_opencv_apps=OFF
+        -DBUILD_JPEG=ON -DWITH_JPEG=ON -DWITH_PNG=OFF -DWITH_TIFF=OFF -DWITH_WEBP=OFF -DWITH_OPENEXR=OFF
+        -DWITH_JASPER=OFF -DWITH_OPENJPEG=OFF -DWITH_AVIF=OFF -DWITH_IMGCODEC_HDR=OFF -DWITH_IMGCODEC_SUNRASTER=OFF
+        -DWITH_IMGCODEC_PXM=OFF -DWITH_IMGCODEC_PFM=OFF
+        -DWITH_OPENCL=OFF -DWITH_IPP=OFF -DWITH_ITT=OFF -DWITH_EIGEN=OFF -DWITH_PROTOBUF=OFF -DWITH_ADE=OFF
+        -DWITH_KLEIDICV=OFF -DWITH_ANDROID_MEDIANDK=OFF -DWITH_VULKAN=OFF -DWITH_FFMPEG=OFF -DBUILD_ZLIB=OFF
+        -DCV_TRACE=OFF -DOPENCV_ENABLE_NONFREE=OFF -DENABLE_PRECOMPILED_HEADERS=OFF
+      RESULT_VARIABLE _cfg)
+    if(NOT _cfg EQUAL 0)
+      message(FATAL_ERROR "OpenCV configure failed (${_cfg})")
+    endif()
+    execute_process(COMMAND ${CMAKE_COMMAND} --build ${_bld} --target install --parallel RESULT_VARIABLE _b)
+    if(NOT _b EQUAL 0)
+      message(FATAL_ERROR "OpenCV build failed (${_b})")
+    endif()
+    file(TOUCH ${X14U_OPENCV_INSTALL}/.done)
+    # Rawr 17U fork: only the installed libraries stay (a kept CI checkout with OpenCV's sources fails the Gradle
+    # wrapper check: they carry their own wrapper).
+    file(REMOVE_RECURSE ${_src} ${_bld} ${X14U_OPENCV_DIR}/opencv-${X14U_OPENCV_VERSION}.tar.gz)
+  endif()
+  # The NDK toolchain only searches its sysroot for packages, so point straight at the installed config.
+  file(GLOB_RECURSE _cv_configs ${X14U_OPENCV_INSTALL}/*OpenCVConfig.cmake)
+  list(FILTER _cv_configs EXCLUDE REGEX "abi-")
+  if(NOT _cv_configs)
+    message(FATAL_ERROR "OpenCVConfig.cmake not found under ${X14U_OPENCV_INSTALL}")
+  endif()
+  list(GET _cv_configs 0 _cv_config)
+  get_filename_component(OpenCV_DIR ${_cv_config} DIRECTORY)
+  find_package(OpenCV REQUIRED CONFIG PATHS ${OpenCV_DIR} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+  message(STATUS "X14U: OpenCV ${OpenCV_VERSION} from ${OpenCV_DIR}: ${OpenCV_LIBS}")
+  # Dec 13 (apos-fandango's main 656564fe): renderer/SourceCaptureExif.cpp, the DNG converter's lens EXIF helper,
+  # for the bracket RAW merge.
+  add_library(rawrcam_pano SHARED pano/PanoStitchJni.cpp pano/PanoStitchCore.cpp pano/StackJni.cpp renderer/SourceCaptureExif.cpp)
+  target_compile_features(rawrcam_pano PRIVATE cxx_std_17)
+  # SYSTEM: OpenCV's own headers stay out of our -Werror (Stack adds calib3d.hpp).
+  target_include_directories(rawrcam_pano SYSTEM PRIVATE ${OpenCV_INCLUDE_DIRS})
+  target_include_directories(rawrcam_pano PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  # The bracket RAW merge reads and writes DNGs through the converter (tinydng).
+  target_link_libraries(rawrcam_pano PRIVATE ${OpenCV_LIBS} rawrcam_dng_convert log z)
+  target_compile_options(rawrcam_pano PRIVATE -O2)
+endif()
 # Rawr 17U fork: RAW video DNGs carry the lens distortion as WarpRectilinear (geometry/LensDistortion.cpp).
 target_link_libraries(rawrcam_native PRIVATE rawrcam_geometry)
 target_link_libraries(rawrcam_native PRIVATE rawrcam_backend_options rawrcam_dng_convert rawrcam_camera rawrcam_capture rawrcam_color rawrcam_develop rawrcam_diagnostics_logging rawrcam_encoding rawrcam_monitoring rawrcam_renderer rawrcam_session rawrcam_tonemap rawrcam_video rawrcam_vulkan)
 add_dependencies(rawrcam_native rawrcam_shader_headers)
-target_link_options(rawrcam_native PRIVATE -Wl,--wrap=__android_log_print)
 # libadrenotools owns its runtime hook targets. Do not name those private
 # implementation targets here: their availability differs by upstream build
 # configuration/version, and FetchContent already includes normal ALL targets.
@@ -519,3 +644,5 @@ set_source_files_properties(capture/single/SingleShotSlot.cpp capture/single/Sin
 # timing representative of optimized CPU loops without changing the algorithm.
 set_source_files_properties(session/SessionEngine.cpp capture/ReducedRaw.cpp capture/BlockRemosaicGpu.cpp
   PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
+
+target_link_options(rawrcam_native PRIVATE -Wl,--wrap=__android_log_print)

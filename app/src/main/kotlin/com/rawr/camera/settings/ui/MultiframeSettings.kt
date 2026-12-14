@@ -78,6 +78,7 @@ internal fun MultiframeSettings(state: SettingsUiState, dispatch: SettingsDispat
             if (!bracketed) {
                 MultiframeSlider(spec(MultiframeNumericParameter.MaxFrames), tuning, enabled, dispatch)
                 MultiframeFramePresetsRow(tuning.maxFrames, lensFrameLimit, enabled, dispatch)
+                MultiframeFramePresetsRow(tuning.maxFrames, lensFrameLimit, enabled, dispatch)
                 if (tuning.maxFrames > 30) {
                     val burstLabel = String.format(Locale.US, "%.1f", tuning.maxFrames / 30f)
                     Text(
@@ -146,6 +147,17 @@ internal fun MultiframeSettings(state: SettingsUiState, dispatch: SettingsDispat
                     testTag = SettingsTestTags.row("Multiframe", "long_frame")
                 ) { dispatch.invoke(SetMultiframeRextureLongFrame(it)) }
                 SettingDivider()
+                SettingsSwitchRow(
+                    title = "Quad Merge",
+                    checked = state.values.multiframeQuadMerge,
+                    supportingText = "Experimental. On full-resolution quad lenses, merges the frames as the sensor " +
+                        "gives them instead of remosaicing each to Bayer first: more colour detail and faster " +
+                        "processing, but moving parts can show colour speckle. Applies the per-position correction " +
+                        "itself. Best with 12 or more frames. Other lenses are unaffected.",
+                    enabled = enabled,
+                    testTag = SettingsTestTags.row("Multiframe", "quad_merge")
+                ) { dispatch.invoke(SetMultiframeQuadMerge(it)) }
+                SettingDivider()
                 DropdownChoiceRow(
                     title = "CPU Alignment",
                     selected = state.values.multiframeCpuAlign,
@@ -189,7 +201,6 @@ internal fun MultiframeSettings(state: SettingsUiState, dispatch: SettingsDispat
                 )
                 SettingDivider()
                 MultiframeSlider(spec(MultiframeNumericParameter.MaxFrames), tuning, enabled, dispatch)
-                MultiframeFramePresetsRow(tuning.maxFrames, lensFrameLimit, enabled, dispatch)
                 SettingDivider()
                 // Its range follows Maximum Frames (a 2-frame burst stays before the press).
                 val afterMax = tuning.maxPostShutterFrames()
@@ -245,6 +256,7 @@ private fun MultiframeSlider(
             }
     ) { dispatch.invoke(SetMultiframeNumericValue(spec.parameter, it)) }
 }
+
 
 @Composable
 private fun MultiframeFramePresetsRow(

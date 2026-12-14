@@ -6,10 +6,14 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
@@ -58,7 +62,7 @@ private const val STEADY_HOLD_MS = 1500L
  * - ASTRO moves to the 1x and sets focus to infinity; AF comes back when Astro (or NIGHT) goes.
  */
 @Composable
-internal fun NightPanel(state: CaptureUiState, dispatch: CaptureDispatch, modifier: Modifier = Modifier) {
+internal fun NightPanel(state: CaptureUiState, dispatch: CaptureDispatch, modifier: Modifier = Modifier, fill: Boolean = false) {
     val nightOn by NightSettings.modeOn.collectAsState()
     val night = nightOn && state.captureMode == CaptureMode.Photo
     val context = LocalContext.current
@@ -71,8 +75,9 @@ internal fun NightPanel(state: CaptureUiState, dispatch: CaptureDispatch, modifi
     val maxIso by NightSettings.maxIso.collectAsState()
 
     NightSteadyEffect(night)
+    val long = plan.family == com.rawr.camera.night.NightFamily.Motion
     NightAstroEffect(night && plan == NightPlan.Astro, state, dispatch)
-    NightDimEffect(night && run != null)
+    NightDimEffect(night && run != null && !long)  // LONG keeps the screen's brightness (as apos-fandango's)
     if (!night) return
 
     val meterS = NightPlanner.parseShutterLabel(state.exposureApplied.shutter?.displayLabel)
@@ -92,8 +97,12 @@ internal fun NightPanel(state: CaptureUiState, dispatch: CaptureDispatch, modifi
     // Paulo (Dec 6): a row of chips at the foot of the picture, just above the values, in the VIEW sheet's style (value
     // over name); held sideways each chip's text turns, as the values row's do.
     val o = state.orientation
+    // Under the picture: across its width as the FILM sheet, its cells sharing the row (Paulo, Dec 13: the row was a
+    // small box, out of proportion with the sheets, and a little higher than them).
+    androidx.compose.runtime.CompositionLocalProvider(LocalChipFill provides fill) {
     Row(
         modifier
+            .then(if (fill) Modifier.fillMaxWidth().padding(horizontal = CaptureDimens.CompactParamRowEdgeInset) else Modifier)
             .flatSheet(androidx.compose.foundation.shape.RoundedCornerShape(14.dp), Color.Black.copy(alpha = .66f))
             .testTag("night_panel")
             .padding(6.dp),
@@ -102,16 +111,25 @@ internal fun NightPanel(state: CaptureUiState, dispatch: CaptureDispatch, modifi
     ) {
         val r = run
         if (r == null) {
-            NightChip(plan.label.replace("LOW LIGHT", "LOW LT"), "PLAN", plan != NightPlan.Auto, o, "night_plan") {
+            // LONG (from apos-fandango's rawr-xiaomi14u): EFFECT (Smooth / Light trails) and LENGTH; the shot chip says
+            // when Light trails can't run (too bright), and the last chip HANDHELD for daylight's short Smooth frames.
+            NightChip(plan.label.replace("LOW LIGHT", "LOW LT"), if (long) "EFFECT" else "PLAN",
+                long || plan != NightPlan.Auto, o, "night_plan") {
                 NightSettings.cyclePlan()
             }
-            NightChip(NightSettings.timeLabel(timeS), "TIME", timeS > 0, o, "night_time") { NightSettings.cycleTime() }
-            NightChip(
+            NightChip(NightSettings.timeLabel(timeS), if (long) "LENGTH" else "TIME", long || timeS > 0, o, "night_time") {
+                NightSettings.cycleTime()
+            }
+            if (shot?.tooBright == true) NightChip("TOO BRIGHT", "NEEDS THE DARK", false, o, "night_shot", width = 92.dp,
+                valueColor = Color(0xFFFFB347))
+            else NightChip(
                 shot?.let { NightPlanner.shotLabel(it) } ?: "—",
                 shot?.let { "ISO ${it.iso} · ${NightPlanner.durationLabel(it.totalS)}" } ?: "METERING",
                 false, o, "night_shot", width = 92.dp
             )
-            NightChip(
+            if (shot?.handheld == true) NightChip("HANDHELD", "HOLD STILL", false, o, "night_steady", width = 78.dp,
+                valueColor = Color(0xFF7BD88F))
+            else NightChip(
                 if (motion.steady) "STEADY" else "TRIPOD",
                 if (motion.steady) "OK" else "NEEDED",
                 false, o, "night_steady",
@@ -120,7 +138,7 @@ internal fun NightPanel(state: CaptureUiState, dispatch: CaptureDispatch, modifi
         } else {
             val s = r.shot
             val elapsedS = ((nowMs - r.startedAtMs) / 1000.0).coerceAtLeast(0.0)
-            val frame = (elapsedS / s.frameShutterS).toInt().coerceIn(0, s.frames - 1) + 1
+            val frame = (elapsedS / maxOf(s.frameShutterS, NightPlanner.VIEWFINDER_FRAME_S)).toInt().coerceIn(0, s.frames - 1) + 1
             val leftS = (s.totalS - elapsedS).coerceAtLeast(0.0)
             NightChip(
                 when {
@@ -134,11 +152,126 @@ internal fun NightPanel(state: CaptureUiState, dispatch: CaptureDispatch, modifi
             NightChip(NightPlanner.shotLabel(s), "ISO ${s.iso}", false, o, "night_shot", width = 92.dp)
         }
     }
+    }
 }
+
+/**
+ * Rawr 17U fork: the BURST row (Photo with DRIVE on BURST; burst/BurstDrive), where NIGHT's row sits: FRAMES and FPS,
+ * the time it takes; during a burst the count. The last burst's result stays in the third chip until the next.
+ */
+@Composable
+internal fun BurstPanel(state: CaptureUiState, modifier: Modifier = Modifier, fill: Boolean = false,
+                        dispatch: CaptureDispatch? = null) {
+    val nightOn by NightSettings.modeOn.collectAsState()
+    val on by com.rawr.camera.burst.BurstDrive.on.collectAsState()
+    val panoOn by com.rawr.camera.pano.PanoMode.on.collectAsState()
+    if (!on || nightOn || panoOn || state.captureMode != CaptureMode.Photo) return
+    val frames by com.rawr.camera.burst.BurstDrive.frames.collectAsState()
+    val fps by com.rawr.camera.burst.BurstDrive.fps.collectAsState()
+    val intervalOn by com.rawr.camera.burst.BurstDrive.intervalOn.collectAsState()
+    val intervalS by com.rawr.camera.burst.BurstDrive.intervalS.collectAsState()
+    val run by com.rawr.camera.burst.BurstDrive.run.collectAsState()
+    val last by com.rawr.camera.burst.BurstDrive.last.collectAsState()
+    val o = state.orientation
+    // Under the picture: across its width as the FILM sheet, its cells sharing the row (Paulo, Dec 13: the row was a
+    // small box, out of proportion with the sheets, and a little higher than them).
+    androidx.compose.runtime.CompositionLocalProvider(LocalChipFill provides fill) {
+    Row(
+        modifier
+            .then(if (fill) Modifier.fillMaxWidth().padding(horizontal = CaptureDimens.CompactParamRowEdgeInset) else Modifier)
+            .flatSheet(androidx.compose.foundation.shape.RoundedCornerShape(14.dp), Color.Black.copy(alpha = .66f))
+            .testTag("burst_panel")
+            .padding(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (DockLayout.on) 0.dp else 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val r = run
+        val bracketOn by com.rawr.camera.burst.BurstDrive.bracketOn.collectAsState()
+        if (bracketOn) {
+            // BRACKET: photos in the set and the step between them; the set is centred on the meter.
+            val bracketFrames by com.rawr.camera.burst.BurstDrive.bracketFrames.collectAsState()
+            val stepThirds by com.rawr.camera.burst.BurstDrive.bracketStepThirds.collectAsState()
+            if (r == null) {
+                NightChip("$bracketFrames", "FRAMES", true, o, "bracket_frames") { com.rawr.camera.burst.BurstDrive.cycleBracketFrames() }
+                NightChip(com.rawr.camera.burst.BurstDrive.stepLabel(stepThirds) + " EV", "STEP", true, o, "bracket_step") {
+                    com.rawr.camera.burst.BurstDrive.cycleBracketStep()
+                }
+                // CENTRE moves the set off the meter; HDR turns the in-camera merge off (the DNGs stay either way).
+                val shiftThirds by com.rawr.camera.burst.BurstDrive.bracketShiftThirds.collectAsState()
+                val hdrMode by com.rawr.camera.burst.BurstDrive.bracketHdrMode.collectAsState()
+                NightChip(com.rawr.camera.burst.BurstDrive.shiftLabel(shiftThirds), "CENTRE", shiftThirds != 0, o, "bracket_centre") {
+                    com.rawr.camera.burst.BurstDrive.cycleBracketShift()
+                }
+                NightChip(com.rawr.camera.burst.BurstDrive.HDR_MODES[hdrMode], "HDR", hdrMode != 0, o, "bracket_hdr") {
+                    com.rawr.camera.burst.BurstDrive.cycleBracketHdr()
+                }
+                // Press and hold RANGE to see a frame of the set in the viewfinder, darkest at its left end, brightest
+                // at its right; slide along it for the others (Oleg Seknin's idea, after apos-fandango's ruler).
+                var previewEv by remember { androidx.compose.runtime.mutableStateOf<Double?>(null) }
+                val evs = com.rawr.camera.burst.BurstDrive.bracketEvs()
+                fun evLabel(v: Double): String {
+                    val t = "%.1f".format(java.util.Locale.ROOT, kotlin.math.abs(v)).removeSuffix(".0")
+                    return (if (v > 0) "+" else if (v < 0) "−" else "") + t + " EV"
+                }
+                val shownEv = previewEv
+                // A set's result shows a few seconds in the ruler's title, then the ruler is back as it was.
+                var showLast by remember { androidx.compose.runtime.mutableStateOf(false) }
+                androidx.compose.runtime.LaunchedEffect(last) {
+                    showLast = last.isNotEmpty()
+                    if (showLast) { delay(4000); showLast = false }
+                }
+                // Paulo (Dec 13): the chip had no sign it could be held; now a small ruler, a tick per photo of the
+                // set (the 0 EV one taller), its ends' EVs under it; held: PREVIEW, a dot on the frame and its EV.
+                val selected = shownEv?.let { e -> evs.indexOfFirst { it == e } }?.takeIf { it >= 0 }
+                NightChip(
+                    "", "", shownEv != null, o, "bracket_range", width = 96.dp,
+                    ruler = RangeRuler(
+                        evs = evs,
+                        selected = selected,
+                        title = if (shownEv != null) "PREVIEW" else if (showLast) last else "HOLD · SLIDE",
+                        caption = if (shownEv != null) evLabel(shownEv) else null,
+                        ends = evs.firstOrNull()?.let { evLabel(it).removeSuffix(" EV") } to evs.lastOrNull()?.let { evLabel(it).removeSuffix(" EV") }
+                    ),
+                    onPress = if (dispatch == null) null else { fraction ->
+                        val ev = fraction?.let { evs[(it * evs.size).toInt().coerceIn(0, evs.lastIndex)] }
+                        if (ev != previewEv) {
+                            previewEv = ev
+                            dispatch(com.rawr.camera.architecture.PreviewBracketFrame(ev))
+                        }
+                    }
+                )
+            } else {
+                NightChip(if (r.stopping) "STOP" else "${r.kept}/${r.total}", "FRAME", true, o, "bracket_frame", width = 92.dp)
+                NightChip("TAP", "TO STOP", false, o, "bracket_stop")
+            }
+        } else if (r == null) {
+            NightChip("$frames", "FRAMES", true, o, "burst_frames") { com.rawr.camera.burst.BurstDrive.cycleFrames() }
+            // INTERVAL: EVERY n seconds in FPS's place.
+            if (intervalOn) NightChip("$intervalS S", "EVERY", true, o, "burst_every") { com.rawr.camera.burst.BurstDrive.cycleInterval() }
+            else NightChip("$fps", "FPS", true, o, "burst_fps") { com.rawr.camera.burst.BurstDrive.cycleFps() }
+            NightChip(NightPlanner.durationLabel(if (intervalOn) frames * intervalS.toDouble() else frames / fps.toDouble()),
+                "RAW", false, o, "burst_info")
+            // The viewer; after a burst it reads what the burst kept ("300 frames").
+            val viewerContext = LocalContext.current
+            NightChip(if (last.isNotEmpty()) last else "OPEN", "BURSTS", last.isNotEmpty(), o, "burst_viewer", width = 96.dp) {
+                com.rawr.camera.burst.BurstViewerActivity.open(viewerContext)
+            }
+        } else {
+            NightChip(if (r.stopping) "STOP" else "${r.kept}/${r.total}", "FRAME", true, o, "burst_frame", width = 92.dp)
+            if (intervalOn) NightChip("$intervalS S", "EVERY", false, o, "burst_every")
+            else NightChip("$fps", "FPS", false, o, "burst_fps")
+            NightChip("TAP", "TO STOP", false, o, "burst_stop")
+        }
+    }
+    }
+}
+
+/** The NIGHT / BURST row spans the picture's width (its cells share it). */
+private val LocalChipFill = androidx.compose.runtime.staticCompositionLocalOf { false }
 
 /** A NIGHT chip: value over name, as the VIEW sheet's chips; null [onClick] for a readout. */
 @Composable
-private fun NightChip(
+private fun androidx.compose.foundation.layout.RowScope.NightChip(
     value: String,
     label: String,
     active: Boolean,
@@ -146,25 +279,65 @@ private fun NightChip(
     tag: String,
     width: androidx.compose.ui.unit.Dp = 64.dp,
     valueColor: Color? = null,
+    /** Press and hold: where the finger is along the chip (0 left … 1 right), null at the release. */
+    onPress: ((Float?) -> Unit)? = null,
+    /** Drawn as a ruler instead of value over name (BRACKET's RANGE). */
+    ruler: RangeRuler? = null,
     onClick: (() -> Unit)? = null
 ) {
     val haptics = LocalCaptureHaptics.current
+    // A long press explains the chip, as the other rows' keys do (Paulo, Dec 13); RANGE's hold is its preview.
+    val showHelp = rememberControlHelp()
+    val help = if (onPress == null) chipHelp(tag, label) else null
+    val latestPress = androidx.compose.runtime.rememberUpdatedState(onPress)
     androidx.compose.foundation.layout.Box(
         Modifier
-            .width(width)
+            // Across the picture: the cells share the row by their widths; otherwise fixed widths.
+            .then(if (LocalChipFill.current) Modifier.weight(width.value) else Modifier.width(width))
             .height(48.dp)
             // Dock layout: a cell like the rest (name over value, a hairline, white when set), no chip.
             .then(if (DockLayout.on) Modifier.dockCell(false) else Modifier.viewfinderChip(active = active))
             .testTag(tag)
             .then(
-                if (onClick != null) Modifier.captureClickable(shape = CaptureTextRippleShape) {
+                if (onClick != null) Modifier.captureCombinedClickable(
+                    shape = CaptureTextRippleShape,
+                    onLongClickLabel = if (help != null) "Explain" else null,
+                    onLongClick = help?.let { h -> { showHelp(h) } },
+                    // A double tap puts the chip back to its first value, as the other rows' keys do (Paulo, Dec 13).
+                    onDoubleClick = chipReset(tag)?.let { reset -> { haptics.selection(); reset() } }
+                ) {
                     haptics.selection()
                     onClick()
+                } else if (help != null) Modifier.captureCombinedClickable(
+                    shape = CaptureTextRippleShape, onLongClickLabel = "Explain", onLongClick = { showHelp(help) }
+                ) {} else Modifier
+            )
+            .then(
+                if (onPress != null) Modifier.pointerInput(Unit) {
+                    // The latest [onPress] (the set's EVs change with FRAMES / STEP / CENTRE while the chip stays).
+                    val press: (Float?) -> Unit = { latestPress.value?.invoke(it) }
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
+                        haptics.selection()
+                        press((down.position.x / size.width).coerceIn(0f, 1f))
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) break
+                                press((change.position.x / size.width).coerceIn(0f, 0.999f))
+                                change.consume()
+                            }
+                        } finally {
+                            press(null)
+                        }
+                    }
                 } else Modifier
             ),
         contentAlignment = Alignment.Center
     ) {
-        if (DockLayout.on) Column(Modifier.uprightInLandscape(o).dockDot(active), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (ruler != null) RangeRulerContent(ruler, o)
+        else if (DockLayout.on) Column(Modifier.uprightInLandscape(o).dockDot(active), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(tr(label), color = DockLayout.Label, fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold,
                 fontSize = 7.5.sp, maxLines = 1, softWrap = false)
             Text(tr(value), color = valueColor ?: if (active) DockLayout.AccentText else DockLayout.Idle, fontFamily = CaptureMono,
@@ -262,4 +435,91 @@ private fun NightDimEffect(dim: Boolean) {
             if (dim && window != null && before != null) window.attributes = window.attributes.apply { screenBrightness = before }
         }
     }
+}
+
+/** What a long press on a NIGHT / LONG / DRIVE chip says (English keys, translated in the i18n files). */
+private fun chipHelp(tag: String, label: String): String? = when (tag) {
+    "night_plan" -> if (label == "EFFECT")
+        "Effect: SMOOTH averages the frames, so moving water, clouds and crowds blur; TRAILS keeps the brightest of each frame, for light and star trails (needs the dark). Tap to change."
+        else "Plan: how NIGHT takes the shot. AUTO picks from the light and how steady the phone is; the others fix it (ASTRO for stars, on a tripod). Tap to change."
+    "night_time" -> if (label == "LENGTH")
+        "Length: how long the exposure lasts; longer gives more blur on what moves. Tap to change."
+        else "Time: how long NIGHT gathers light. AUTO picks it from the light; longer is cleaner but needs a steadier phone. Tap to change."
+    "night_shot" -> "Shot: the frames and shutter the shot will take, with its ISO and total time. It follows the light."
+    "night_steady" -> "Steady: whether the phone is still enough. TRIPOD NEEDED: rest it on something. HANDHELD: short frames, aligned on the phone."
+    "night_frame", "burst_frame", "bracket_frame" -> "Frame: how far the shot is. Tap the shutter to stop early; the frames already taken are kept."
+    "night_left" -> "Left: the time until the shot is done."
+    "bracket_frames" -> "Frames: how many photos the set takes. Tap to change."
+    "bracket_step" -> "Step: the exposure between one photo and the next. Tap to change."
+    "bracket_centre" -> "Centre: moves the whole set darker (−) or brighter (+) from the meter, without touching EV. Tap to change."
+    "bracket_hdr" -> "HDR: what the set is merged into after it. JPG: one photo, with what moved left out. DNG: one linear raw with the whole range, for Lightroom. BOTH, or OFF for the photos alone. Tap to change."
+    "burst_frames" -> "Frames: how many RAW frames a tap takes. Tap to change."
+    "burst_fps" -> "FPS: frames a second. The camera runs 30; 15 keeps 1 in 2, 10 keeps 1 in 3. Tap to change."
+    "burst_every" -> "Every: the seconds between frames in INTERVAL. Tap to change."
+    "burst_info" -> "RAW: how long the burst lasts; its frames go into one .rraw file."
+    "burst_viewer" -> "Bursts: opens the burst viewer, to save frames as DNG or stack them."
+    "burst_stop", "bracket_stop" -> "Tap the shutter to stop early."
+    else -> null
+}
+
+/** BRACKET's RANGE as a ruler: the set's EVs (darkest first), the held one, the title and what goes under it. */
+internal data class RangeRuler(
+    val evs: List<Double>,
+    val selected: Int?,
+    val title: String,
+    val caption: String?,
+    val ends: Pair<String?, String?>
+)
+
+@Composable
+private fun RangeRulerContent(ruler: RangeRuler, o: com.rawr.camera.model.Orientation) {
+    val accent = DockLayout.AccentText
+    val held = ruler.selected != null
+    Column(Modifier.uprightInLandscape(o).fillMaxWidth().padding(horizontal = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        // Tight line heights: with the phone's larger text sizes the EVs under the ruler fell out of the 48 dp chip
+        // (Paulo, Dec 13: they didn't show).
+        Text(tr(ruler.title), color = if (held) accent else DockLayout.Label, fontFamily = CaptureMono,
+            fontWeight = FontWeight.SemiBold, fontSize = 7.5.sp, lineHeight = 8.5.sp, maxLines = 1, softWrap = false,
+            modifier = Modifier.marqueeIfLong())
+        val n = ruler.evs.size.coerceAtLeast(1)
+        val zero = ruler.evs.indexOfFirst { kotlin.math.abs(it) < 1e-6 }
+        androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(13.dp)) {
+            // A tick at the middle of each photo's share of the chip (where a finger picks it).
+            val y = size.height / 2f
+            val xs = List(n) { (it + 0.5f) / n * size.width }
+            drawLine(Color.White.copy(alpha = .28f), androidx.compose.ui.geometry.Offset(xs.first(), y),
+                androidx.compose.ui.geometry.Offset(xs.last(), y), 1.5.dp.toPx())
+            xs.forEachIndexed { i, x ->
+                if (i == ruler.selected) drawCircle(accent, 4.5.dp.toPx(), androidx.compose.ui.geometry.Offset(x, y))
+                else {
+                    val h = (if (i == zero) 6.dp else 4.dp).toPx()
+                    drawLine(Color.White.copy(alpha = .85f), androidx.compose.ui.geometry.Offset(x, y - h),
+                        androidx.compose.ui.geometry.Offset(x, y + h), 1.5.dp.toPx())
+                }
+            }
+        }
+        if (ruler.caption != null) {
+            Text(ruler.caption, color = Color.White, fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold,
+                fontSize = 8.5.sp, lineHeight = 9.5.sp, maxLines = 1, softWrap = false)
+        } else androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth()) {
+            // The ends' EVs under the end ticks, and 0 under the middle when the set is centred.
+            val small = androidx.compose.ui.text.TextStyle(fontFamily = CaptureMono, fontSize = 8.sp, lineHeight = 9.sp)
+            Text(ruler.ends.first ?: "", color = DockLayout.Label, style = small, maxLines = 1,
+                modifier = Modifier.align(Alignment.CenterStart))
+            if (n % 2 == 1 && zero == n / 2) Text("0", color = DockLayout.Label, style = small, maxLines = 1,
+                modifier = Modifier.align(Alignment.Center))
+            Text(ruler.ends.second ?: "", color = DockLayout.Label, style = small, maxLines = 1,
+                modifier = Modifier.align(Alignment.CenterEnd))
+        }
+    }
+}
+
+/** What a double tap on a chip resets (null: nothing to reset). */
+private fun chipReset(tag: String): (() -> Unit)? = when (tag) {
+    "night_plan" -> { { NightSettings.resetPlan() } }
+    "night_time" -> { { NightSettings.resetTime() } }
+    "bracket_frames", "bracket_step", "bracket_centre", "bracket_hdr", "burst_frames", "burst_fps", "burst_every" ->
+        { { com.rawr.camera.burst.BurstDrive.resetChip(tag) } }
+    else -> null
 }

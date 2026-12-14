@@ -53,6 +53,37 @@ float gat(float x) {
     return (2.0 / a) * sqrt(max(0.0, a * x + 0.375 * a * a + p.beta));
 }
 
+// Quad: a 2 x 2 raster block is one colour, so the block means form a half-resolution Bayer mosaic. The guide at block b is
+// its bilinear demosaic: the block's own colour, the others from the 2 or 4 nearest blocks of that colour (mirrored by two
+// blocks at the border so the colour is kept). w = GAT grey of the three colours (base only).
+float blockMean(ivec2 b, ivec2 gSize, ivec2 rawSize) {
+    if (b.x < 0) b.x += 2;
+    if (b.y < 0) b.y += 2;
+    if (b.x >= gSize.x) b.x -= 2;
+    if (b.y >= gSize.y) b.y -= 2;
+    const ivec2 q = 2 * b;
+    return 0.25 * (normalizedRaw(q, rawSize) + normalizedRaw(q + ivec2(1, 0), rawSize) + normalizedRaw(q + ivec2(0, 1), rawSize) +
+                   normalizedRaw(q + 1, rawSize));
+}
+vec4 quadGuide(ivec2 b, ivec2 gSize, ivec2 rawSize) {
+    const int bayer = rxBayerCfa(p.cfa);
+    const int own = rxChannel(b, bayer);
+    const float m = blockMean(b, gSize, rawSize);
+    const float h = 0.5 * (blockMean(b + ivec2(-1, 0), gSize, rawSize) + blockMean(b + ivec2(1, 0), gSize, rawSize));
+    const float v = 0.5 * (blockMean(b + ivec2(0, -1), gSize, rawSize) + blockMean(b + ivec2(0, 1), gSize, rawSize));
+    vec3 rgb;
+    if (own == 1) {
+        const bool redRow = rxChannel(b + ivec2(1, 0), bayer) == 0;   // red blocks left and right of this green block
+        rgb = vec3(redRow ? h : v, m, redRow ? v : h);
+    } else {
+        const float d = 0.25 * (blockMean(b + ivec2(-1, -1), gSize, rawSize) + blockMean(b + ivec2(1, -1), gSize, rawSize) +
+                                blockMean(b + ivec2(-1, 1), gSize, rawSize) + blockMean(b + ivec2(1, 1), gSize, rawSize));
+        rgb = own == 0 ? vec3(m, 0.5 * (h + v), d) : vec3(d, 0.5 * (h + v), m);
+    }
+    const float grey = p.isBase != 0 ? 0.25 * (gat(rgb.r) + 2.0 * gat(rgb.g) + gat(rgb.b)) : 0.0;
+    return vec4(rgb, grey);
+}
+
 void main() {
     const ivec2 tid2 = ivec2(gl_LocalInvocationID.xy);
     const int tid = tid2.y * PG + tid2.x;
@@ -70,25 +101,38 @@ void main() {
 
     const ivec2 red = rxRedOffset(p.cfa);
     const int redIndex = 2 * red.y + red.x;
+#ifdef RX_QUAD
+    const bool quad = true;   // a separate variant: a runtime branch changes the Bayer build's arithmetic
+#else
+    const bool quad = false;
+#endif
     for (int i = tid; i < G_T * G_T; i += NT) {
         ivec2 origin = g0 - 1;
         ivec2 g = clamp(origin + ivec2(i % G_T, i / G_T), ivec2(0), gSize - 1) - origin;
+        if (quad) {
+            sGuide[i] = quadGuide(origin + g, gSize, rawSize);
+            continue;
+        }
         vec4 raw = sRawL3[g.y * RAW_BLOCKS + g.x];
         float grey = 0.0;
         if (p.isBase != 0) grey = 0.25 * (gat(raw.x) + gat(raw.y) + gat(raw.z) + gat(raw.w));
         // Flipping the column or row bit of the red site selects the two greens. Flipping both selects blue.
         sGuide[i] = vec4(raw[redIndex], 0.5 * (raw[redIndex ^ 1] + raw[redIndex ^ 2]), raw[redIndex ^ 3], grey);
     }
-    // Apply [1 4 6 4 1]/16 to four pixels at a time, keeping each pixel's tap order.
+    // Bayer: [1 4 6 4 1]/16 removes the period-2 colour pattern. Quad: [1 2 2 2 1]/8 is zero at periods 2 and 4 (the
+    // [1 4 6 4 1] filter passes 25% of the quad period-4 colour pattern, which the finest alignment level would match).
+    // Apply the filter to four pixels at a time, keeping each pixel's tap order.
     for (int i = tid; i < RAW_BLOCKS * L3_BLOCKS; i += NT) {
         int src = (i / L3_BLOCKS) * RAW_BLOCKS + i % L3_BLOCKS;
         vec4 a = sRawL3[src], b = sRawL3[src + 1], c = sRawL3[src + 2];
-        sFilter[i] = (a + 4.0 * vec4(a.y, b.x, a.w, b.z) + 6.0 * b + 4.0 * vec4(b.y, c.x, b.w, c.z) + c) * 0.0625;
+        if (quad) sFilter[i] = (a + 2.0 * (vec4(a.y, b.x, a.w, b.z) + b + vec4(b.y, c.x, b.w, c.z)) + c) * 0.125;
+        else sFilter[i] = (a + 4.0 * vec4(a.y, b.x, a.w, b.z) + 6.0 * b + 4.0 * vec4(b.y, c.x, b.w, c.z) + c) * 0.0625;
     }
     barrier();
     for (int i = tid; i < L3_BLOCKS * L3_BLOCKS; i += NT) {
         vec4 a = sFilter[i], b = sFilter[i + L3_BLOCKS], c = sFilter[i + 2 * L3_BLOCKS];
-        sRawL3[i] = (a + 4.0 * vec4(a.zw, b.xy) + 6.0 * b + 4.0 * vec4(b.zw, c.xy) + c) * 0.0625;
+        if (quad) sRawL3[i] = (a + 2.0 * (vec4(a.zw, b.xy) + b + vec4(b.zw, c.xy)) + c) * 0.125;
+        else sRawL3[i] = (a + 4.0 * vec4(a.zw, b.xy) + 6.0 * b + 4.0 * vec4(b.zw, c.xy) + c) * 0.0625;
     }
     barrier();
 

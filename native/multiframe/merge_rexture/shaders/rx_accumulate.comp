@@ -70,6 +70,9 @@ const float FRAME_NORM_FLOOR = 0.1;
 // Exponent of the normalisation: 1 = every frame carries the same weight whatever its sample offsets (sharpness falls as frames are
 // added), 0 = plain kernel weights (base ~3x over-weighted). 0.5 keeps the grain of 1 and the detail of 0 (tmp/rxsoft).
 const float FRAME_NORM_GAMMA = 0.5;
+#ifndef RX_QUAD_NORM_FLOOR
+#define RX_QUAD_NORM_FLOOR 0.1
+#endif
 
 uint loadRaw(int f, ivec2 q) { return f == 0 ? imageLoad(rawU16, q).x : imageLoad(rawU16B, q).x; }
 vec2 loadFlow(int f, ivec2 q) { return f == 0 ? imageLoad(flowI, q).xy : imageLoad(flowB, q).xy; }
@@ -198,7 +201,10 @@ void accumulateFrame(int f, ivec2 o, float fitBase, inout PixelAccumulation acc)
     vec3 sc;
     {
         const float rw = max(r * p.frameWeight, 1e-30);
-        sc = pow(vec3(1.0) / max(normalizationWeight / rw, vec3(FRAME_NORM_FLOOR)), vec3(FRAME_NORM_GAMMA));
+        // Quad: a colour's taps can be one far corner sample (its block is 2 px away); boosting that sample to a full frame's
+        // weight lets it set the colour where few frames merged (coloured dots at moving edges), so the floor is higher.
+        const float normFloor = rxIsQuad(p.cfa) ? RX_QUAD_NORM_FLOOR : FRAME_NORM_FLOOR;
+        sc = pow(vec3(1.0) / max(normalizationWeight / rw, vec3(normFloor)), vec3(FRAME_NORM_GAMMA));
         fs *= sc;
         fw *= sc;
         f2 *= sc * sc;

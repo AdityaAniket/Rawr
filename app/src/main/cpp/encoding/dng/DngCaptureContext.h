@@ -4,7 +4,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <vector>
 
 #include "encoding/OutputFd.h"
 #include "metadata/GpsMetadata.h"

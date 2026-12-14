@@ -3,6 +3,7 @@ package com.rawr.camera
 import com.rawr.camera.ui.isFrontLens
 import com.rawr.camera.video.VideoCodecSettings.Format as VideoFormat
 import kotlinx.coroutines.flow.drop
+import com.rawr.camera.settings.model.forVideo
 import com.rawr.camera.settings.model.withLensSelected
 import com.rawr.camera.settings.model.MultiframeNumericParameter
 import com.rawr.camera.settings.model.activeLensHasOwnLook
@@ -75,6 +76,8 @@ import kotlinx.coroutines.withContext
  */
 class CaptureViewModel(application: Application) : AndroidViewModel(application) {
     val previewCoordinator = RawPreviewCoordinator(application)
+        .also { com.rawr.camera.burst.BurstDrive.attach(application, it) }  // Rawr 17U fork: Photo's BURST drive
+        .also { com.rawr.camera.pano.PanoMode.attach(application) }  // Rawr 17U fork: PANO's merge
     private val settingsDefaults = SettingsCatalog.initialState().values
     private val settingsEditor = SettingsPreferencesStore.editor(application, settingsDefaults)
 
@@ -569,7 +572,8 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         mutableFilmSimQuick.value = next.toFilmSimQuickState()
-        previewCoordinator.setFilmSimLook(next.filmSimLook.toFloatArray(), next.filmSimLook.toIntArray())
+        val shown = next.filmSimLook.forVideo(next.isVideo)
+        previewCoordinator.setFilmSimLook(shown.toFloatArray(), shown.toIntArray())
     }
 
     @Volatile private var lastControlsBeforeReset: String? = null
@@ -636,7 +640,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
                     if (video) c.copy(videoHighlightCompression = it) else c.copy(photoHighlightCompression = it)
                 }
                 is CaptureQuickEvent.SetMultiframeFrames -> c.editActiveMultiframeTuning {
-                    it.withValue(MultiframeNumericParameter.MaxFrames, event.frames.coerceIn(1, 90).toFloat())
+                    it.withValue(MultiframeNumericParameter.MaxFrames, event.frames.coerceIn(1, 30).toFloat())
                 }
                 CaptureQuickEvent.ToggleOwnMultiframe -> c.lastLensId?.let { lens ->
                     if (lens in c.multiframeTuningByLens) c.copy(multiframeTuningByLens = c.multiframeTuningByLens - lens)

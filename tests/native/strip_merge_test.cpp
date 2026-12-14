@@ -86,5 +86,17 @@ int main() {
         // One window stays one window.
         assert(stripWindows(8160, 6144, 56'000'000, 256, 128, true).size() == 1);
     }
+    {
+        // Quad frames: every window starts on the colour period (4 rows), memory-fit balanced or not.
+        for (const bool balanced : {false, true})
+            for (const std::uint64_t mp : {16'000'000ull, 21'000'000ull, 31'300'000ull}) {
+                const auto w = stripWindows(8160, 6144, mp, 256, 128, balanced, 4);
+                assert(w.size() > 1 && w.back().y0 + w.back().rows == 6144 && w.back().writeEnd == 6144);
+                for (std::size_t k = 0; k < w.size(); ++k) {
+                    assert(w[k].y0 % 4 == 0);
+                    if (k) assert(w[k - 1].y0 + w[k - 1].rows - w[k].y0 >= 254);
+                }
+            }
+    }
     return 0;
 }

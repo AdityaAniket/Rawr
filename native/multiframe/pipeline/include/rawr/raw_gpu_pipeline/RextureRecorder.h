@@ -79,6 +79,8 @@ class RextureRecorder final {
     // Profiling: called with the stage name after each dispatch group of the companion stages (never set in production).
     using Mark = std::function<void(const char*)>;
     void setMark(Mark mark) const { mark_ = std::move(mark); }
+    // Quad bursts (config.quad): the base frame remosaiced to Bayer, same size and levels as the raw frames.
+    void setQuadBase(VkImageView bayerBase) { quadBase_ = bayerBase; }
     // Number of marks recordAlignmentLevel emits for level l.
     static std::uint32_t alignmentMarks(std::uint32_t level) noexcept { return level == 0 ? 4u : 3u; }
     // Marks recordAlignmentLevel emits for level l of this arena: level 1 is also filled (two more marks) while its tile grid is
@@ -90,6 +92,12 @@ class RextureRecorder final {
     }
 
    private:
+    // CFA code of the raw frames (quad flag in bit 2, rx_common.glsl RX_CFA_QUAD) and of the Bayer images.
+    std::int32_t rawCfa() const { return std::int32_t(config_.cfa) | (config_.quad ? 4 : 0); }
+    std::int32_t bayerCfa() const { return std::int32_t(config_.cfa); }
+    // The Bayer image of the base: the remosaiced copy for quad bursts, else the base frame itself.
+    VkImageView bayerBase(VkImageView rawU16) const;
+    VkImageView quadBase_ = VK_NULL_HANDLE;
     mutable Mark mark_;
     ResourceArena& arena_;
     VulkanExecutor& executor_;

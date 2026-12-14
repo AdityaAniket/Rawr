@@ -56,7 +56,27 @@ class RawVideoConverter final {
     /** The camera's average rate over the recording. */
     [[nodiscard]] double measuredFps() const;
     /** Writes DNG [index] of the sequence to [outFd] (not closed). */
-    bool writeDng(size_t index, int outFd, bool compressed, std::string& error);
+    bool writeDng(size_t index, int outFd, bool compressed, std::string& error) {
+        return writeDng(index, outFd, compressed, error, nullptr, 1.0, 0);
+    }
+    /**
+     * Rawr 17U fork, burst viewer: [count] frames from DNG [first] merged into one DNG on [outFd] with apos-fandango's
+     * CPU stacker (rawr-xiaomi14u native/astro_stack, as LONG uses it): [combine] 3 = each frame aligned to the
+     * middle one, then averaged (STACK: less noise, moving things smoothed); 2 = lighten (TRAILS: brightest moment
+     * where something passed, no alignment). The DNG is uncompressed 16-bit with the levels widened, the middle
+     * frame's metadata and the frames' summed exposure time. [report]: a line for the log.
+     */
+    bool mergeDng(size_t first, size_t count, int combine, int outFd, std::string& error, std::string& report);
+    /** Rows [y0, y0 + rows) of DNG [index]'s frame, decoded (only the tiles they touch). */
+    bool readRows(size_t index, uint32_t y0, uint32_t rows, uint16_t* dst, std::string& error) const;
+    /**
+     * Rawr 17U fork, burst viewer: frame [index] of the sequence as a small sRGB picture (0xAARRGGBB), one pixel per
+     * 2^[shift] x 2^[shift] CFA quads (shift 2 on 4096x3072: 512x384): black level, the frame's white balance, the
+     * camera's forward matrix, a brightness that puts the frame's mean at mid grey (at most 4 stops up), sRGB gamma.
+     * Not rotated. A look at the frame, not a development.
+     */
+    bool thumbnail(size_t index, int shift, std::vector<uint32_t>& argb, uint32_t& outWidth, uint32_t& outHeight,
+                   std::string& error);
     /** The audio as a WAV, aligned to the first frame (silence before the first chunk). Bytes written, -1 = error. */
     int64_t writeWav(int outFd, std::string& error);
 
@@ -80,6 +100,10 @@ class RawVideoConverter final {
         std::shared_ptr<const ShadingMap> shading;  // the map in force (a META without one keeps the last)
     };
     bool readAt(uint64_t offset, void* dst, size_t bytes) const;
+    bool writeDng(size_t index, int outFd, bool compressed, std::string& error, const std::vector<uint16_t>* merged,
+                  double levelScale, int64_t exposureOverrideNs);
+    // Header "burstIntervalMs" (DRIVE on INTERVAL): the frames' own spacing lays the sequence, not the frame rate.
+    int intervalMs_ = 0;
     const Meta* metaFor(int64_t ts) const;
     std::vector<uint8_t> shadingOpcodes(const ShadingMap& map, uint32_t width, uint32_t height) const;
 

@@ -230,7 +230,7 @@ struct LensRoute {
     bool photoPhaseFit = false;
     // Remosaic quality (imaging::CfaRemosaicQuality): live = viewfinder, video
     // and merge frames (GPU: Fast 0 / Standard 1); photo = single stills
-    // (Detail 3 / Detail+ 4 = Detail and the thin-feature stage; 4x4 lenses run High for Detail).
+    // (Detail 3 / Detail+ 4 = Detail and the chroma stage; 4x4 lenses run High for Detail).
     uint32_t liveRemosaic = 1;
     uint32_t photoRemosaic = 3;
     // Raw rows/columns the HAL delivers but that hold no image (some vendor

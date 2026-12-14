@@ -67,8 +67,9 @@ internal class ControlHelpState {
 
 internal val LocalControlHelp = staticCompositionLocalOf<ControlHelpState?> { null }
 
-private const val HELP_MIN_MS = 3_500L
-private const val HELP_MS_PER_CHAR = 55L
+// Rawr 17U fork (Paulo, Dec 13): every explanation stays the same time (it ran 55 ms a character, so a long one
+// stayed ~10 s); a tap on it still closes it at once.
+private const val HELP_MS = 5_000L
 
 /**
  * Centred, translucent card with a control's explanation ("Title: body"),
@@ -86,7 +87,7 @@ internal fun ControlHelpOverlay(state: ControlHelpState, orientation: Orientatio
     }
     LaunchedEffect(state.seq) {
         val text = state.text ?: return@LaunchedEffect
-        kotlinx.coroutines.delay(maxOf(HELP_MIN_MS, text.length * HELP_MS_PER_CHAR))
+        kotlinx.coroutines.delay(HELP_MS)
         state.dismiss()
     }
     AnimatedVisibility(

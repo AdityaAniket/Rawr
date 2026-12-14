@@ -17,7 +17,11 @@ layout(push_constant) uniform P {
     int w, h;
 } p;
 
+#ifdef RX_QUAD
+const float NEFF_HI = RX_QUAD_NEFF_HI, MASS_HI = 0.03;   // as in rx_finalize
+#else
 const float NEFF_HI = 1.5, MASS_HI = 0.03;   // as in rx_finalize
+#endif
 shared uint sAny;
 
 void main() {

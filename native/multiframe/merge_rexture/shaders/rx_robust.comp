@@ -26,7 +26,11 @@ layout(set = 0, binding = 8, r32f) writeonly uniform image2D dbgScaleI;   // ver
 // restore (rx_moving.comp) needs the share of companions rejected for motion; frames shifted out of the image near its border
 // are not motion
 layout(set = 0, binding = 9, rg16f) uniform image2D motI;
-layout(push_constant) uniform P { float alpha, beta; int debug; float gain; } p;
+layout(push_constant) uniform P { float alpha, beta; int debug; float gain; int quad; } p;
+// Noise variance of one guide colour relative to one raw sample. Bayer guide: R and B one sample, G the mean of two. Quad guide
+// (rx_frame_prep quadGuide): a block mean of 4 samples for its own colour, the mean of 2 or 4 blocks for the others; averaged over
+// the four block kinds 0.14 (R, B) and 0.16 (G).
+vec3 guideNoiseScale() { return p.quad != 0 ? vec3(0.140625, 0.15625, 0.140625) : vec3(1.0, 0.5, 1.0); }
 
 const float MOTION_THRESHOLD = 0.65, ROBUST_S1 = 1.5, ROBUST_S2 = 9.0, ROB_K = 0.1;
 // Where the flow disagrees AND the base frame holds texture above its noise (3 x 3 guide variance over its expected noise
@@ -102,10 +106,10 @@ float preAt(ivec2 q, ivec2 gsz) {
     vec3 a = imageLoad(baseMeanI, q).xyz, v = imageLoad(baseVarI, q).xyz;
     vec3 d = a - bm;
     float ds = dot(d, d);
-    vec3 vn = (p.alpha * max(a, vec3(0.0)) + p.beta) * vec3(1.0, 0.5, 1.0);
+    vec3 vn = (p.alpha * max(a, vec3(0.0)) + p.beta) * guideNoiseScale();
     float noise = vn.x + vn.y + vn.z;
 #ifdef RX_SHADOW
-    const vec3 altNoise = (p.gain * p.alpha * max(a, vec3(0.0)) + p.gain * p.gain * p.beta) * vec3(1.0, 0.5, 1.0);
+    const vec3 altNoise = (p.gain * p.alpha * max(a, vec3(0.0)) + p.gain * p.gain * p.beta) * guideNoiseScale();
     noise = 0.5 * (noise + altNoise.x + altNoise.y + altNoise.z);
 #endif
     float nl = (8.0 / 9.0) * noise, nd = (2.0 / 9.0) * noise;

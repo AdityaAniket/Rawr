@@ -337,8 +337,8 @@ internal fun SensorLayoutGroup(
                 values = PHOTO_REMOSAIC_QUALITIES,
                 label = ::remosaicQualityLabel,
                 supportingText = "Single photos and merged frames. Detail fits a colour line per pixel: the fewest " +
-                    "fringes on thin lines and edges. Detail+ also keeps each pixel's own sample where the colour is " +
-                    "smooth: less colour noise and no false colour on thin lines, slightly slower (quad 2×2 only).",
+                    "fringes on thin lines and edges. Detail+ rebuilds red and blue from Detail's green where the colour " +
+                    "is smooth: less colour noise and no false colour on thin lines, slightly slower (quad 2×2 only).",
                 testTag = lensEditorTag("photo_remosaic"),
                 onSelect = { onChange(layout.copy(photoRemosaic = it)) }
             )

@@ -205,8 +205,10 @@ internal fun CaptureControls(
                         Thumbnail(state = state, imageUri = latestImageUri, onClick = onOpenLatestImage,
                             onLongClick = onOpenRenderer, modifier = Modifier, size = 52.dp)
                     } else if (openGateVideo) {
+                        // While recording the sound meter is in the figures under the shutter (RecordingGrid): its
+                        // room kept, so the shutter stays where it was.
                         Box(Modifier.width(52.dp).height(100.dp), contentAlignment = Alignment.Center) {
-                            AudioMeter(videoControls.audio, recording = videoControls.recording,
+                            if (!videoControls.recording) AudioMeter(videoControls.audio, recording = false,
                                 modifier = Modifier.uprightMeter())
                         }
                     }
@@ -225,7 +227,11 @@ internal fun CaptureControls(
                     if (isVideo && !DockLayout.on) FrontPipButton(locked = recordingLock, frontMain = frontMainLens, modifier = Modifier.graphicsLayer { alpha = selectorsAlpha })
                 }
                 Spacer(Modifier.weight(1f))
-                ModeSelectorStrip(
+                // Open Gate, recording: the recording's figures in the strip's place (it does nothing while one runs)
+                // and the read-out line's under it (Paulo's pick, Dec 13).
+                if (openGateVideo && videoControls.recording) RecordingGrid(
+                    videoControls, Modifier.align(Alignment.CenterHorizontally).padding(bottom = 6.dp)
+                ) else ModeSelectorStrip(
                     state = state,
                     dispatch = dispatch,
                     enabled = !recordingLock,
@@ -521,9 +527,16 @@ internal fun ModeSelectorStrip(
     enabled: Boolean = true
 ) {
     val haptics = LocalCaptureHaptics.current
+    // Rawr 17U fork: five tabs did not fit the landscape column (Paulo, Dec 13: PANO cut off); narrower padding and
+    // letter spacing there, still no scrolling.
+    BoxWithConstraints(modifier) {
+    val compact = constraints.hasBoundedWidth && maxWidth < 300.dp
+    // Landscape (compact): a step smaller type, and the room it frees goes between the words (Paulo, Dec 13: the
+    // first try was very cramped).
+    val tabPad = if (compact) 6.dp else 9.dp
     // Rawr 17U fork: PHOTO / VIDEO as a capsule with the active mode filled in the accent colour (was two text labels).
     Row(
-        modifier
+        Modifier
             .testTag(CaptureTestTags.MODE_SELECTOR)
             // Dock layout: the modes are plain text, the one in use white with a dot under it.
             .then(if (DockLayout.on) Modifier.dockTrack() else Modifier.flatPanel(CaptureFlat.fill(Color(0xFF1A1A1A)), RoundedCornerShape(50)))
@@ -532,10 +545,21 @@ internal fun ModeSelectorStrip(
         verticalAlignment = Alignment.CenterVertically
     ) {
         // Rawr 17U fork: PHOTO, VIDEO, NIGHT (NIGHT is Photo with the Night plan; from apos-fandango's rawr-xiaomi14u).
+        // LONG (Paulo, Dec 13: long exposure is not a night thing, so its own tab; Smooth / Light trails from
+        // apos-fandango's rawr-xiaomi14u): Photo with the Night machinery on its Motion plans. Fixed tabs, no scrolling.
         val nightOn by com.rawr.camera.night.NightSettings.modeOn.collectAsState()
-        listOf(CaptureMode.Photo to false, CaptureMode.Video to false, CaptureMode.Photo to true).forEach { (mode, nightTab) ->
-            val isSelected = state.captureMode == mode && (mode == CaptureMode.Video || nightTab == nightOn)
-            val label = tr(if (nightTab) "NIGHT" else if (mode == CaptureMode.Photo) "PHOTO" else "VIDEO")
+        val nightFamily by com.rawr.camera.night.NightSettings.family.collectAsState()
+        // PANO (from apos-fandango's rawr-xiaomi14u): Photo with the pano set (pano/PanoMode); the fifth tab.
+        val panoOn by com.rawr.camera.pano.PanoMode.on.collectAsState()
+        val sky = com.rawr.camera.night.NightFamily.Sky
+        val motion = com.rawr.camera.night.NightFamily.Motion
+        data class Tab(val mode: CaptureMode, val nightTab: Boolean, val family: com.rawr.camera.night.NightFamily, val pano: Boolean = false)
+        listOf(Tab(CaptureMode.Photo, false, sky), Tab(CaptureMode.Video, false, sky), Tab(CaptureMode.Photo, true, sky),
+            Tab(CaptureMode.Photo, true, motion), Tab(CaptureMode.Photo, false, sky, pano = true)).forEach { (mode, nightTab, family, panoTab) ->
+            val isSelected = state.captureMode == mode && (mode == CaptureMode.Video ||
+                (panoTab == panoOn && nightTab == nightOn && (!nightTab || family == nightFamily)))
+            val longTab = nightTab && family == motion
+            val label = tr(if (panoTab) "PANO" else if (longTab) "LONG" else if (nightTab) "NIGHT" else if (mode == CaptureMode.Photo) "PHOTO" else "VIDEO")
             Box(
                 Modifier
                     .height(28.dp)
@@ -551,13 +575,15 @@ internal fun ModeSelectorStrip(
                             Modifier
                         }
                     )
-                    .padding(horizontal = 16.dp)
-                    .testTag(CaptureTestTags.captureMode(if (nightTab) "Night" else mode.name))
+                    .testTag(CaptureTestTags.captureMode(if (panoTab) "Pano" else if (longTab) "Long" else if (nightTab) "Night" else mode.name))
                     .then(
                         if (enabled) {
-                            Modifier.captureClickable(shape = CaptureTextRippleShape) {
-                                if (!isSelected && com.rawr.camera.night.NightRun.run.value == null) {
+                            Modifier.captureClickable(shape = RoundedCornerShape(50)) {
+                                if (!isSelected && com.rawr.camera.night.NightRun.run.value == null &&
+                                    !com.rawr.camera.pano.PanoMode.set.inSet && com.rawr.camera.burst.BurstDrive.run.value == null) {
+                                    com.rawr.camera.pano.PanoMode.setOn(panoTab)
                                     haptics.selection()
+                                    if (nightTab) com.rawr.camera.night.NightSettings.setFamily(family)
                                     com.rawr.camera.night.NightSettings.setMode(nightTab)
                                     if (state.captureMode != mode) dispatch(SetCaptureMode(mode))
                                 }
@@ -572,7 +598,12 @@ internal fun ModeSelectorStrip(
                         role = Role.Tab
                         selected = isSelected
                         if (!enabled) disabled()
-                    },
+                    }
+                    // The tab in use draws its dot 9 dp in: room for it before every tab's text, so the dot sits clear
+                    // of the first letter (Paulo, Dec 13) and the tabs keep their places when another is picked. In
+                    // landscape only the tab in use takes it (the five barely fit). After the click, so its ripple
+                    // fills the whole tab (Paulo, Dec 13: it lit only the text, the key looked half drawn).
+                    .padding(start = tabPad + if (DockLayout.on && DockLayout.relief && (isSelected || !compact)) 6.dp else 0.dp, end = tabPad),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -588,11 +619,12 @@ internal fun ModeSelectorStrip(
                     },
                     fontFamily = CaptureMono,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 10.sp,
-                    letterSpacing = .4.sp
+                    fontSize = if (compact) 9.sp else 10.sp,
+                    letterSpacing = if (compact) 0.sp else .4.sp
                 )
             }
         }
+    }
     }
 }
 
@@ -607,7 +639,12 @@ internal fun Shutter(
     // Rawr 17U fork, NIGHT (from apos-fandango's rawr-xiaomi14u): the shutter plans and takes the Night shot; during a
     // run it is a stop square (the frames in are merged).
     val night by com.rawr.camera.night.NightSettings.modeOn.collectAsState()
+    // Rawr 17U fork: DRIVE on BURST (Photo): the shutter starts / stops a burst (burst/BurstDrive).
+    val burstDrive by com.rawr.camera.burst.BurstDrive.on.collectAsState()
     val nightRun by com.rawr.camera.night.NightRun.run.collectAsState()
+    val burstRun by com.rawr.camera.burst.BurstDrive.run.collectAsState()
+    val panoOnNow by com.rawr.camera.pano.PanoMode.on.collectAsState()
+    val panoInSet = panoOnNow && com.rawr.camera.pano.PanoMode.set.inSet
     // The ring runs from the press over queue + exposure + readout: the HAL
     // can report capture start a full exposure late, so waiting for it would
     // show a spinner through the whole exposure and flash the ring.
@@ -653,7 +690,9 @@ internal fun Shutter(
                 contentDescription = if (countingDown) "Cancel self timer" else "Shutter"
                 onClick {
                     haptics.capture()
-                    dispatch(if (night) com.rawr.camera.night.NightControl.pressAction() else TriggerCapture)
+                    if (com.rawr.camera.pano.PanoMode.press()) Unit
+                    else if (burstDrive && !night) com.rawr.camera.burst.BurstDrive.shutterAction()?.let(dispatch) ?: com.rawr.camera.burst.BurstDrive.press()
+                    else dispatch(if (night) com.rawr.camera.night.NightControl.pressAction() else TriggerCapture)
                     true
                 }
             }.pointerInput(Unit) {
@@ -661,7 +700,9 @@ internal fun Shutter(
                     pressed = true
                     try {
                         haptics.capture()
-                        dispatch(if (night) com.rawr.camera.night.NightControl.pressAction() else TriggerCapture)
+                        if (com.rawr.camera.pano.PanoMode.press()) Unit
+                    else if (burstDrive && !night) com.rawr.camera.burst.BurstDrive.shutterAction()?.let(dispatch) ?: com.rawr.camera.burst.BurstDrive.press()
+                    else dispatch(if (night) com.rawr.camera.night.NightControl.pressAction() else TriggerCapture)
                         tryAwaitRelease()
                     } finally {
                         pressed = false
@@ -670,7 +711,7 @@ internal fun Shutter(
             },
         contentAlignment = Alignment.Center
     ) {
-        if (night && nightRun != null) {
+        if ((night && nightRun != null) || (!night && burstRun != null) || panoInSet) {  // a stop square while a burst runs too
             Box(Modifier.size(28.dp).background(CaptureColors.Danger, RoundedCornerShape(6.dp)))
         } else Box(
             Modifier.size(CaptureDimens.ShutterInner)
@@ -1043,7 +1084,8 @@ internal fun DockFnButton(modifier: Modifier = Modifier) {
                     fontWeight = FontWeight.SemiBold, fontSize = 7.5.sp, lineHeight = 9.sp, letterSpacing = .8.sp, maxLines = 1)
                 val look = LookSheetState.label.uppercase()
                 Text(look, color = Color(0xFFD5D7DB), fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold,
-                    fontSize = if (look.length > 8) 8.5.sp else 10.5.sp, lineHeight = 13.sp, maxLines = 1, softWrap = false)
+                    fontSize = if (look.length > 8) 8.5.sp else 10.5.sp, lineHeight = 13.sp, maxLines = 1, softWrap = false,
+                    modifier = Modifier.marqueeIfLong())  // a long look name scrolls (it was cut at 62 dp)
             }
         }
         return
@@ -1114,7 +1156,7 @@ private fun TurnedFnWithLook(modifier: Modifier, open: Boolean, tap: () -> Unit)
             val look = shortLookName()
             Text(look, color = Color(0xFFD5D7DB), fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold,
                 fontSize = if (look.length > 5) 8.5.sp else 11.sp, lineHeight = 13.sp, maxLines = 1, softWrap = false,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 40.dp))
+                modifier = Modifier.widthIn(max = 40.dp).marqueeIfLong())
         }
     }
     val keyModifier = Modifier

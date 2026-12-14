@@ -319,6 +319,8 @@ class NativeCaptureScreenController(
             }
             is StartNight -> startNight(action)
             StopNight -> stopNight()
+            is StartBracket -> startBracket(action)
+            is com.rawr.camera.architecture.PreviewBracketFrame -> previewBracket(action.ev)
         }
     }
 
@@ -615,7 +617,13 @@ class NativeCaptureScreenController(
         val shot = com.rawr.camera.night.NightPlanner.plan(action.plan, action.timeS, NIGHT_F_NUMBER, shutterNs / 1e9, iso,
             maxShutterS, atLimit)
         android.util.Log.i("RawrNight", "NIGHT_PLAN asked=${action.plan} time=${action.timeS} meter=${shutterNs / 1e9}s/iso$iso " +
-            "max=${maxShutterS}s atLimit=$atLimit lift=${"%.2f".format(java.util.Locale.ROOT, com.rawr.camera.night.NightPlanner.brightenEv(com.rawr.camera.night.NightPlanner.ev100(NIGHT_F_NUMBER, shutterNs / 1e9, iso), atLimit))} -> ${shot.plan} ${shot.frames} x ${shot.frameShutterS}s iso${shot.iso} steady=${motion.steady} shake=${motion.shakeRadS}")
+            "max=${maxShutterS}s atLimit=$atLimit lift=${"%.2f".format(java.util.Locale.ROOT, com.rawr.camera.night.NightPlanner.brightenEv(com.rawr.camera.night.NightPlanner.ev100(NIGHT_F_NUMBER, shutterNs / 1e9, iso), atLimit))} -> ${shot.plan} ${shot.frames} x ${shot.frameShutterS}s iso${shot.iso} handheld=${shot.handheld} tooBright=${shot.tooBright} steady=${motion.steady} shake=${motion.shakeRadS}")
+        // LONG (from apos-fandango's rawr-xiaomi14u): Light trails in a scene too bright for frames past 1/5 s (the plan
+        // line says so): no shot.
+        if (shot.tooBright) {
+            android.util.Log.i("RawrNight", "NIGHT_TOO_BRIGHT ${shot.plan}: no run")
+            return
+        }
         val priorMode = current.exposureControl.mode
         // What Photo had set (M / S / I), put back after the shot.
         val priorShutterNs = p.shutterValuesNs[current.exposureControl.requestedShutterId]
@@ -627,7 +635,10 @@ class NativeCaptureScreenController(
                 coordinator.setManualExposureTimeNs((shot.frameShutterS * 1e9).toLong())
                 coordinator.setManualSensitivity(shot.iso)
                 // Let the camera take the new exposure before the press (a frame at the old one is still in flight).
-                delay(NIGHT_SETTLE_MS)
+                // LONG's short Smooth frames (up to the viewfinder's 1/5 s) are the viewfinder's own: wait until the
+                // ring holds the planned count at the new exposure (from apos-fandango's rawr-xiaomi14u).
+                val viewfinderFrames = shot.frameShutterS <= com.rawr.camera.night.NightPlanner.VIEWFINDER_MAX_S + 1e-9
+                delay(NIGHT_SETTLE_MS + if (viewfinderFrames) (shot.totalS * 1000).toLong() + 150L else 0L)
                 enqueueStillCapture(token)
                 // The frames are in (or the shot failed): back to the viewfinder's exposure.
                 val limitMs = (shot.totalS * 1000).toLong() + shot.frames * 1000L + 30_000L
@@ -644,6 +655,169 @@ class NativeCaptureScreenController(
                         priorIso?.let(coordinator::setManualSensitivity)
                     }
                     com.rawr.camera.night.NightRun.clear()
+                }
+            }
+        }
+    }
+
+    // ---- DRIVE on BRACKET (Rawr 17U fork; the idea and choices from apos-fandango's rawr-xiaomi14u) ----------------
+    // One set per press: a photo per offset from the metered exposure, darkest first. Each is an ordinary photo (its
+    // own DNG / JPEG in the gallery) taken as NIGHT takes its shot: the exposure set by hand, a moment for the camera
+    // to take it, the press, and the next once that photo is saved. The ISO stays at the metered value and the
+    // shutter changes; a shutter outside what the lens takes is clamped and the ISO makes up the rest. Merging is
+    // off for these (one frame each). A press during a set stops it after the photo in flight.
+    private var bracketJob: Job? = null
+
+    // BRACKET preview (Oleg Seknin's idea; apos-fandango's rawr-xiaomi14u does it with a held frame on his ruler): the
+    // meter and the exposure mode at the press, given back at the release.
+    private data class BracketPreviewHold(val meterNs: Long, val meterIso: Int, val priorMode: ExposureMode,
+                                          val priorNs: Long?, val priorIso: Int?)
+    private var bracketPreview: BracketPreviewHold? = null
+
+    private fun previewBracket(ev: Double?) {
+        if (ev == null || bracketJob?.isActive == true) {
+            val hold = bracketPreview ?: return
+            bracketPreview = null
+            coordinator.setBracketPreviewEv(Float.NaN)
+            coordinator.setExposureMode(hold.priorMode.ordinal)
+            if (hold.priorMode != ExposureMode.Auto) {
+                hold.priorNs?.let(coordinator::setManualExposureTimeNs)
+                hold.priorIso?.let(coordinator::setManualSensitivity)
+            }
+            android.util.Log.i("RawrBracket", "BRACKET_PREVIEW_END")
+            return
+        }
+        val current = state.value
+        val p = snapshotPresentation.exposureProjectionFor(current) ?: return
+        val hold = bracketPreview ?: run {
+            if (current.fullSizeCapture) return
+            val ns = current.exposureApplied.shutter?.sourceCandidateId?.let { p.shutterValuesNs[it] } ?: return
+            val iso = current.exposureApplied.iso?.sourceCandidateId?.let { p.isoValues[it] } ?: return
+            if (ns <= 0L || iso <= 0) return
+            BracketPreviewHold(ns, iso, current.exposureControl.mode,
+                p.shutterValuesNs[current.exposureControl.requestedShutterId],
+                p.isoValues[current.exposureControl.requestedIsoId]).also {
+                bracketPreview = it
+                coordinator.setExposureMode(ExposureMode.Manual.ordinal)
+            }
+        }
+        // The camera at that frame's exposure as the set takes it (shutter first, ISO for the rest); the render gain
+        // frozen at the press shows it darker or brighter.
+        val minNs = p.shutterValuesNs.values.minOrNull() ?: hold.meterNs
+        val maxNs = p.shutterValuesNs.values.maxOrNull() ?: hold.meterNs
+        val minIso = p.isoValues.values.minOrNull() ?: hold.meterIso
+        val maxIso = p.isoValues.values.maxOrNull() ?: hold.meterIso
+        val want = hold.meterNs * Math.pow(2.0, ev)
+        // The viewfinder runs at most 1/30 s a frame: a longer shutter is made up with ISO (shown, not taken).
+        val ns = want.toLong().coerceIn(minNs, minOf(maxNs, 33_000_000L))
+        val iso = Math.round(hold.meterIso * want / ns).toInt().coerceIn(minIso, maxIso)
+        coordinator.setManualExposureTimeNs(ns)
+        coordinator.setManualSensitivity(iso)
+        coordinator.setBracketPreviewEv(ev.toFloat())
+        android.util.Log.i("RawrBracket", "BRACKET_PREVIEW ev=${"%.2f".format(java.util.Locale.ROOT, ev)} " +
+            "meter=${hold.meterNs}ns iso${hold.meterIso} -> ${ns}ns iso$iso")
+    }
+
+    private fun startBracket(action: StartBracket) {
+        val drive = com.rawr.camera.burst.BurstDrive
+        if (bracketJob?.isActive == true) {
+            drive.bracketStop()
+            return
+        }
+        if (nightJob?.isActive == true || action.evs.isEmpty()) return
+        previewBracket(null)
+        val token = foregroundToken() ?: return
+        val current = state.value
+        // Not on the full-size (50 MP) routes: the exposure can't change during those sessions (as apos-fandango's).
+        if (current.fullSizeCapture) {
+            android.util.Log.i("RawrBracket", "BRACKET_REFUSED full-size route")
+            drive.bracketFinished("not on 50 MP")
+            return
+        }
+        val p = snapshotPresentation.exposureProjectionFor(current)
+        val meterNs = current.exposureApplied.shutter?.sourceCandidateId?.let { p?.shutterValuesNs?.get(it) }
+        val meterIso = current.exposureApplied.iso?.sourceCandidateId?.let { p?.isoValues?.get(it) }
+        if (p == null || meterNs == null || meterIso == null || meterNs <= 0L || meterIso <= 0) {
+            android.util.Log.w("RawrBracket", "BRACKET_NO_METER shutter=${current.exposureApplied.shutter} iso=${current.exposureApplied.iso}")
+            drive.bracketFinished("no meter")
+            return
+        }
+        val minNs = p.shutterValuesNs.values.minOrNull() ?: meterNs
+        val maxNs = p.shutterValuesNs.values.maxOrNull() ?: meterNs
+        val minIso = p.isoValues.values.minOrNull() ?: meterIso
+        val maxIso = p.isoValues.values.maxOrNull() ?: meterIso
+        val priorMode = current.exposureControl.mode
+        val priorShutterNs = p.shutterValuesNs[current.exposureControl.requestedShutterId]
+        val priorIso = p.isoValues[current.exposureControl.requestedIsoId]
+        // White balance held for the set (as apos-fandango's): on auto it followed each exposure (vbracket1: the dark
+        // photos came out cyan, the bright ones magenta, under the same lights). Locked at what auto shows now, then
+        // given back.
+        val priorWb = current.whiteBalanceMode
+        val wbK = current.whiteBalanceTemperatureK
+        val wbTint = current.whiteBalanceTint
+        android.util.Log.i("RawrBracket", "BRACKET_START wb=$priorWb ${wbK}K tint=$wbTint frames=${action.evs.size} meter=${meterNs}ns iso$meterIso " +
+            "shutter=$minNs..$maxNs iso=$minIso..$maxIso evs=" + action.evs.joinToString(",") { "%.2f".format(java.util.Locale.ROOT, it) })
+        // The set's photos are named "…_BKT<tag>_01" … so its HDR merge can find them (BracketHdr).
+        val tag = java.text.SimpleDateFormat("HHmmss", java.util.Locale.US).format(java.util.Date())
+        val startedWall = System.currentTimeMillis()
+        bracketJob = scope.launch {
+            var taken = 0
+            drive.bracketStarted(action.evs.size)
+            try {
+                if (priorWb == WhiteBalanceMode.Auto) lockWhiteBalance(wbK, wbTint)
+                coordinator.setExposureMode(ExposureMode.Manual.ordinal)
+                for (ev in action.evs) {
+                    if (!isActive || drive.run.value?.stopping == true) break
+                    val want = meterNs * Math.pow(2.0, ev)
+                    val ns = want.toLong().coerceIn(minNs, maxNs)
+                    val iso = Math.round(meterIso * want / ns).toInt().coerceIn(minIso, maxIso)
+                    coordinator.setManualExposureTimeNs(ns)
+                    coordinator.setManualSensitivity(iso)
+                    // Let the camera take the new exposure before the press (a frame at the old one is in flight).
+                    delay(NIGHT_SETTLE_MS)
+                    val before = state.value.pendingCaptures.map { it.id }.toSet()
+                    val began = android.os.SystemClock.uptimeMillis()
+                    com.rawr.camera.storage.CaptureFileNames.setNextStillSuffix("_BKT${tag}_%02d".format(taken + 1))
+                    enqueueStillCapture(token)
+                    // This photo appears among the captures, then all of them are saved: only then the next exposure.
+                    val done = withTimeoutOrNull(ns / 1_000_000L + 20_000L) {
+                        while (state.value.pendingCaptures.none { it.id !in before }) delay(15L)
+                        while (state.value.pendingCaptures.any { !it.terminal }) delay(15L)
+                        true
+                    }
+                    if (done != null) taken++
+                    android.util.Log.i("RawrBracket", "BRACKET_FRAME n=$taken ev=${"%.2f".format(java.util.Locale.ROOT, ev)} " +
+                        "shutter=${ns}ns iso$iso done=${done != null} ms=${android.os.SystemClock.uptimeMillis() - began}")
+                    drive.bracketProgress(taken)
+                    if (done == null) break
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    coordinator.setExposureMode(priorMode.ordinal)
+                    if (priorMode != ExposureMode.Auto) {
+                        priorShutterNs?.let(coordinator::setManualExposureTimeNs)
+                        priorIso?.let(coordinator::setManualSensitivity)
+                    }
+                    if (priorWb == WhiteBalanceMode.Auto) setWhiteBalanceMode(WhiteBalanceMode.Auto)
+                    android.util.Log.i("RawrBracket", "BRACKET_DONE asked=${action.evs.size} taken=$taken")
+                    com.rawr.camera.storage.CaptureFileNames.setNextStillSuffix("")
+                    drive.bracketFinished(com.rawr.camera.i18n.tr("%d photos").format(taken))
+                    // HDR merge on the phone (apos-fandango's exposure fusion), from the JPEGs, after the set.
+                    // HDR (the BRACKET row's key) off: the photos only, for merging elsewhere (Oleg Seknin, Dec 13).
+                    // HDR JPG: the JPEGs fused; DNG: the DNGs into one linear DNG (apos-fandango's RAW merge); BOTH.
+                    val hdrMode = drive.bracketHdrMode.value
+                    val wantJpeg = (hdrMode == 1 || hdrMode == 3) && current.jpegEnabled
+                    val wantDng = (hdrMode == 2 || hdrMode == 3) && current.dngEnabled
+                    if (taken >= 2 && (wantJpeg || wantDng)) {
+                        drive.bracketHdr("MERGING")
+                        val setEvs = action.evs.take(taken)
+                        scope.launch(Dispatchers.IO) {
+                            val result = runCatching { drive.hdrMerge(tag, taken, startedWall, setEvs, wantJpeg, wantDng) }
+                                .getOrElse { "HDR failed: ${it.message}" }
+                            android.util.Log.i("RawrBracket", "BRACKET_HDR_RESULT $result")
+                            drive.bracketHdr(result)
+                        }
+                    }
                 }
             }
         }

@@ -136,7 +136,18 @@ object DockLayout {
             photoPins.value = photoPins.value + "mem"
             prefs.edit().putBoolean("mem_pinned_once", true).putStringSet("pins_photo", photoPins.value).apply()
         }
+        // DRIVE (Dec 13) joined the row above the picture the same way: it starts there once.
+        if (!prefs.getBoolean("drive_pinned_once", false)) {
+            photoPins.value = photoPins.value + "drive"
+            prefs.edit().putBoolean("drive_pinned_once", true).putStringSet("pins_photo", photoPins.value).apply()
+        }
         prefs.getStringSet("pins_video", null)?.let { videoPins.value = it.toSet() }
+        // FILM (Dec 13) joined video's row above the picture the same way: it starts there once (at the row's end:
+        // a cell not in the saved order goes last).
+        if (!prefs.getBoolean("film_video_pinned_once", false)) {
+            videoPins.value = videoPins.value + "film"
+            prefs.edit().putBoolean("film_video_pinned_once", true).putStringSet("pins_video", videoPins.value).apply()
+        }
         loadCustom(context)
     }
 
@@ -188,8 +199,9 @@ object DockLayout {
         set(value) { editState.value = value }
 
     // The fixed options (the row above the picture), per mode; kept across launches.
-    private val photoDefault = setOf("format", "timer", "flash", "film", "multif", "mem")
-    private val videoDefault = setOf("aspect", "res", "fps", "log", "codec", "stab")
+    private val photoDefault = setOf("format", "drive", "timer", "flash", "film", "multif", "mem")
+    // FILM in the row above the picture in video too, at its right end (Paulo, Dec 13; it was in the Fn row).
+    private val videoDefault = setOf("aspect", "res", "fps", "log", "codec", "stab", "film")
     private val photoPins = mutableStateOf(photoDefault)
     private val videoPins = mutableStateOf(videoDefault)
 

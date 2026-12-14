@@ -15,14 +15,14 @@ namespace rawr::raw_ingress {
 // R16_UINT storage image. Owns its pipeline, one descriptor set per frame
 // slot and the scratch (raw and green R16 images, block colour differences),
 // shared by every slot (the recorded barriers order successive frames on the
-// queue). The caller owns the source buffer, the destination image, its
+// queue). The caller owns the source buffer, the destination image (or buffer), its
 // layout barriers and submission. The source must allow TRANSFER_SRC reads
 // (RAW16 is copied into the raw image) as well as storage reads (RAW10).
 class RawRemosaicker final {
    public:
     static constexpr std::uint32_t kSlots = 3;
-    // Descriptor bindings: the remosaic set (3 buffers, 12 images) and the thin-feature cell-grid set (5 images).
-    static constexpr std::uint32_t kMainBindings = 15, kConvertBindings = 5;
+    // Descriptor bindings: the remosaic set (5 buffers, 12 images) and the chroma-stage cell-grid set (5 images).
+    static constexpr std::uint32_t kMainBindings = 17, kConvertBindings = 5;
     // 16 surfaces x 6 quadratic terms, then 16 surfaces x 32 x 24 residual grid nodes (QuadGainField::kFloats).
     static constexpr std::uint32_t kGainFieldFloats = 96 + 16 * 32 * 24;
 
@@ -45,6 +45,13 @@ class RawRemosaicker final {
         // maxStorageBufferRange).
         VkDeviceSize sourceOffset = 0, sourceRange = VK_WHOLE_SIZE;
         VkImageView destination = VK_NULL_HANDLE;  // GENERAL layout
+        // Or, instead of the image, a buffer of tight RAW16 rows (even width): the output rows
+        // [destinationRowFirst, destinationRowEnd) are written from `destinationOffset` on (a multiple of the
+        // device's minStorageBufferOffsetAlignment), the others not at all. It may be the source buffer: the
+        // source is read only by the first pass.
+        VkBuffer destinationBuffer = VK_NULL_HANDLE;
+        VkDeviceSize destinationOffset = 0;
+        std::uint32_t destinationRowFirst = 0, destinationRowEnd = 0;
         std::uint32_t width = 0, height = 0;       // even; RAW10 width a multiple of 4
         std::uint32_t rowStrideBytes = 0;
         bool raw10 = false;
@@ -82,16 +89,34 @@ class RawRemosaicker final {
         // (and must start on a multiple of 8 rows: its 4 x 4-block cells follow the frame's grid).
         bool disparity = false;
         float noiseSlope = 0.0f, noiseFloor = 0.0f;
-        // Quad Detail only: the thin-feature stage on Detail's output (app imaging/QuadConvert.h,
-        // shaders/raw_convert.comp + Detail's passes): each pixel's own sample colour-converted wherever the colour
-        // is smooth, and the colour dots of aliased thin lines pulled back. Needs width and height multiples of 4
-        // and the window to start on a multiple of 4 rows (strips: 8). Its reach adds ~33 rows to the remosaic's:
-        // strips need margins of 80 (StripLayout::make(..., StripLayout::kConvertMargin)). Fused into Detail: its
-        // green pass writes the cell statistics, two cell-grid passes follow, its Bayer-out pass blends each pixel
-        // straight into `destination`. `convertClip` is the sample code from which a sample counts as clipped
-        // (10-bit sensors: 1020).
+        // Quad Detail only: the chroma stage on Detail's output ("Detail+", app imaging/QuadConvert.h,
+        // shaders/raw_convert.comp + Detail's passes + pass 17): red and blue sites rebuilt from Detail's green and
+        // the smooth colour ratio wherever the colour is smooth (less colour noise), and the colour dots of aliased
+        // thin lines pulled back; green sites stay Detail's. Needs width and height multiples of 4 and the window to
+        // start on a multiple of 4 rows (strips: 8). Its reach adds ~33 rows to the disparity correction's: strips need
+        // margins of 64 (StripLayout::make(..., StripLayout::kConvertMargin)). Detail's green pass also writes the cell
+        // statistics, two cell-grid passes follow, Detail's Bayer goes to the raw scratch image and the stage's pixel
+        // pass writes `destination`. `convertClip` is the sample code from which a sample counts as clipped (10-bit
+        // sensors: 1020). The noise model above (both 0: the stage's default) sets its per-cell colour test.
         bool convert = false;
         float convertClip = 1020.0f;
+        // Quad (block 2, RAW16, no reduction, not convert): keep the quad CFA, no remosaic (bursts merged as quad).
+        // The destination gets the loaded samples after the gain field and the disparity correction (`quality` is
+        // ignored). With `hotPixels` the frame's hot pixels are repaired on the way (app imaging/QuadHotPixel.h: one
+        // pixel or a pair far above its block's others, the 12 around the block near their colour's level; each takes
+        // the mean of the block's other samples), with the noise model above; blocks within 3 blocks of the frame's
+        // edge are left alone. `hotList` (optional, with hotPixels): the relaxed test's candidates (QuadHotPixel.h
+        // HOT_RELAXED sigmas) of the window rows [hotRowFirst, hotRowEnd) (both 0: the rows written), as frame pixel
+        // indices from word 1 on, word 0 counting them (atomically: zero it before the frame; a count above
+        // hotListBytes / 4 - 1 means entries were dropped). Their order is arbitrary. Pixels listed in enough of a
+        // burst's frames are the steady defects (steadyQuadDefects). hotRow0: the window's first row in a frame of
+        // hotFrameHeight rows (0: the window is the frame). The pass reads 7 rows around each output row. The tests
+        // keep a bit per block in the scratch (1.5 MB at 50 MP).
+        bool quadOut = false;
+        bool hotPixels = false;
+        VkBuffer hotList = VK_NULL_HANDLE;
+        VkDeviceSize hotListOffset = 0, hotListBytes = 0;
+        std::uint32_t hotRow0 = 0, hotFrameHeight = 0, hotRowFirst = 0, hotRowEnd = 0;
         // Optional: timestamps 0..3 around raw-in, green + block diff (Detail: green + block moments), Bayer out (profiling);
         // with phaseFit also 5, 6, 7 after block sums, statistics and curve (pool of 8); with disparity
         // 4 after the load and 5 after its gate pass (its correction pass ends at 1); with convert 6 and 7 after its two cell-grid passes (between 2 and Bayer out).
@@ -107,12 +132,14 @@ class RawRemosaicker final {
     explicit RawRemosaicker(const rawr::vk::GpuContext& context, std::shared_ptr<Pipelines> pipelines);
     void destroy() noexcept;
     void ensureScratch(std::uint32_t width, std::uint32_t height, std::uint32_t block, bool needsDiff,
-                       bool needsMoments, bool needsPd, bool needsConvert);
+                       bool needsField, bool needsMoments, bool needsPd, bool needsConvert, bool needsGreen,
+                       bool needsHotMask = false);
     void releaseScratch() noexcept;
 
     struct Scratch {
-        bool needsDiff = false, needsMoments = false, needsPd = false, needsConvert = false;
-        rawr::vk::OwnedImage raw, green, moments, pd;
+        bool needsDiff = false, needsField = false, needsMoments = false, needsPd = false, needsConvert = false;
+        bool needsGreen = false, needsHotMask = false;
+        rawr::vk::OwnedImage raw, green, moments;  // green doubles as the disparity input
         // Convert cell grids (4 x 4 px): statistics, coarse (+ ratio disagreement), fine, weights.
         rawr::vk::OwnedImage cell, ls, lf, wm;
         VkBuffer diff = VK_NULL_HANDLE;

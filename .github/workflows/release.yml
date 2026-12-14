@@ -64,6 +64,11 @@ jobs:
 
       - uses: astral-sh/setup-uv@v6
 
+      # PANO (OpenCV built once into build/opencv): the kept checkout must not hold OpenCV's sources, whose own
+      # Gradle wrapper fails the wrapper check below. Only the installed libraries stay.
+      - name: Drop OpenCV sources from the kept checkout
+        shell: bash
+        run: rm -rf build/opencv/opencv-* build/opencv/build-* build/opencv/*.tar.gz
       - uses: gradle/actions/setup-gradle@v4
 
       - uses: hendrikmuhs/ccache-action@v1.2

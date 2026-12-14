@@ -222,9 +222,6 @@ class ArtifactDiagnosticExporter(private val context: Context) {
      */
     private fun ownLogcat(): ByteArray? {
         val pid = android.os.Process.myPid().toString()
-        // Honor MagicOS / some Android 16 OEMs return `--------- beginning of (HKS)...(HKE)` with 0 real lines
-        // when `system` is requested or when `logd` restricts reading. Skip header-only outputs and fall back
-        // to the in-process ring buffer so `logcat.txt` always contains the current launch's logs.
         val systemLogcat =
             readLogcat("-b", "main,crash")
                 ?: readLogcat("-b", "main")
@@ -268,7 +265,7 @@ class ArtifactDiagnosticExporter(private val context: Context) {
                     .redirectError(ProcessBuilder.Redirect.to(File("/dev/null")))
                     .start()
             val bytes = process.inputStream.use { it.readBytes() }
-            bytes.takeIf { process.waitFor() == 0 && hasActualLogLines(it) }
+            bytes.takeIf { process.waitFor() == 0 && it.isNotEmpty() }
         }.getOrNull()
 
     private fun deviceHeader(): String =

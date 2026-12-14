@@ -613,8 +613,11 @@ void MfsrCaptureService::spoolLoop() {
                 LOGI("MULTIFRAME_BASEFRAME mode=bracket-reference selected=%u/%zu zsl=%zu", reference, burst.frames.size(), zslCount);
             }
             const auto requestId = pending->work->requestId;
+            // Rawr 17U fork (from apos-fandango's rawr-xiaomi14u): LONG reads its frames back from the journal on the
+            // CPU: never live.
             const bool live = burst.snapshot && !burst.cpuFrame && !burst.acquiredJournal && !burst.pendingBracket &&
-                              !pending->work->dumpRzslRequested;
+                              !pending->work->dumpRzslRequested &&
+                              !isStackerMerge(pending->work->tuning.mergeAlgorithm);
             if (live) {
                 // Everything the journal header needs is copied out of the work item first. From the moment the
                 // worker is released it owns the work item and the live frames; this thread then only reads the

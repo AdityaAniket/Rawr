@@ -30,13 +30,15 @@ class NativePreviewEngine {
     external fun destroy(handle: Long)
 
     external fun setSurface(handle: Long, surface: Surface?, displayRotationDegrees: Int): Boolean
-    external fun setVideoSurface(handle: Long, surface: Surface?, width: Int, height: Int, bitDepth: Int): Boolean
+    external fun setVideoSurface(handle: Long, surface: Surface?, width: Int, height: Int, bitDepth: Int, fps: Int): Boolean
     /** Photo aspect for the next shutters (JPEG crop); 0:0 = full frame. Thread-safe, no posting needed. */
     external fun setPhotoAspect(num: Int, den: Int)
     /** Rawr 17U fork: how long a tap's focus holds in continuous AF (ms; 0 = until the next tap). Thread-safe. */
     external fun setTapFocusHold(holdMs: Int)
     /** Rawr 17U fork: digital zoom for the viewfinder and the next shutters (1 = none). Thread-safe. */
     external fun setDigitalZoom(zoom: Float)
+    /** Bracket preview (from apos-fandango's rawr-xiaomi14u): the held frame's EV from the meter; NaN = off. */
+    external fun setBracketPreviewEv(ev: Float)
     /** Rawr 17U fork: HEVC / APV recordings follow the digital zoom live (the grip's zoom while recording). */
     external fun setVideoLiveZoom(on: Boolean)
     external fun setVideoPreviewCrop(handle: Long, width: Int, height: Int, aspectNum: Int, aspectDen: Int, halve: Boolean)
@@ -157,7 +159,7 @@ class NativePreviewEngine {
 
 
 
-    external fun prepareExperimentalMultiframe(handle: Long, maxFrames: Int, longFrames: Int, rextureLongFrame: Boolean): Int
+    external fun prepareExperimentalMultiframe(handle: Long, maxFrames: Int, longFrames: Int, rextureLongFrame: Boolean, quadMerge: Boolean): Int
 
     /** Flash (from apos-fandango's rawr-xiaomi14u) (Dec 5): 0 off, 1 auto, 2 on, 3 torch. */
     external fun setFlashMode(handle: Long, mode: Int)

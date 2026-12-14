@@ -130,7 +130,11 @@ set(RAWR_MF_VARIANTS
   rx_cand_select:rx_cand_select_lean:RX_LEAN=1
   rx_lk:rx_lk_fine:RX_LK_FINE=1
   rx_fit:rx_fit_motion:RX_FIT_OP=3
-  rx_finalize:rx_merged_cfa:RX_MERGED_CFA=1)
+  rx_finalize:rx_merged_cfa:RX_MERGED_CFA=1
+  rx_frame_prep:rx_frame_prep_quad:RX_QUAD=1
+  rx_finalize:rx_finalize_quad:RX_QUAD=1
+  rx_finalize:rx_merged_cfa_quad:RX_MERGED_CFA=1+RX_QUAD=1
+  rx_fb_flags:rx_fb_flags_quad:RX_QUAD=1)
 file(GLOB RAWR_RX_GLSL_ALL ${RAWR_MF_DIR}/merge_rexture/shaders/*.glsl)
 foreach(RAWR_MF_VARIANT IN LISTS RAWR_MF_VARIANTS)
   string(REPLACE ":" ";" RAWR_MF_V ${RAWR_MF_VARIANT})
@@ -140,8 +144,13 @@ foreach(RAWR_MF_VARIANT IN LISTS RAWR_MF_VARIANTS)
   set(RAWR_MF_SRC ${RAWR_MF_DIR}/merge_rexture/shaders/${RAWR_MF_V_SRC}.comp)
   set(RAWR_MF_OUT ${RAWR_MF_SPV_DIR}/prod/${RAWR_MF_V_NAME}.spv)
   set(RAWR_MF_HDR ${RAWR_MF_SPV_DIR}/mf_${RAWR_MF_V_NAME}_prod.h)
+  string(REPLACE "+" ";-D" RAWR_MF_V_DEF "${RAWR_MF_V_DEF}")
+  set(RAWR_MF_V_EXTRA)
+  if(RAWR_MF_V_SRC STREQUAL "rx_frame_prep")
+    set(RAWR_MF_V_EXTRA -DRX_PG=${RAWR_RX_PREP_PG})
+  endif()
   add_custom_command(OUTPUT ${RAWR_MF_OUT} ${RAWR_MF_HDR}
-    COMMAND ${GLSLC} --target-env=vulkan1.1 -O -D${RAWR_MF_V_DEF} ${RAWR_MF_SRC} -o ${RAWR_MF_OUT}
+    COMMAND ${GLSLC} --target-env=vulkan1.1 -O -D${RAWR_MF_V_DEF} ${RAWR_MF_V_EXTRA} ${RAWR_MF_SRC} -o ${RAWR_MF_OUT}
     COMMAND ${CMAKE_COMMAND} -DINPUT=${RAWR_MF_OUT} -DOUTPUT=${RAWR_MF_HDR} -DSYMBOL=mf_${RAWR_MF_V_NAME}_prod_spv -P ${RAWR_EMBED_BINARY_SCRIPT}
     DEPENDS ${RAWR_MF_SRC} ${RAWR_RX_GLSL_ALL} VERBATIM)
   list(APPEND RAWR_MF_SPV_OUTPUTS ${RAWR_MF_OUT} ${RAWR_MF_HDR})

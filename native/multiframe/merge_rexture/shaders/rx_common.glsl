@@ -1,8 +1,25 @@
 // Rexture shared helpers. Reference: tmp-free summary of the algorithm lives in merge_rexture/README.md.
-// CFA codes: 0 RGGB, 1 GRBG, 2 GBRG, 3 BGGR (same as RawMergeCommon CfaPattern).
+// CFA codes: 0 RGGB, 1 GRBG, 2 GBRG, 3 BGGR (same as RawMergeCommon CfaPattern). RX_CFA_QUAD (bit 2) marks quad-Bayer
+// frames merged directly: every colour covers a 2 x 2 block, the blocks in the order of the low two bits. Passes that read a
+// Bayer image (the merged own-site CFA, its fallback demosaic, the Bayer copy of the base) use rxBayerCfa(cfa).
+const int RX_CFA_QUAD = 4;
+// Quad certainty (rx_finalize, rx_fb_flags RX_QUAD variants): a pixel trusts its merge only from about 2.5 effective frames. A
+// quad frame's samples of a colour near a pixel can be one far corner, so a merge of one or two frames can set a pixel's colour
+// from a single distant sample (coloured dots at moving edges); below this the pixel takes the remosaiced base.
+#ifndef RX_QUAD_NEFF_LO
+#define RX_QUAD_NEFF_LO 1.25
+#endif
+#ifndef RX_QUAD_NEFF_HI
+#define RX_QUAD_NEFF_HI 2.5
+#endif
+bool rxIsQuad(int cfa) { return (cfa & RX_CFA_QUAD) != 0; }
+int rxBayerCfa(int cfa) { return cfa & 3; }
 
-// Offsets (x, y) of the red site inside a 2x2 quad.
-ivec2 rxRedOffset(int cfa) { return ivec2((cfa == 1 || cfa == 3) ? 1 : 0, (cfa == 2 || cfa == 3) ? 1 : 0); }
+// Offsets (x, y) of the red site inside a 2x2 Bayer cell (for quad: of the red block inside a 2x2 cell of blocks).
+ivec2 rxRedOffset(int cfa) {
+    cfa &= 3;
+    return ivec2((cfa == 1 || cfa == 3) ? 1 : 0, (cfa == 2 || cfa == 3) ? 1 : 0);
+}
 
 // A normalised sample at or above this is treated as clipped. Below the white level on purpose: some sensors clip a
 // colour a few percent under it (V2562 35 mm red at about 0.978).
@@ -60,8 +77,10 @@ vec3 rxCovInverse(vec3 a, vec3 b, vec3 c, vec3 d, vec2 f) {
     return vec3(good ? idet * cv.z : 1.0, good ? -idet * cv.y : 0.0, good ? idet * cv.x : 1.0);
 }
 
-// Colour of the CFA site q: 0 R, 1 G, 2 B.
+// Colour of the CFA site q: 0 R, 1 G, 2 B. A quad site takes its block's colour.
 int rxChannel(ivec2 q, int cfa) {
+    if (rxIsQuad(cfa)) q >>= 1;
+    cfa &= 3;
     int px = (q.x ^ ((cfa == 1 || cfa == 3) ? 1 : 0)) & 1;
     int py = (q.y ^ ((cfa == 2 || cfa == 3) ? 1 : 0)) & 1;
     return (py == 0 && px == 0) ? 0 : ((py == 1 && px == 1) ? 2 : 1);

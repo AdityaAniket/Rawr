@@ -91,7 +91,7 @@ struct CameraContextMetadata {
     std::shared_ptr<const CameraContextMetadata> binnedFallbackContext;
     // imaging::CfaRemosaicQuality for live frames (ingress) and single stills.
     uint32_t cfaLiveQuality = 1;
-    uint32_t cfaPhotoQuality = 3;  // CameraRoute::photoRemosaic (3 Detail, 4 Detail+: Detail and the thin-feature stage)
+    uint32_t cfaPhotoQuality = 3;  // CameraRoute::photoRemosaic (3 Detail, 4 Detail+: Detail and the chroma stage)
     int32_t lensFacing = -1;
     std::array<float, 4> baselineBlackLevelPhysicalRggb{0, 0, 0, 0};
     float baselineWhiteLevel = 0.0f;
