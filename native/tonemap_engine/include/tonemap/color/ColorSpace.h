@@ -13,6 +13,7 @@ enum class Gamut : uint32_t {
     SonySGamut3Cine = 5,
     PanasonicVGamut = 6,
     FujifilmFGamutC = 7,
+    DisplayP3 = 8,
 };
 
 enum class TransferFunction : uint32_t {

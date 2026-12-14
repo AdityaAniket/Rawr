@@ -78,7 +78,6 @@ internal fun MultiframeSettings(state: SettingsUiState, dispatch: SettingsDispat
             if (!bracketed) {
                 MultiframeSlider(spec(MultiframeNumericParameter.MaxFrames), tuning, enabled, dispatch)
                 MultiframeFramePresetsRow(tuning.maxFrames, lensFrameLimit, enabled, dispatch)
-                MultiframeFramePresetsRow(tuning.maxFrames, lensFrameLimit, enabled, dispatch)
                 if (tuning.maxFrames > 30) {
                     val burstLabel = String.format(Locale.US, "%.1f", tuning.maxFrames / 30f)
                     Text(
