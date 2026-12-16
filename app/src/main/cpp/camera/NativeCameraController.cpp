@@ -807,7 +807,7 @@ struct NativeCameraController::Impl final : CameraEventSink {
     // (up to 1.5 s), then a still-intent copy of the repeating request; the camera sets the exposure and fires.
     // Runs on the capture worker; the lock is not held across the wait.
     bool captureFlash(uint64_t requestId, uint32_t count) {
-        count = std::clamp<uint32_t>(count, 1u, 30u);
+        count = std::clamp<uint32_t>(count, 1u, capture::kMaxBurstFrames);
         bool manual = false;
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -909,7 +909,8 @@ struct NativeCameraController::Impl final : CameraEventSink {
             context->cameraContextGeneration != base.cameraContext->cameraContextGeneration ||
             base.exposureTimeNs <= 0 || base.sensitivity <= 0)
             return false;
-        const auto ceiling = std::min(kLongFrameMaxNs, caps.exposureTimeMaxNs);
+        static constexpr int64_t kRextureLongFrameMaxNs = 250'000'000;  // up to 1/4 s for Rexture long frames
+        const auto ceiling = std::min(kRextureLongFrameMaxNs, caps.exposureTimeMaxNs);
         const double target = std::min(double(ceiling), 4.0 * double(base.exposureTimeNs));
         if (target < double(caps.exposureTimeMinNs) ||
             target < capture::multiframe::kRextureLongFrameMinRatio * double(base.exposureTimeNs))

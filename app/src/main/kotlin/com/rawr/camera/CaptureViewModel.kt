@@ -641,7 +641,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
                     if (video) c.copy(videoHighlightCompression = it) else c.copy(photoHighlightCompression = it)
                 }
                 is CaptureQuickEvent.SetMultiframeFrames -> c.editActiveMultiframeTuning {
-                    it.withValue(MultiframeNumericParameter.MaxFrames, event.frames.coerceIn(1, 30).toFloat())
+                    it.withValue(MultiframeNumericParameter.MaxFrames, event.frames.coerceIn(1, com.rawr.camera.settings.model.MAX_BURST_FRAMES).toFloat())
                 }
                 CaptureQuickEvent.ToggleOwnMultiframe -> c.lastLensId?.let { lens ->
                     if (lens in c.multiframeTuningByLens) c.copy(multiframeTuningByLens = c.multiframeTuningByLens - lens)

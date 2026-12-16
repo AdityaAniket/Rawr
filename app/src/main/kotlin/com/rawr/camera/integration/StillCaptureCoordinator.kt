@@ -203,7 +203,7 @@ class StillCaptureCoordinator(
                         multiframeRextureLongFrame = false,
                         multiframeTuningByLens = v.lastLensId?.let { v.multiframeTuningByLens - it } ?: v.multiframeTuningByLens,
                         multiframeTuning = t.copy(
-                            maxFrames = nightFrames.coerceIn(2, 30),
+                            maxFrames = nightFrames.coerceIn(2, com.rawr.camera.settings.model.MAX_BURST_FRAMES),
                             mergeAlgorithm = if (t.mergeAlgorithm == MultiframeMergeAlgorithm.HdrPlusBracketed)
                                 MultiframeMergeAlgorithm.HdrPlusQuality else t.mergeAlgorithm,
                             // LONG (from apos-fandango's rawr-xiaomi14u): Smooth / Light trails go to his CPU stacker;

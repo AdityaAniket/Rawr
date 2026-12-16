@@ -544,7 +544,7 @@ Java_com_rawr_camera_integration_NativePreviewEngine_setPersistZslRingEnabled(JN
 extern "C" JNIEXPORT jint JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_prepareExperimentalMultiframe(
     JNIEnv*, jobject, jlong h, jint maxFrames, jint longFrames, jboolean rextureLongFrame, jboolean quadMerge) {
     return static_cast<jint>(rawrcam::session::prepareExperimentalMultiframe(
-        handle(h), static_cast<uint32_t>(std::clamp(maxFrames, 2, 30)), static_cast<uint32_t>(std::clamp(longFrames, 0, 28)),
+        handle(h), static_cast<uint32_t>(std::clamp(maxFrames, 2, 90)), static_cast<uint32_t>(std::clamp(longFrames, 0, 88)),
         rextureLongFrame == JNI_TRUE, quadMerge == JNI_TRUE));
 }
 extern "C" JNIEXPORT void JNICALL
@@ -606,7 +606,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreview
 }
 extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setExpectedMergeFrames(
     JNIEnv*, jobject, jlong h, jint frames) {
-    rawrcam::session::setExpectedMergeFrames(handle(h), static_cast<uint32_t>(std::clamp(frames, 1, 30)));
+    rawrcam::session::setExpectedMergeFrames(handle(h), static_cast<uint32_t>(std::clamp(frames, 1, 90)));
 }
 extern "C" JNIEXPORT void JNICALL
 Java_com_rawr_camera_integration_NativePreviewEngine_setExperimentalZeroCopy(JNIEnv*, jobject, jlong h, jboolean v) {

@@ -295,7 +295,9 @@ uint32_t SessionEngine::prepareExperimentalMultiframe(uint32_t maxFrames, uint32
     try {
         if (controller->captureRextureLongFrames(requestId, *base, collector->expected())) {
             // Up to two capped handheld exposures, plus preview requests already in flight.
-            frames = collector->take(std::chrono::steady_clock::now() + std::chrono::milliseconds(650));
+            const int64_t maxSingleNs = std::min<int64_t>(250'000'000, 4 * base->exposureTimeNs);
+            const int64_t waitMs = 650 + static_cast<int64_t>(collector->expected()) * (maxSingleNs / 1'000'000 + 150);
+            frames = collector->take(std::chrono::steady_clock::now() + std::chrono::milliseconds(waitMs));
         }
     } catch (const std::exception& e) {
         LOGW("MULTIFRAME_REXTURE_LONG_FRAME_ACQUIRE_FAIL %s", e.what());

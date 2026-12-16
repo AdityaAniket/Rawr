@@ -381,7 +381,7 @@ internal fun ViewfinderQuickPanel(
                             width = chipWidth,
                             help = HELP_SHUT
                         ) { onEvent(CaptureQuickEvent.SetMaxShutter(nextShutter)) }
-                        val maxFrames = if (quick.frameLimit > 0) quick.frameLimit else 30
+                        val maxFrames = if (quick.frameLimit > 0) quick.frameLimit else com.rawr.camera.settings.model.MAX_BURST_FRAMES
                         val defaultFrames = com.rawr.camera.settings.model.MultiframeTuning().maxFrames.coerceIn(1, maxFrames)
                         ResetChip(
                             lensId = quick.lensId.orEmpty(),
@@ -467,7 +467,7 @@ internal fun ViewfinderQuickPanel(
                     }
                     QuickSheetTab.Lens -> {
                         // Frames for the lens in use, capped by its profile limit (a 1-frame lens has nothing to pick).
-                        val maxFrames = if (quick.frameLimit > 0) quick.frameLimit else 30
+                        val maxFrames = if (quick.frameLimit > 0) quick.frameLimit else com.rawr.camera.settings.model.MAX_BURST_FRAMES
                         val framesEnabled = enabled && quick.multiframeEnabled && maxFrames > 1
                         val frames = quick.frames.coerceIn(1, maxFrames)
                         val defaultFrames = com.rawr.camera.settings.model.MultiframeTuning().maxFrames.coerceIn(1, maxFrames)
