@@ -70,6 +70,7 @@ rawrcam_module(diagnostics_logging
   DEPENDS color metadata
   SOURCES
     diagnostics/logging/DiagnosticSink.cpp
+    diagnostics/logging/InAppLogBuffer.cpp
     diagnostics/logging/RuntimeTraceRecorder.cpp
     diagnostics/logging/FrameAuditWriter.cpp
 )
@@ -78,7 +79,6 @@ rawrcam_module(diagnostics_timing
   DIRECTORY diagnostics/timing
   DEPENDS imaging
   SOURCES
-    diagnostics/logging/InAppLogBuffer.cpp
     diagnostics/timing/GpuTimingTracker.cpp
 )
 

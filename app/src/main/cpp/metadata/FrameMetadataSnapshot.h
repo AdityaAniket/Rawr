@@ -91,6 +91,8 @@ struct FrameMetadataSnapshot {
     RectI scalerCropRegion{};
     RectI rawCropRegion{};
     int64_t exposureTimeNs = 0;
+    // Rawr 17U fork: SENSOR_ROLLING_SHUTTER_SKEW, first to last row's readout start (0 = not reported).
+    int64_t rollingShutterSkewNs = 0;
     int32_t sensitivity = 0;  // CaptureResult reported sensitivity.
 
     // Exact settings from the framework-owned copy of ACaptureRequest that

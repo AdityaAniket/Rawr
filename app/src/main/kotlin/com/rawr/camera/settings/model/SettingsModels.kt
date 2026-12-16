@@ -934,9 +934,6 @@ data class SettingsValues(
     val selectedFilmPresetId: String? = null,
     val filmPresets: List<FilmPreset> = emptyList(),
     val multiframeBaseFrameMode: MultiframeBaseFrameMode = MultiframeBaseFrameMode.Sharpest,
-    // Chroma-only profiled wavelet on the merged image, fed the burst-fitted
-    // noise / frame count. Independent of Image > Denoise (single frame only). Off by default.
-    val multiframeChromaDenoise: Boolean = false,
     // Rexture only: render the JPEG from the merged RGB (no re-mosaic, no demosaic setting). The DNG is unaffected. Off by
     // default (the Demosaic setting renders the JPEG); on, it is as clean and sharp as re-mosaic + AMaZE and ~210 ms faster
     // per 12 MP capture.

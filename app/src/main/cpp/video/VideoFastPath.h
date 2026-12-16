@@ -40,6 +40,9 @@ class VideoFastPath final {
     struct Warp {
         float cosAngle = 1.0f, sinAngle = 0.0f, shiftX = 0.0f, shiftY = 0.0f;
         bool turn = false;  // turned/zoomed variant (horizon levelling); otherwise an even crop shift
+        // Rawr 17U fork, rolling shutter (turned variant only): each sensor row's extra shift, per row away from
+        // rsCentreRow (the row read at the frame's stabilisation time), in sensor pixels.
+        float rsPerRowX = 0.0f, rsPerRowY = 0.0f, rsCentreRow = 0.0f;
     };
     bool turnAvailable() const noexcept { return turnPipeline_ != VK_NULL_HANDLE; }
 

@@ -20,6 +20,7 @@ inline const ColumnMatrix3& toSrgb(color::Gamut gamut) {
         case color::Gamut::ArriWideGamut3: return RAWR_ARRI_WG3_TO_SRGB;
         case color::Gamut::SonySGamut3Cine: return RAWR_SONY_SGAMUT3CINE_TO_SRGB;
         case color::Gamut::FujifilmFGamutC: return RAWR_FUJIFILM_FGAMUT_C_TO_SRGB;
+        case color::Gamut::DisplayP3: return RAWR_DISPLAYP3_TO_SRGB;
         default: return RAWR_PANASONIC_VGAMUT_TO_SRGB;
     }
 }
@@ -32,6 +33,7 @@ inline const ColumnMatrix3& fromSrgb(color::Gamut gamut) {
         case color::Gamut::ArriWideGamut3: return RAWR_SRGB_TO_ARRI_WG3;
         case color::Gamut::SonySGamut3Cine: return RAWR_SRGB_TO_SONY_SGAMUT3CINE;
         case color::Gamut::FujifilmFGamutC: return RAWR_SRGB_TO_FUJIFILM_FGAMUT_C;
+        case color::Gamut::DisplayP3: return RAWR_SRGB_TO_DISPLAYP3;
         default: return RAWR_SRGB_TO_PANASONIC_VGAMUT;
     }
 }

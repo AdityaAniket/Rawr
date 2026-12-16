@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <algorithm>
 #include <vector>
 
 #include "gainmap/UltrahdrMux.h"
@@ -305,6 +306,22 @@ int main(int argc, char** argv) {
                 check(joined == golden, ("parts match main golden " + name).c_str());
             }
         }
+    }
+
+    // 7b. An optional ICC APP2 lands in the primary header and the MPF secondary offset still matches.
+    {
+        const std::vector<uint8_t> icc = {0xFF, 0xE2, 0x00, 0x14, 'I', 'C', 'C', '_', 'P', 'R', 'O', 'F', 'I', 'L', 'E', 0, 1, 1, 9, 9};
+        auto p = params;
+        p.iccApp2 = icc.data();
+        p.iccApp2Size = icc.size();
+        gainmap::UltrahdrMuxParts parts;
+        auto rr = gainmap::UltrahdrMux::assembleParts(base.data(), base.size(), map.data(), map.size(), nullptr, 0, p, parts);
+        check(rr.ok, "icc assemble ok");
+        check(std::search(parts.primaryHeader.begin(), parts.primaryHeader.end(), icc.begin(), icc.end()) !=
+                  parts.primaryHeader.end(),
+              "icc segment in primary header");
+        check(parts.primaryHeader.size() + parts.primaryScanSize == rr.primarySize, "icc primary size consistent");
+        check(rr.secondaryOffset == rr.primarySize, "icc secondary offset consistent");
     }
 
     // 8. Streamed parts retain the exact file layout and borrow both original

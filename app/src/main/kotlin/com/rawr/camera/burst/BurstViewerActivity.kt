@@ -58,7 +58,8 @@ import org.json.JSONObject
 
 /**
  * Rawr 17U fork: the burst viewer (DRIVE on BURST; burst/BurstDrive). Lists the bursts (the *_BURST.rraw files in
- * Documents/Rawr RAW) and, in one, shows every frame as a quick look decoded straight from the file (no file per
+ * Documents/Rawr RAW) and, since Dec 14, the RAW videos (the same .rraw; marked RAW VIDEO, deleted only after asking),
+ * and, in one, shows every frame as a quick look decoded straight from the file (no file per
  * frame, nothing developed at capture): a strip of small pictures, the chosen frame larger, and SAVE DNG for the
  * chosen frame (into DCIM/Camera, compressed or not as Settings > Video's CinemaDNG option says). The quick look is
  * not a development: levels, white balance, the camera's matrix and a brightness for the screen.
@@ -101,7 +102,8 @@ class BurstViewerActivity : ComponentActivity() {
 
     private fun refresh() {
         worker.execute {
-            val found = RawVideoConversion.clips(this).filter { it.name.contains("_BURST") }
+            // Rawr 17U fork (Paulo, Dec 14): the RAW videos too (the same .rraw), to look at and save single frames.
+            val found = RawVideoConversion.clips(this)
             runOnUiThread { clips = found }
             found.take(40).forEach { clip ->
                 if (covers.containsKey(clip.name)) return@forEach
@@ -193,6 +195,9 @@ class BurstViewerActivity : ComponentActivity() {
         }
     }
 
+    /** A RAW video (Settings > Video > Codec: RAW), not a burst. */
+    private fun isVideo(clip: RawVideoConversion.Clip) = !clip.name.contains("_BURST")
+
     private fun askSmall(index: Int) {
         val current = open ?: return
         if (!asked.add(index)) return
@@ -203,7 +208,18 @@ class BurstViewerActivity : ComponentActivity() {
             val bitmap = runCatching { bitmapOf(current.handle, index, 3, current.rotation) }.getOrNull() ?: return@execute
             thumbMs += android.os.SystemClock.uptimeMillis() - began
             if (++thumbCount % 10 == 0) android.util.Log.i("RawrBurst", "BURST_THUMBS count=$thumbCount avgMs=${thumbMs / thumbCount}")
-            runOnUiThread { if (mine == generation) small[index] = bitmap }
+            runOnUiThread {
+                if (mine != generation) return@runOnUiThread
+                small[index] = bitmap
+                // A RAW video can hold thousands of frames: keep the small pictures near this one (each ~0.8 MB),
+                // the others are decoded again when the strip comes back to them.
+                if (small.size > MAX_SMALL) {
+                    small.keys.filter { kotlin.math.abs(it - index) > MAX_SMALL / 2 }.forEach {
+                        small.remove(it)
+                        asked.remove(it)
+                    }
+                }
+            }
         }
     }
 
@@ -295,6 +311,20 @@ class BurstViewerActivity : ComponentActivity() {
 
     private fun deleteBurst() {
         val current = open ?: return
+        // A RAW video is a recording, not a set of test frames: ask first.
+        if (isVideo(current.clip)) {
+            android.app.AlertDialog.Builder(this)
+                .setMessage(tr("Delete this RAW video?"))
+                .setPositiveButton(tr("DELETE VIDEO")) { _, _ -> deleteNow(current) }
+                .setNegativeButton(tr("BACK"), null)
+                .show()
+            return
+        }
+        deleteNow(current)
+    }
+
+    private fun deleteNow(current: Open) {
+        if (open?.clip?.name != current.clip.name) return
         closeBurst()
         worker.execute {
             runCatching { contentResolver.delete(current.clip.uri, null, null) }
@@ -346,7 +376,8 @@ class BurstViewerActivity : ComponentActivity() {
                     Column {
                         Text(clip.name.removeSuffix(".rraw").removeSuffix("_BURST").removePrefix("RAWR_"),
                             color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        Text("%.0f MB".format(java.util.Locale.ROOT, clip.bytes / 1e6), color = Color(0xFF9A9AA0), fontSize = 12.sp)
+                        Text((if (isVideo(clip)) tr("RAW VIDEO") + " · " else "") +
+                            "%.0f MB".format(java.util.Locale.ROOT, clip.bytes / 1e6), color = Color(0xFF9A9AA0), fontSize = 12.sp)
                     }
                 }
             }
@@ -397,7 +428,7 @@ class BurstViewerActivity : ComponentActivity() {
                 Key("‹") { if (selected > 0) select(selected - 1) }
                 Key("›") { if (selected < current.frames - 1) select(selected + 1) }
                 Spacer(Modifier.weight(1f))
-                Key(tr("DELETE BURST")) { deleteBurst() }
+                Key(tr(if (isVideo(current.clip)) "DELETE VIDEO" else "DELETE BURST")) { deleteBurst() }
                 Key(tr("SAVE DNG"), accent = true) { saveDng(selected) }
             }
         }
@@ -417,6 +448,9 @@ class BurstViewerActivity : ComponentActivity() {
     }
 
     companion object {
+        /** Small pictures kept around the one being looked at. */
+        private const val MAX_SMALL = 160
+
         /** Most frames in one merge (time, not memory: the stacker works in strips). */
         const val MAX_MERGE = 100
 

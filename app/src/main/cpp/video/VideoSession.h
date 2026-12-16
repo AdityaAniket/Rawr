@@ -139,6 +139,9 @@ class VideoSession final {
         aspectDen_ = den;
         aspectHalve_ = halve;
     }
+    // Rawr 17U fork: Open Gate's stabilisation crop (sixty-fourths a side kept, 0 = none), applied to the Open Gate
+    // base before the aspect. Same rule as SessionEngine::videoFrameLocked. Transition mutex.
+    void setStabCrop(uint32_t sixtyFourths) noexcept { stabCrop_ = sixtyFourths; }
     void setDcpProfile(color::DcpProfilePtr profile, float weight1) {
         dcpProfile_ = std::move(profile);
         dcpWeight1_ = weight1;
@@ -166,6 +169,7 @@ class VideoSession final {
     VideoKeptArea kept_{};
     uint32_t aspectNum_ = 0, aspectDen_ = 0;
     bool aspectHalve_ = false;
+    uint32_t stabCrop_ = 0;
     color::DcpProfilePtr dcpProfile_;
     float dcpWeight1_ = 1.0f;
     bool prewarmVideo(uint32_t width, uint32_t height, uint32_t bitDepth);

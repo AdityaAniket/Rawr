@@ -91,7 +91,7 @@ inline std::string formatImageProcessing(bool directRgb, double demosaicMs,
         out << "- Capture sharpening: 0.0 ms (cached result reused)\n";
     else if (captureSharpenMs > 0.0)
         out << "- Capture sharpening (wall): " << formatMs1(captureSharpenMs) << " ms\n";
-    if (denoise > 0.0) out << "- Denoise (wavelet): " << formatMs1(denoise) << " ms\n";
+    if (denoise > 0.0) out << "- Denoise: " << formatMs1(denoise) << " ms\n";
     out << "- Color processing" << (described && highlightStage == 2 ? " (WB + Inpaint Opposed)" : "") << ": "
         << formatMs1(colorMs) << " ms\n";
     if (!described) {

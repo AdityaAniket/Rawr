@@ -1,5 +1,8 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
+
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -104,15 +107,17 @@ inline std::atomic<float>& stabilizerFocalPx() noexcept {
     static std::atomic<float> value{0.0f};
     return value;
 }
-// Shift room the current recording leaves on each axis, as an angle (radians): the gyro integrator keeps the
-// shake inside it, pulling its smoothed path along at the edge. 0 = no room (no stabilisation).
-// Rawr 17U fork: CLOCK_MONOTONIC time of the last recorded frame the stabilisation was applied to (a warp in the fast
-// path); 0 = never. The lens OIS is turned off only while this is recent (video/NativeStabilizer.kt).
-inline std::atomic<int64_t>& stabilizerAppliedNs() noexcept {
-    static std::atomic<int64_t> value{0};
+// Rawr 17U fork (Paulo and Vladislav Fedorov, Dec 15: the picture jumped about 1.6% of its width a quarter
+// second into each stabilised take, most likely the lens re-centring as OIS went off): whether the last recorded
+// frame got the stabilisation, -1 = not known yet (since the stabilisation was switched on). It stays between
+// takes, so OIS can be off already in the viewfinder when the next take will be stabilised, and on when it won't.
+inline std::atomic<int>& stabilizerLastFrameApplied() noexcept {
+    static std::atomic<int> value{-1};
     return value;
 }
 
+// Shift room the current recording leaves on each axis, as an angle (radians): the gyro integrator keeps the
+// shake inside it, pulling its smoothed path along at the edge. 0 = no room (no stabilisation).
 inline std::atomic<float>& stabilizerRoomX() noexcept {
     static std::atomic<float> value{0.0f};
     return value;
@@ -132,6 +137,35 @@ inline std::atomic<bool>& stabilizerLevelHorizon() noexcept {
 // zoom, the sideways shake left was 68%; without it 97%).
 inline std::atomic<bool>& stabilizerStrongZoom() noexcept {
     static std::atomic<bool> value{false};
+    return value;
+}
+// Horizon levelling's zoom, as a sampling scale (< 1 = zoomed in): the smallest of 1.1x and what a kStabLevelTurn turn
+// needs with the window's margins, up to 1.25x. halfW/halfH: half the record window, marginX/Y: the room around it
+// (RAW pixels). One rule for the recorder (video/VideoRecorder.cpp) and the idle viewfinder.
+inline constexpr float kStabLevelTurn = 0.157f;  // 9 degrees, inside the fast pass's ~10 degree RGB tile ring
+inline constexpr float kStabMinLevelZoom = 1.1f, kStabMaxLevelZoom = 1.25f;
+inline float stabilizerLevelScale(float halfW, float halfH, float marginX, float marginY) noexcept {
+    const float c = std::cos(kStabLevelTurn), sn = std::sin(kStabLevelTurn);
+    const float fit =
+        std::min((halfW + marginX) / (halfW * c + halfH * sn), (halfH + marginY) / (halfW * sn + halfH * c));
+    return std::clamp(fit, 1.0f / kStabMaxLevelZoom, 1.0f / kStabMinLevelZoom);
+}
+
+// Rawr 17U fork (itzdfplayer, Dec 14: the 4K / 1080p viewfinder jumped in at REC): the zoom a recording of this
+// window will get from the stabilisation (1 = none), so the idle viewfinder frames it before recording, as Open Gate's
+// crop is. Level horizon: stabilizerLevelScale; Strong without it: 1.1x where the frame turns (30 fps and below);
+// [highFps] = above 30 fps. The recorder decides per take; this is the same rule ahead of it.
+inline float stabilizerPreviewZoom(float halfW, float halfH, float marginX, float marginY, bool highFps) noexcept {
+    if (!stabilizerEnabled().load(std::memory_order_relaxed)) return 1.0f;
+    if (stabilizerLevelHorizon().load(std::memory_order_relaxed))
+        return 1.0f / stabilizerLevelScale(halfW, halfH, std::max(0.0f, marginX), std::max(0.0f, marginY));
+    if (!highFps && stabilizerStrongZoom().load(std::memory_order_relaxed)) return kStabMinLevelZoom;
+    return 1.0f;
+}
+// Rawr 17U fork: the frame's rolling shutter readout, first row to last (SENSOR_ROLLING_SHUTTER_SKEW; 0 = not
+// reported), and the correction's switch: debug.rawr.stab.rs 1 on (default), 0 off, -1 the opposite sign (tests).
+inline std::atomic<int64_t>& stabilizerReadoutNs() noexcept {
+    static std::atomic<int64_t> value{0};
     return value;
 }
 // Turn (roll) room of the current recording in radians, with no shift: the corners' margin over half the frame.

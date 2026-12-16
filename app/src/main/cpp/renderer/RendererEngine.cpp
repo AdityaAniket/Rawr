@@ -893,6 +893,14 @@ std::vector<uint8_t> RendererEngine::render(DngSource& source, const std::string
     context.height = h;
     context.whiteBalanceRgb = source.wb;
     context.cfaPattern = source.cfa;
+    // The file's gain maps were applied while reading it (normalized() with shading on). Like a capture's lens-shading map, the
+    // grid tells highlight recovery where the clip ceiling sits (clip level x gain) and the chroma denoise how the noise scales.
+    context.lensShading = {};
+    if (options.shading) {
+        constexpr uint32_t kGridW = 33, kGridH = 25;
+        context.lensShading = {kGridW, kGridH, source.shadingGrid(kGridW, kGridH)};
+        if (!context.lensShading.valid()) context.lensShading = {};
+    }
     // Profiled denoise model from the source DNG NoiseProfile (green S,O,
     // CFA-aware pick) with the renderer normalization (black[site]/white).
     // Absent or invalid profiles force strength 0 (never hallucinate).
@@ -900,7 +908,9 @@ std::vector<uint8_t> RendererEngine::render(DngSource& source, const std::string
     context.denoiseNoiseB = 0.0f;
     context.denoiseNoiseB2 = 0.0f;
     context.denoiseNoiseThreshold = 0.0f;
-    if (context.denoiseStrength > 0.0f) {
+    if (context.denoiseStrength > 0.0f && !develop::rendered::legacyDenoiseRequested()) {
+        context.chromaDenoise = true;  // noise level measured from the image: no DNG noise profile needed
+    } else if (context.denoiseStrength > 0.0f) {
         const int g0 = (source.cfa == 1u || source.cfa == 2u) ? 0 : 1;
         const int g1 = (source.cfa == 1u || source.cfa == 2u) ? 3 : 2;
         double white = source.whiteLevel;

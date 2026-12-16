@@ -6,10 +6,6 @@ import com.rawr.camera.settings.model.*
 internal fun reduceMultiframeSettings(
     state: SettingsUiState, action: SettingsApplicationAction
 ): SettingsUiState = when (action) {
-    is SetMultiframeChromaDenoise -> {
-        state.withValues(state.values.copy(multiframeChromaDenoise = action.enabled))
-    }
-
     is SetMultiframeRextureNativeRgb -> {
         state.withValues(state.values.copy(multiframeRextureNativeRgb = action.enabled))
     }

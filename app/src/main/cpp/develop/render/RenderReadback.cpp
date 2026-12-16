@@ -211,7 +211,7 @@ void completeReadback(RenderResources& resources, RenderCommandSession& commands
             done.postTailMs = ms(16, 17) - ms(4, 5);
             done.refinementMs = ms(4, 5);
             done.tonemapMs = ms(6, 7);
-            done.denoiseMs = rendered.denoiseStrength > 0.0f ? ms(10, 11) : 0.0;
+            done.denoiseMs = (rendered.denoiseStrength > 0.0f || rendered.chromaDenoise) ? ms(10, 11) : 0.0;
             done.gainmapMs = rendered.ultraHdrEnabled ? ms(8, 9) : 0.0;
             emit("STILL_GPU_TIMING requestId=" + std::to_string(rendered.requestId) +
                  " wbMs=" + std::to_string(done.colorProcessingMs) + " rtHighlightMs=" +

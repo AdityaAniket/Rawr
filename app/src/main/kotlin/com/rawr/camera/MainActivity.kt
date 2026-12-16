@@ -496,8 +496,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openGalleryImage(uri: Uri) {
-        val intent =
-            Intent(Intent.ACTION_VIEW).apply {
+        // Rawr 17U fork: REVIEW first - Android's "view this capture and the rest of the camera roll" (MediaStore
+        // ACTION_REVIEW), so the gallery lets the user swipe to the other photos; ACTION_VIEW opens that one file
+        // alone (Ami on Ed's Telegram, Dec 15: "only 1 shown"). VIEW stays the fallback for galleries without it.
+        fun viewer(action: String) =
+            Intent(action).apply {
                 // Rawr 17U fork: the newest capture can be a video (GalleryMediaStore.findLatestRawrMedia).
                 val type = runCatching { contentResolver.getType(uri) }.getOrNull()
                 setDataAndType(uri, if (type?.startsWith("video/") == true) type else "image/jpeg")
@@ -509,10 +512,14 @@ class MainActivity : ComponentActivity() {
                 // gallery's library instead of Rawr. Xiaomi's gallery already takes a task of its own.
                 addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
             }
-        try {
-            startActivity(intent)
-        } catch (_: ActivityNotFoundException) {
-            // No compatible gallery/photo viewer is installed; keep the camera usable.
+        for (action in listOf(android.provider.MediaStore.ACTION_REVIEW, Intent.ACTION_VIEW)) {
+            try {
+                startActivity(viewer(action))
+                return
+            } catch (_: ActivityNotFoundException) {
+                // This gallery does not take it: try the next; with none, keep the camera usable.
+            } catch (_: SecurityException) {
+            }
         }
     }
 

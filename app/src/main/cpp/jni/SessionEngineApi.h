@@ -27,6 +27,8 @@ bool setVideoSurface(EngineHandle handle, JNIEnv* env, jobject surface, uint32_t
 void setVideoPreviewCropOut(EngineHandle handle, uint32_t width, uint32_t height, uint32_t aspectNum = 0,
                             uint32_t aspectDen = 0, bool halve = false) noexcept;
 void requestVideoPrewarm(EngineHandle handle, uint32_t width, uint32_t height, uint32_t bitDepth) noexcept;
+// Rawr 17U fork: Open Gate's stabilisation crop, sixty-fourths a side kept (0 = none).
+void setVideoStabCrop(EngineHandle handle, uint32_t sixtyFourths) noexcept;
 void releaseVideoProcessing(EngineHandle handle) noexcept;
 std::string videoStats(EngineHandle handle);
 void setVideoImageSettings(EngineHandle handle, const rawrcam::video::VideoProcessingConfig& config) noexcept;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 
 namespace rawrcam::video {
@@ -172,6 +173,42 @@ inline void videoAspectFit(uint32_t& width, uint32_t& height, uint32_t num, uint
         const auto fitted = uint32_t(h * num / den) & ~15u;
         if (fitted >= 16) width = fitted;
     }
+}
+
+// Rawr 17U fork: the record window [full] (RAW pixels, inside [kept] or the whole RAW) zoomed in by [zoom] about its
+// centre, for the idle viewfinder to frame what a stabilised recording will show. Unchanged at zoom <= 1.
+[[nodiscard]] inline VideoSourceRect zoomVideoSourceRect(VideoSourceRect full, float zoom) noexcept {
+    if (!(zoom > 1.0f) || full.width < 4 || full.height < 4) return full;
+    const auto w = uint32_t(float(full.width) / zoom) & ~1u, h = uint32_t(float(full.height) / zoom) & ~1u;
+    if (w < 2 || h < 2) return full;
+    full.x += ((full.width - w) / 2u) & ~1u;
+    full.y += ((full.height - h) / 2u) & ~1u;
+    full.width = w;
+    full.height = h;
+    return full;
+}
+
+// The room a record window leaves inside the image area on each side (the smaller side), less the 8 pixel apron the
+// demosaic needs: the stabiliser's margin (video/VideoRecorder.cpp stabilizerWarp).
+inline void videoWindowMargins(const VideoSourceRect& full, const VideoKeptArea& kept, uint32_t rawWidth,
+                               uint32_t rawHeight, float& marginX, float& marginY) noexcept {
+    const int64_t kx = kept.valid() ? kept.x : 0, ky = kept.valid() ? kept.y : 0;
+    const int64_t kw = kept.valid() ? kept.width : rawWidth, kh = kept.valid() ? kept.height : rawHeight;
+    const int64_t left = int64_t(full.x) - kx - 8, right = kx + kw - (int64_t(full.x) + full.width) - 8;
+    const int64_t top = int64_t(full.y) - ky - 8, bottom = ky + kh - (int64_t(full.y) + full.height) - 8;
+    marginX = float(std::max<int64_t>(0, std::min(left, right)));
+    marginY = float(std::max<int64_t>(0, std::min(top, bottom)));
+}
+
+// Rawr 17U fork: Open Gate's stabilisation crop - each side kept [sixtyFourths]/64 and floored to a multiple of 16
+// (0 or 64 and above leave the frame). Kotlin's VideoStabCrop.apply is the same rule.
+inline void videoStabCrop(uint32_t& width, uint32_t& height, uint32_t sixtyFourths) noexcept {
+    if (sixtyFourths == 0 || sixtyFourths >= 64 || width == 0 || height == 0) return;
+    const auto w = uint32_t(uint64_t(width) * sixtyFourths / 64u) & ~15u;
+    const auto h = uint32_t(uint64_t(height) * sixtyFourths / 64u) & ~15u;
+    if (w < 16 || h < 16) return;
+    width = w;
+    height = h;
 }
 
 // The same window in the frame mirrored horizontally and/or vertically. A sampler that mirrors the

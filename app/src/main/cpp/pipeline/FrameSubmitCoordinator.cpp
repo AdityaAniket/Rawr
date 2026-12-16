@@ -86,6 +86,7 @@ void markStabilizerFrame(const rawrcam::metadata::FrameMetadataSnapshot& metadat
     if (c && !c->availableFocalLengthsMm.empty() && c->sensorPhysicalSizeMm[0] > 0.0f && rawWidth > 0)
         focalPx = c->availableFocalLengthsMm.front() / c->sensorPhysicalSizeMm[0] * float(rawWidth);
     rawrcam::geometry::stabilizerFocalPx().store(focalPx, std::memory_order_relaxed);
+    rawrcam::geometry::stabilizerReadoutNs().store(metadata.rollingShutterSkewNs, std::memory_order_relaxed);
 }
 }  // namespace
 

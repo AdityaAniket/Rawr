@@ -26,6 +26,18 @@ object BurstDrive {
 
     /** INTERVAL: seconds between photos. */
     val INTERVALS = listOf(1, 2, 5, 10, 30, 60)
+    /**
+     * INTERVAL's photo counts: BURST's and 600, and 0 = until stopped (Paulo, Dec 14, after apos-fandango's TIMED BURST
+     * with 600 and ∞). A run stops at the shutter, or by itself when less than [MIN_FREE_BYTES] are free.
+     */
+    val INTERVAL_FRAMES = FRAMES + listOf(600, 0)
+    /** Below this free space a burst or interval stops by itself, its frames kept. */
+    const val MIN_FREE_BYTES = 1L shl 30
+    /** The native writer's cap for a run until stopped (about 3.8 days at 1 s). */
+    private const val UNTIL_STOPPED_FRAMES = 1_000_000
+
+    /** A count as the chips show it: "∞" for until stopped. */
+    fun framesLabel(n: Int): String = if (n <= 0) "∞" else "$n"
 
     /** BRACKET: photos in a set, and the step between them in thirds of a stop (1/3 to 3 EV). */
     val BRACKET_FRAMES = listOf(3, 5, 7, 9)
@@ -93,6 +105,7 @@ object BurstDrive {
             "burst_frames" -> { framesFlow.value = 30; e?.putInt("frames", 30) }
             "burst_fps" -> { fpsFlow.value = 10; e?.putInt("fps", 10) }
             "burst_every" -> { intervalFlow.value = 2; e?.putInt("interval", 2) }
+            "interval_frames" -> { intervalFramesFlow.value = 60; e?.putInt("interval_frames", 60) }
             else -> return
         }
         e?.apply()
@@ -157,6 +170,9 @@ object BurstDrive {
     /** DRIVE is INTERVAL (with [on]): one photo every [intervalS] seconds, FRAMES of them, into one .rraw. */
     val intervalOn: StateFlow<Boolean> = intervalOnFlow.asStateFlow()
     val intervalS: StateFlow<Int> = intervalFlow.asStateFlow()
+    private val intervalFramesFlow = MutableStateFlow(60)
+    /** INTERVAL's photo count (its own, from [INTERVAL_FRAMES]; 0 = until stopped). */
+    val intervalFrames: StateFlow<Int> = intervalFramesFlow.asStateFlow()
     private val onFlow = MutableStateFlow(false)
     private val framesFlow = MutableStateFlow(30)
     private val fpsFlow = MutableStateFlow(10)
@@ -184,6 +200,8 @@ object BurstDrive {
         fpsFlow.value = p.getInt("fps", 10).takeIf { it in SPEEDS } ?: 10
         intervalOnFlow.value = p.getBoolean("interval_on", false) && onFlow.value
         intervalFlow.value = p.getInt("interval", 2).takeIf { it in INTERVALS } ?: 2
+        // Before INTERVAL had its own count it used BURST's: start from that.
+        intervalFramesFlow.value = p.getInt("interval_frames", framesFlow.value).takeIf { it in INTERVAL_FRAMES } ?: 60
         bracketOnFlow.value = p.getBoolean("bracket_on", false) && onFlow.value && !intervalOnFlow.value
         bracketFramesFlow.value = p.getInt("bracket_frames", 3).takeIf { it in BRACKET_FRAMES } ?: 3
         bracketStepFlow.value = p.getInt("bracket_step", 3).takeIf { it in BRACKET_STEPS } ?: 3
@@ -219,6 +237,19 @@ object BurstDrive {
         prefs?.edit()?.putInt("frames", next)?.apply()
     }
 
+    fun cycleIntervalFrames() {
+        if (runFlow.value != null) return
+        val next = INTERVAL_FRAMES[(INTERVAL_FRAMES.indexOf(intervalFramesFlow.value).coerceAtLeast(0) + 1) %
+            INTERVAL_FRAMES.size]
+        intervalFramesFlow.value = next
+        prefs?.edit()?.putInt("interval_frames", next)?.apply()
+    }
+
+    /** Bytes free where the .rraw files go (Documents, on the shared storage). */
+    private fun freeBytes(): Long = runCatching {
+        android.os.StatFs(android.os.Environment.getExternalStorageDirectory().path).availableBytes
+    }.getOrDefault(Long.MAX_VALUE)
+
     fun cycleFps() {
         if (runFlow.value != null) return
         val next = SPEEDS[(SPEEDS.indexOf(fpsFlow.value).coerceAtLeast(0) + 1) % SPEEDS.size]
@@ -236,33 +267,52 @@ object BurstDrive {
         }
         val context = context ?: return
         val preview = preview ?: return
-        val total = framesFlow.value
         val fps = fpsFlow.value
         // INTERVAL: one camera frame in 30 x seconds.
         val interval = if (intervalOnFlow.value) intervalFlow.value else 0
+        // 0 = until stopped (INTERVAL only): the run's total reads 0 (the chips show ∞).
+        val total = if (interval > 0) intervalFramesFlow.value else framesFlow.value
+        val untilStopped = total <= 0
         val every = if (interval > 0) CAMERA_FPS * interval else CAMERA_FPS / fps
+        if (freeBytes() < MIN_FREE_BYTES) {
+            lastFlow.value = "storage full"
+            return
+        }
         runFlow.value = Run(total, startedAtMs = android.os.SystemClock.uptimeMillis())
         Thread({
             val recorder = RawVideoRecorder(context, preview)
             var result = ""
+            var storageLow = false
             try {
                 recorder.start(CAMERA_FPS, preview.captureDeviceRotationDegrees, "Burst", "Native", startTone = false,
-                    burstFrames = total, burstEvery = every, burstIntervalMs = interval * 1000)
-                val limitMs = total * 1000L * every / CAMERA_FPS + 6_000L
+                    burstFrames = if (untilStopped) UNTIL_STOPPED_FRAMES else total, burstEvery = every,
+                    burstIntervalMs = interval * 1000)
+                val limitMs = if (untilStopped) Long.MAX_VALUE else total * 1000L * every / CAMERA_FPS + 6_000L
                 val started = android.os.SystemClock.uptimeMillis()
+                var spaceCheckAt = started
                 while (true) {
                     Thread.sleep(40)
                     val kept = recorder.stats().optInt("burstKept")
                     val now = runFlow.value ?: break
                     runFlow.value = now.copy(kept = kept)
-                    if (kept >= total || now.stopping || android.os.SystemClock.uptimeMillis() - started > limitMs) break
+                    val nowMs = android.os.SystemClock.uptimeMillis()
+                    // Long runs (600 frames are ~3.6 GB at 1x, until stopped has no end): stop with 1 GB left.
+                    if (nowMs - spaceCheckAt >= 2_000L) {
+                        spaceCheckAt = nowMs
+                        if (freeBytes() < MIN_FREE_BYTES) {
+                            storageLow = true
+                            break
+                        }
+                    }
+                    val done = if (untilStopped) kept >= UNTIL_STOPPED_FRAMES else kept >= total
+                    if (done || now.stopping || nowMs - started > limitMs) break
                 }
                 val stats = recorder.stats()
                 recorder.close()
                 val kept = stats.optInt("burstKept")
                 val lost = stats.optInt("dropped")
-                result = "$kept frames" + if (lost > 0) " · $lost lost" else ""
-                android.util.Log.i("RawrBurst", "BURST_DONE asked=$total fps=$fps intervalS=$interval kept=$kept dropped=$lost " +
+                result = "$kept frames" + (if (lost > 0) " · $lost lost" else "") + if (storageLow) " · storage full" else ""
+                android.util.Log.i("RawrBurst", "BURST_DONE asked=$total storageLow=$storageLow fps=$fps intervalS=$interval kept=$kept dropped=$lost " +
                     "cameraMissed=${stats.optInt("cameraMissed")} fileMB=${stats.optDouble("fileMB")} " +
                     "MBps=${stats.optDouble("MBps")} writeMBpsMin1s=${stats.optDouble("writeMBpsMin1s")} " +
                     "ms=${android.os.SystemClock.uptimeMillis() - started}")

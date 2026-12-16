@@ -1,0 +1,130 @@
+#version 450
+// Full resolution. Colour: luma-guided upsample of the denoised chroma; the colour ratios are applied at the pixel's own linear luma (luma is
+// never changed). The luma reference for the ratios follows real structure: smooth half-resolution luma plus the full-resolution fine band
+// (pixel minus the bilinear upsample of its 2x2 mean) shrunk with a locally adaptive Wiener gain from a 3x3 energy window.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0, rgba16f) readonly uniform image2D srcImg;
+layout(set = 0, binding = 1, rgba16f) readonly uniform image2D resultImg;  // half resolution: denoised U', V', Y'
+layout(set = 0, binding = 2, rgba16f) writeonly uniform image2D dstImg;
+layout(set = 0, binding = 3, rgba16f) readonly uniform image2D deltaImg;   // half resolution clip-bias correction (not read when off)
+layout(set = 0, binding = 4, rgba16f) readonly uniform image2D accumImg;   // z: half resolution noisy Y' means
+#define CHROMA_LSC_BINDING 5
+#include "chroma_common.glsl"
+
+const int kTile = 18;  // 16x16 + 1 halo
+shared float fineBand[kTile * kTile];  // Y' of the pixel minus the bilinear upsample of its 2x2 mean
+
+float bilinearH0(vec2 fp, ivec2 hd) {  // noisy half-resolution Y' at a full-resolution position
+    ivec2 i0 = ivec2(floor(fp));
+    vec2 fr = fp - vec2(i0);
+    float v = 0.0;
+    for (int j = 0; j < 2; j++)
+        for (int i = 0; i < 2; i++)
+            v += (i == 0 ? 1.0 - fr.x : fr.x) * (j == 0 ? 1.0 - fr.y : fr.y) * imageLoad(accumImg, clamp(i0 + ivec2(i, j), ivec2(0), hd - 1)).z;
+    return v;
+}
+
+// Lens-shading gain from one grid cell per workgroup: every thread fetches the same four grid points (the cell under the tile centre)
+// and interpolates its own position bilinearly; past the cell edge this extrapolates the cell's plane (the map is smooth).
+struct GainCell { vec4 g00, g10, g01, g11; vec2 p0; };
+GainCell gainCell(ivec2 hpGlobal) {
+    GainCell c;
+    vec2 gp = shadingGridPos(hpGlobal);
+    uvec2 p0 = min(uvec2(floor(gp)), lscGrid.xy - 2u);
+    c.p0 = vec2(p0);
+    c.g00 = lscGains[p0.y * lscGrid.x + p0.x];
+    c.g10 = lscGains[p0.y * lscGrid.x + p0.x + 1u];
+    c.g01 = lscGains[(p0.y + 1u) * lscGrid.x + p0.x];
+    c.g11 = lscGains[(p0.y + 1u) * lscGrid.x + p0.x + 1u];
+    return c;
+}
+vec3 gainAt(GainCell c, ivec2 hpGlobal, bool shaded) {
+    if (!shaded) return vec3(1.0);
+    vec2 f = shadingGridPos(hpGlobal) - c.p0;
+    vec4 g = mix(mix(c.g00, c.g10, f.x), mix(c.g01, c.g11, f.x), f.y);
+    return max(vec3(g.r, 0.5 * (g.g + g.b), g.a), vec3(1e-3));
+}
+
+void main() {
+    // Strips: the planes start at half-resolution row ctl.z; this dispatch covers the strip's core rows (plane-local half rows lo..hi).
+    ivec2 hd = ivec2(p.dim.zw);
+    ivec2 full = ivec2(p.dim.xy);
+    ivec2 off = ivec2(0, 2 * int(p.ctl.z));                  // full-resolution row of plane row 0
+    int coreLo = int(p.ctl.w & 0xffffu), coreHi = int(p.ctl.w >> 16);
+    ivec2 gpx = ivec2(gl_GlobalInvocationID.xy) + off + ivec2(0, 2 * coreLo);  // global pixel
+    ivec2 pxl = gpx - off;                                   // plane-local full-resolution pixel
+    // fine band of the tile (including the halo): Y'(q) - bilinear(H0)(q)
+    bool clipOn = clipBiasOn();
+    ivec2 org = ivec2(gl_WorkGroupID.xy) * 16 + off + ivec2(0, 2 * coreLo) - 1;  // global
+    // Lens-shading gains of the half-resolution blocks this tile reads, looked up once per block (the lookup is a 4-tap grid fetch).
+    ivec2 hb0 = max(org - off, ivec2(0)) / 2;
+    bool shaded = shadingOn();
+    GainCell cell;
+    if (shaded) cell = gainCell(min(hb0 + 4, hd - 1) + ivec2(0, int(p.ctl.z)));
+    if (p.mrg.y < 0.0) {
+        for (uint idx = gl_LocalInvocationIndex; idx < uint(kTile * kTile); idx += 256u) {
+            ivec2 q = clamp(org + ivec2(int(idx) % kTile, int(idx) / kTile), ivec2(0), full - 1);
+            ivec2 ql = q - off;  // plane-local (>= 0: the strip's halo is above its core)
+            ivec2 qh = min(ql / 2, hd - 1);
+            vec3 delta = clipOn ? imageLoad(deltaImg, qh).rgb : vec3(0.0);
+            fineBand[idx] = toAxes(vstForward((imageLoad(srcImg, q).rgb + delta) / gainAt(cell, qh + ivec2(0, int(p.ctl.z)), shaded))).z - bilinearH0((vec2(ql) + 0.5) * 0.5 - 0.5, hd);
+        }
+    }
+    barrier();
+    if (gpx.x >= full.x || gpx.y >= full.y || gpx.y >= 2 * (int(p.ctl.z) + coreHi)) return;
+    vec4 src = imageLoad(srcImg, gpx);
+    vec2 fp = (vec2(pxl) + 0.5) * 0.5 - 0.5;
+    ivec2 i0 = ivec2(floor(fp));
+    vec2 fr = fp - vec2(i0);
+    vec4 delta0 = clipOn ? imageLoad(deltaImg, min(pxl / 2, hd - 1)) : vec4(0.0, 0.0, 0.0, 1.0);
+    vec3 delta = delta0.rgb;
+    src.rgb += delta;
+    vec3 g = gainAt(cell, min(pxl / 2, hd - 1) + ivec2(0, int(p.ctl.z)), shaded);  // lens-shading gain of this pixel's half-resolution block
+    vec3 a = toAxes(vstForward(src.rgb / g));
+    vec2 sumG = vec2(0.0), sumB = vec2(0.0);
+    float wG = 0.0, ys = 0.0;
+    for (int j = 0; j < 2; j++)
+        for (int i = 0; i < 2; i++) {
+            vec4 r = imageLoad(resultImg, clamp(i0 + ivec2(i, j), ivec2(0), hd - 1));
+            float wl = (i == 0 ? 1.0 - fr.x : fr.x) * (j == 0 ? 1.0 - fr.y : fr.y);
+            float dg = a.z - r.z;
+            float w = wl * exp2(-dg * dg * p.prm.w);
+            sumG += w * r.xy;
+            wG += w;
+            sumB += wl * r.xy;
+            ys += wl * r.z;  // smooth (denoised) half-resolution luma, plain bilinear: no pixel noise
+        }
+    vec2 uv = wG > 1e-4 ? sumG / wG : sumB;
+    ivec2 t = ivec2(gl_LocalInvocationID.xy) + 1;
+    // Colour ratios are taken at a luma level that follows real luma steps: the pixel's deviation from the smooth luma is passed once it exceeds the
+    // noise (soft threshold), so edges keep their colour while flat-area luma noise does not reach the colour.
+    // A pixel whose own colour is many noise units away from its smoothed neighbourhood carries real colour (bright rims, thin coloured edges): it keeps it.
+    // Pixel minus smooth chroma has the measured fine-band noise; for noise alone |d/sigma|^2 ~ 2, protection starts at p.mrg.w and is complete at 2.25x that.
+    if (p.mrg.w > 0.0) {
+        vec2 dc = (a.xy - uv) / (vec2(kFineU, kFineV) * (p.mrg.x > 0.5 ? kMrgFine : 1.0));
+        float keep = smoothstep(p.mrg.w, 2.25 * p.mrg.w, dot(dc, dc));
+        uv = mix(uv, a.xy, keep * delta0.a);
+    }
+    float dl = a.z - ys;
+    float ysRef = ys + sign(dl) * max(abs(dl) - max(p.mrg.y, 0.0), 0.0);
+    if (p.mrg.y < 0.0) {
+        // lumaReference < 0: the luma reference follows only structure. Local energy of the luma fine band in a 3x3 window against its measured noise gives a Wiener
+        // gain (1 at real edges and texture, ~0 in noise), so luma noise cannot reach the colour ratios in flat areas.
+        float n = 0.0;
+        float sy = kFineY * (p.mrg.x > 0.5 ? kMrgFine : 1.0);
+        for (int j = -1; j <= 1; j++)
+            for (int i = -1; i <= 1; i++) {
+                float d = fineBand[(t.y + j) * kTile + t.x + i] / sy;
+                n += ((i == 0 ? 2.0 : 1.0) * (j == 0 ? 2.0 : 1.0)) * d * d;
+            }
+        n /= 16.0;
+        ysRef = ys + max(0.0, 1.0 - p.lum.z * p.lum.z / max(n, 1e-6)) * fineBand[t.y * kTile + t.x];
+    }
+    vec3 zs = max(vstInverse(fromAxes(vec3(uv, ysRef))) * g * p.wb.rgb, vec3(0.0));  // smooth colour estimate, white balanced linear, inside the gamut
+    vec3 zo = src.rgb * p.wb.rgb;
+    float ss = zs.r + zs.g + zs.b;
+    float so = max(zo.r + zo.g + zo.b, 0.0);  // the clip-bias shift can push a clipped pixel's sum below zero
+    // Chroma-only: colour ratios from the smooth estimate (never from the noisy pixel), original linear luma kept exactly.
+    vec3 outz = ss > 1e-7 ? zs * (so / ss) : vec3(so / 3.0);
+    imageStore(dstImg, gpx, vec4(outz / p.wb.rgb, src.a));
+}

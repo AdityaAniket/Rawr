@@ -12,7 +12,9 @@ enum class VideoResolutionMode(val label: String) {
     fun resolve(
         cameraSnapshot: JSONObject,
         aspect: VideoAspect = VideoAspect.Native,
-        highFps: Boolean = false
+        highFps: Boolean = false,
+        // Rawr 17U fork: Open Gate's stabilisation crop (VideoStabCrop), sixty-fourths a side; 0 = none.
+        stabCrop: Int = 0
     ): VideoFrameSize {
         val rawWidth = cameraSnapshot.optInt("rawWidth")
         val rawHeight = cameraSnapshot.optInt("rawHeight")
@@ -23,8 +25,14 @@ enum class VideoResolutionMode(val label: String) {
             ?: cameraSnapshot.optInt("keptWidth").takeIf { it in 1..rawWidth } ?: rawWidth
         val keptHeight = (if (highFps) cameraSnapshot.optInt("keptHeightHighFps") else 0).takeIf { it in 1..rawHeight }
             ?: cameraSnapshot.optInt("keptHeight").takeIf { it in 1..rawHeight } ?: rawHeight
-        val size = videoCropRequest(this, aspect)?.resolve(keptWidth, keptHeight)
-            ?: openGateSize(cameraSnapshot, rawWidth, rawHeight, keptWidth, keptHeight, highFps)
+        val crop = if (this == OPEN_GATE) stabCrop else 0
+        val request = videoCropRequest(this, aspect)
+        val size = if (request != null) {
+            val area = VideoStabCrop.apply(VideoFrameSize(keptWidth, keptHeight), crop)
+            request.resolve(area.width, area.height)
+        } else {
+            VideoStabCrop.apply(openGateSize(cameraSnapshot, rawWidth, rawHeight, keptWidth, keptHeight, highFps), crop)
+        }
         require(size.width > 0 && size.height > 0 &&
                 size.width <= rawWidth && size.height <= rawHeight) {
             "$label needs at least ${size.width}×${size.height} RAW; active camera is ${rawWidth}×${rawHeight}"

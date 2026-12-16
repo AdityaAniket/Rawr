@@ -53,8 +53,9 @@ struct Params {
     uint32_t yuv0[4];
     uint32_t yuv1[4];
     float warp[4];  // VIDEO_FAST_WARP: cos, sin, shift x, shift y
+    float rs[4];    // VIDEO_FAST_WARP (Rawr 17U fork): rolling shutter - x, y extra shift per sensor row; centre row
 };
-static_assert(sizeof(Params) == 80);
+static_assert(sizeof(Params) == 96);
 constexpr VkDeviceSize kMaxLscBytes = 256 * 1024;
 // Shaper domain: white-balanced camera RGB in [0, kShaperMax], log2 with a
 // linear toe below kShaperToe. HL off clamps every channel to the lowest WB
@@ -458,6 +459,10 @@ void VideoFastPath::record(VkCommandBuffer command, uint32_t frameSlot, const Vi
     params.warp[1] = turned ? warp->sinAngle : 0.0f;
     params.warp[2] = turned ? warp->shiftX : 0.0f;
     params.warp[3] = turned ? warp->shiftY : 0.0f;
+    params.rs[0] = turned ? warp->rsPerRowX : 0.0f;
+    params.rs[1] = turned ? warp->rsPerRowY : 0.0f;
+    params.rs[2] = turned ? warp->rsCentreRow : 0.0f;
+    params.rs[3] = 0.0f;
     std::memcpy(params_[frameSlot].mapped, &params, sizeof(params));
 
     VkDescriptorImageInfo raw{VK_NULL_HANDLE, useBuffer ? dummyRaw_.view : frame.rawView, VK_IMAGE_LAYOUT_GENERAL};

@@ -33,6 +33,10 @@ struct UltrahdrMuxParams {
     // RGB image hint. All components use the single shared ISO/XMP
     // parameter set; JPEG components determine the actual map channels.
     bool multiChannel = false;
+    // Optional complete ICC APP2 segment (marker through payload) written into the primary header after the ISO
+    // segment. Borrowed; must stay valid for the assembleParts call.
+    const uint8_t* iccApp2 = nullptr;
+    size_t iccApp2Size = 0;
 };
 
 struct UltrahdrMuxResult {

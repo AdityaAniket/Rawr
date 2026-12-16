@@ -86,6 +86,7 @@ void SingleFrameCaptureJob::consumeAcquisition() {
 void SingleFrameCaptureJob::startCapturedOutputs(SingleFrameSnapshot snapshot) {
     auto frame = std::const_pointer_cast<const imaging::RawSnapshot>(snapshot.frame);
     if (!frame) return;
+    outputs_.resolveOutputGamut(snapshot.tonemapParams, snapshot.filmEnabled);
     outputs_.prepare(*frame, snapshot.tonemapParams, snapshot.aePostGain, snapshot.filmEnabled);
     const bool wantLinearDng = outputs_.wantsLinearDng();
     const JpegCaptureRequest* devSpec = outputs_.jpegRequest();
@@ -180,8 +181,6 @@ void SingleFrameCaptureJob::failLensShadingTimeout(const std::string& reason) {
 void SingleFrameCaptureJob::cancelAcquisition(const std::string& reason) { failLensShadingTimeout(reason); }
 void SingleFrameCaptureJob::cancelPendingDngBeforeIngressDestroy() {
     acquisition_.cancel("camera_ingress_destroyed");
-    pendingLinearDngFrame_.reset();
-    linearDngDevelopSpec_.reset();
     outputs_.cancelDng();
 }
 void SingleFrameCaptureJob::resetHqProcessing() noexcept {

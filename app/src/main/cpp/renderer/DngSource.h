@@ -41,6 +41,9 @@ class DngSource {
     // that sample sparse sites skip the full-band arithmetic.
     float normalizedSample(uint16_t raw, uint32_t sx, uint32_t sy, bool shading) const;
     void prepareBinned(const std::string& path, bool shading, const std::function<void()>& check);
+    // The file's gain maps (what normalized() applies with shading on) sampled on a gridW x gridH grid spanning the raster,
+    // interleaved [R, G even row, G odd row, B] per point like Camera2's lens-shading map. Empty when the file has no gain map.
+    std::vector<float> shadingGrid(uint32_t gridW, uint32_t gridH) const;
     std::vector<float> binnedNormalized(uint32_t x, uint32_t y, uint32_t w, uint32_t h, bool shading);
 #ifndef NDEBUG
     // An offline replay may replace the pre-shading CFA while retaining all

@@ -1,0 +1,40 @@
+#version 450
+// One a-trous scale on the half-resolution chroma plane (estimate pass): edge-aware coarse image plus the chroma detail layer (U', V' only: luma
+// bands are not denoised). The edge stop uses the
+// chroma difference and the luma guide. Shrinkage happens in chroma_shrink.comp.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0, rgba16f) readonly uniform image2D fineImg;
+layout(set = 0, binding = 1, rgba16f) writeonly uniform image2D coarseImg;
+layout(set = 0, binding = 2, rg16f) writeonly uniform image2D detailImg;
+#include "chroma_common.glsl"
+
+float b3(int i) { return (i == 0 || i == 4) ? 1.0 / 16.0 : ((i == 1 || i == 3) ? 4.0 / 16.0 : 6.0 / 16.0); }
+
+void main() {
+    ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 hd = ivec2(p.dim.zw);
+    if (c.x >= hd.x || c.y >= hd.y) return;
+    int s = int(p.ctl.x);
+    int mult = 1 << s;
+    vec4 f0 = imageLoad(fineImg, c);
+    float invL2 = 1.0 / levelVariance(s);
+    float wsum = 0.0;
+    vec3 acc = vec3(0.0);
+    for (int jj = 0; jj < 5; jj++) {
+        int yy = clamp(c.y + mult * (jj - 2), 0, hd.y - 1);
+        for (int ii = 0; ii < 5; ii++) {
+            int xx = clamp(c.x + mult * (ii - 2), 0, hd.x - 1);
+            vec4 f = imageLoad(fineImg, ivec2(xx, yy));
+            vec2 d = f0.xy - f.xy;
+            float dg = f0.z - f.z;
+            float e = dot(d, d) * invL2 * p.prm.y + dg * dg * p.prm.z - 9.0;
+            float w = b3(jj) * b3(ii) * (e > 20.0 ? 0.0 : exp2(-max(e, 0.0)));
+            wsum += w;
+            acc += w * vec3(f.xy, f.z);
+        }
+    }
+    vec3 coarse = acc / wsum;  // chroma and luma are smoothed with the same edge-stopped weights
+    imageStore(coarseImg, c, vec4(coarse, 0.0));
+    // discarded coarse bands (chroma only, see chroma_shrink.comp) are never read
+    if (!(s >= 2 && p.lum.y >= 100.0)) imageStore(detailImg, c, vec4(f0.xy - coarse.xy, 0.0, 0.0));
+}

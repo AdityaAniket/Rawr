@@ -27,6 +27,16 @@
 #include "denoise_img_atrous.h"
 #include "denoise_img_threshold.h"
 #include "denoise_img_backtransform.h"
+#include "chroma_atrous.h"
+#include "chroma_bandstats.h"
+#include "chroma_bias.h"
+#include "chroma_final.h"
+#include "chroma_mean.h"
+#include "chroma_pre.h"
+#include "chroma_shrink.h"
+#include "chroma_tiles.h"
+#include "chroma_fit.h"
+#include "chroma_level.h"
 
 namespace rawr::post {
 namespace {
@@ -151,6 +161,8 @@ PostDemosaicProcessor::~PostDemosaicProcessor() {
     fcc_.reset();
     coloropp_.reset();
     denoise_.reset();
+    chroma_.reset();
+    chromaTiles_.reset();
     destroyPredicateBuffer();
     destroyDeriveClipPipeline();
     destroyDefringePipeline();
@@ -620,7 +632,7 @@ void PostDemosaicProcessor::record(VkCommandBuffer cmd, VkImage sourceImage, VkI
                              nullptr, 0, nullptr, 1, &b);
         wbImageInitialized_ = true;
     }
-    const bool denoiseEnabled = std::isfinite(denoise.strength) && denoise.strength > 0.0f;
+    const bool denoiseEnabled = denoise.chroma || (std::isfinite(denoise.strength) && denoise.strength > 0.0f);
     if (!denoiseEnabled && timingPool) {
         // Keep queries 10-11 written so the still timing fetch stays a fixed
         // 12-query read (0ms when denoise is off).
@@ -629,7 +641,94 @@ void PostDemosaicProcessor::record(VkCommandBuffer cmd, VkImage sourceImage, VkI
     }
     VkImage wbImg = wbImage_.image;
     VkImageView wbView = wbImage_.view;
-    if (denoiseEnabled) {
+    if (denoiseEnabled && denoise.chroma) {
+        auto spv = [](const uint32_t* w, size_t bytes) { return raw_denoise::ChromaSpirv{w, bytes / 4u}; };
+        if (!chroma_) {
+            raw_denoise::ChromaShaders s{spv(reinterpret_cast<const uint32_t*>(chroma_mean_spv), chroma_mean_spv_size),
+                                         spv(reinterpret_cast<const uint32_t*>(chroma_bias_spv), chroma_bias_spv_size),
+                                         spv(reinterpret_cast<const uint32_t*>(chroma_pre_spv), chroma_pre_spv_size),
+                                         spv(reinterpret_cast<const uint32_t*>(chroma_atrous_spv), chroma_atrous_spv_size),
+                                         spv(reinterpret_cast<const uint32_t*>(chroma_shrink_spv), chroma_shrink_spv_size),
+                                         spv(reinterpret_cast<const uint32_t*>(chroma_final_spv), chroma_final_spv_size),
+                                         spv(reinterpret_cast<const uint32_t*>(chroma_bandstats_spv), chroma_bandstats_spv_size),
+                                         spv(reinterpret_cast<const uint32_t*>(chroma_fit_spv), chroma_fit_spv_size),
+                                         spv(reinterpret_cast<const uint32_t*>(chroma_level_spv), chroma_level_spv_size)};
+            chroma_ = std::make_unique<raw_denoise::ChromaDenoise>(physicalDevice_, device_, s);
+            chromaTiles_ = std::make_unique<raw_denoise::ChromaNoiseTiles>(
+                physicalDevice_, device_, spv(reinterpret_cast<const uint32_t*>(chroma_tiles_spv), chroma_tiles_spv_size));
+        }
+        if (timingPool) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, timingPool, 10);
+        raw_denoise::ChromaParams prm{};
+        prm.whiteBalance = gains;
+        prm.mergedInput = denoise.merged;
+        // The source carries these lens-shading gains (the same map the highlight passes assume): the noise model holds for the unshaded values.
+        if (shading.valid()) {
+            prm.shading.gains = shading.gains;
+            prm.shading.width = shading.width;
+            prm.shading.height = shading.height;
+            prm.shading.sensorWidth = geometry.width;
+            prm.shading.sensorHeight = geometry.height;
+            prm.shading.cropX = geometry.cropX;
+            prm.shading.cropY = geometry.cropY;
+            prm.shading.sensorScale = std::max(geometry.scale, 1u);
+        }
+        measuredNoise_ = MeasuredNoise{};
+        chromaMeasurePending_ = false;
+        raw_denoise::NoiseEstimate est{};
+        bool measureOnGpu = false;
+        if (denoise.chromaNoiseA > 0.0f) {
+            est = {denoise.chromaNoiseA, denoise.chromaNoiseB, true};
+        } else if (denoise.chromaTemporal) {
+            // Video: no mid-frame host round trip. Read the statistics this processor recorded one use ago (its fence has completed),
+            // fold them into a running model (log-domain EMA: the level follows ISO / exposure changes within a few frames but does not
+            // flicker frame to frame), and record this frame's statistics for next time.
+            if (chromaTilesPending_) {
+                std::vector<raw_denoise::NoiseTile> tiles = chromaTiles_->read();
+                raw_denoise::unshadeTiles(tiles.data(), tiles.size(), prm.shading, width_, height_);
+                const raw_denoise::NoiseEstimate prev = raw_denoise::fitNoiseModel(tiles.data(), tiles.size(), 0.42f);
+                if (prev.valid) {
+                    const float jump = chromaEmaValid_ ? std::fabs(std::log(prev.a / std::max(chromaEmaA_, 1e-12f))) : 0.0f;
+                    const float w = (!chromaEmaValid_ || jump > 1.0f) ? 1.0f : 0.15f;  // restart on a large level jump
+                    chromaEmaA_ = std::exp((1.0f - w) * std::log(std::max(chromaEmaA_, 1e-12f)) + w * std::log(prev.a));
+                    chromaEmaB_ = std::exp((1.0f - w) * std::log(std::max(chromaEmaB_, 1e-12f)) + w * std::log(std::max(prev.b, 1e-12f)));
+                    if (!chromaEmaValid_) { chromaEmaA_ = prev.a; chromaEmaB_ = std::max(prev.b, 1e-12f); }
+                    chromaEmaValid_ = true;
+                }
+            }
+            chromaTiles_->record(cmd, sourceView, width_, height_);
+            chromaTilesPending_ = true;
+            if (chromaEmaValid_) {
+                est = {chromaEmaA_, chromaEmaB_, true};
+                measuredNoise_ = {est.a, est.b, 1.0f, true};
+            }
+        } else {
+            // Stills: measured on the GPU in this command buffer (tile statistics, fit, merged level step), no host round trip.
+            measureOnGpu = (width_ / 32u) > 0u && (height_ / 32u) > 0u;
+        }
+        if (!est.valid && denoise.noiseA > 0.0f) est = {denoise.noiseA, denoise.noiseB, true};  // measurement unavailable: the supplied profile
+        // No model at all (image too small to measure and no supplied profile): a very low noise level, which leaves the image practically untouched.
+        if (!est.valid) est = {1e-5f, 0.0f, true};
+        prm.noiseA = est.a;
+        prm.noiseB = est.b;
+        if (measureOnGpu) {
+            chromaTiles_->record(cmd, sourceView, width_, height_);
+            chroma_->recordMeasure(cmd, *chromaTiles_, width_, height_, prm, denoise.merged ? 0.58f : 0.42f);
+            prm.gpuNoiseModel = true;
+            // merges: the model is rescaled from the image's own chroma bands (only a measured model; the fallback stays as is)
+            if (denoise.merged && (width_ / 2u) >= 16u && (height_ / 2u) >= 16u)
+                chroma_->recordLevelProbe(cmd, sourceView, width_, height_, prm);
+            chromaMeasurePending_ = true;
+        }
+        chroma_->record(cmd, sourceView, wbImage_.view, width_, height_, prm);
+        if (timingPool) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, timingPool, 11);
+        auto ready = barrier(wbImage_.image, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0, 0, nullptr, 0, nullptr, 1, &ready);
+        wbImg = sourceImage;
+        wbView = sourceView;
+        sourceImage = wbImage_.image;
+        sourceView = wbImage_.view;
+    } else if (denoiseEnabled) {
         if (!denoise_) {
             raw_denoise::DenoiseShaders shaders{};
             shaders.precondition = {reinterpret_cast<const uint32_t*>(denoise_img_precondition_spv),
@@ -1014,8 +1113,18 @@ void PostDemosaicProcessor::releaseScratch() noexcept {
         wbImageInitialized_ = false;
     }
     labDefringe_.reset();
-    // The wavelet tiles (about 135 MB at the default tile size) are only needed while the denoise runs.
+    // The wavelet tiles (about 135 MB at the default tile size) and the chroma denoise planes are only needed while the denoise runs.
     denoise_.reset();
+    resolveMeasuredNoise();
+    chroma_.reset();
+    chromaTiles_.reset();
+}
+
+void PostDemosaicProcessor::resolveMeasuredNoise() noexcept {
+    if (!chromaMeasurePending_ || !chroma_) return;
+    const raw_denoise::ChromaModel m = chroma_->measuredModel();
+    measuredNoise_ = {m.a, m.b, m.level, m.valid};
+    chromaMeasurePending_ = false;
 }
 uint64_t PostDemosaicProcessor::defringeAllocatedBytes() const noexcept { return labDefringe_ ? labDefringe_->allocatedBytes() : 0; }
 uint64_t PostDemosaicProcessor::fccAllocatedBytes() const noexcept { return fcc_ ? fcc_->currentAllocatedBytes() : 0; }

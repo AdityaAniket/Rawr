@@ -51,5 +51,39 @@ int main() {
     assert(out.size() == std::size_t(4) * 2 * 4 * 2);
     assert(out.front() == 1 && out.back() == 2);
 
+    // Rawr 17U fork: Open Gate's stabilisation crop (Kotlin's VideoStabCropTest has the same table).
+    {
+        std::uint32_t cw = 4096, ch = 3072;
+        rawrcam::video::videoStabCrop(cw, ch, 58);
+        assert(cw == 3712 && ch == 2784);
+        cw = 4096; ch = 3072;
+        rawrcam::video::videoStabCrop(cw, ch, 52);
+        assert(cw == 3328 && ch == 2496);
+        // Both crops stay under the fractional reduction (Xiaomi 15): no resample rect, a 1:1 crop.
+        for (const std::uint32_t n : {58u, 52u}) {
+            std::uint32_t sw = 4096, sh = 3072;
+            rawrcam::video::videoStabCrop(sw, sh, n);
+            assert(rawrcam::video::videoResampleRect(4096, 3072, sw, sh).width == 0);
+        }
+        cw = 3408; ch = 2560;
+        rawrcam::video::videoStabCrop(cw, ch, 58);
+        assert(cw == 3088 && ch == 2320);
+        cw = 4096; ch = 3072;
+        rawrcam::video::videoStabCrop(cw, ch, 0);
+        assert(cw == 4096 && ch == 3072);
+    }
+
+    // Rawr 17U fork: the idle viewfinder's stabilisation zoom - the 4K window's margins and the window zoomed 1.1x.
+    {
+        const rawrcam::video::VideoSourceRect window{128, 456, 3840, 2160, false};
+        float mx = 0.0f, my = 0.0f;
+        rawrcam::video::videoWindowMargins(window, {0, 0, 4096, 3072}, 4096, 3072, mx, my);
+        assert(mx == 120.0f && my == 448.0f);
+        const auto z = rawrcam::video::zoomVideoSourceRect(window, 1.1f);
+        assert(z.width == 3490 && z.height == 1962 && z.x == 302 && z.y == 554);
+        const auto same = rawrcam::video::zoomVideoSourceRect(window, 1.0f);
+        assert(same.width == 3840 && same.x == 128);
+    }
+
     std::cout << "aspect_crop_test ok\n";
 }

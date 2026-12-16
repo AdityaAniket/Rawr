@@ -28,6 +28,15 @@ bool colorRenderProfileFromId(std::uint32_t id, ColorRenderProfile* out) noexcep
     return true;
 }
 
+bool applyDisplayP3Output(bool requested, bool filmEnabled, tonemap::TonemapParams& params) noexcept {
+    using namespace tonemap::color;
+    if (!requested || filmEnabled || params.renderTransform == tonemap::RenderTransform::Log ||
+        params.outputSpace.gamut != Gamut::SRgbRec709 || params.outputSpace.transfer != TransferFunction::SRgb)
+        return false;
+    params.outputSpace.gamut = Gamut::DisplayP3;
+    return true;
+}
+
 bool isAgxProfile(ColorRenderProfile profile) noexcept {
     return profile == ColorRenderProfile::AgX || profile == ColorRenderProfile::AgXRec709;
 }

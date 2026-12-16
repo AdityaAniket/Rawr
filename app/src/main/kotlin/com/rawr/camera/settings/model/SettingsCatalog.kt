@@ -13,6 +13,7 @@ import com.rawr.camera.model.ImageToneState
 
 object SettingsCatalog {
     const val DEFAULT_OUTPUT_COLOR_SPACE_ID = "output.srgb"
+    const val OUTPUT_DISPLAY_P3_ID = "output.displayp3"
     const val DEFAULT_TRANSFER_FUNCTION_ID = "transfer.srgb"
 
     fun capabilities(fullySupported: Boolean = true) = SettingsCapabilities(
@@ -35,7 +36,15 @@ object SettingsCatalog {
                 ChoiceCandidate("peaking.normal", "Normal"),
                 ChoiceCandidate("peaking.high", "High")
             ),
-        outputColorSpaces = listOf(ChoiceCandidate("output.srgb", "sRGB / Rec. 709")),
+        outputColorSpaces =
+            listOf(
+                ChoiceCandidate("output.srgb", "sRGB", "Works everywhere"),
+                ChoiceCandidate(
+                    OUTPUT_DISPLAY_P3_ID,
+                    "Display P3",
+                    "Wider colors; viewers that ignore profiles show it dull"
+                )
+            ),
         transferFunctions = listOf(ChoiceCandidate("transfer.srgb", "sRGB")),
         jpegChromaSubsamplingChoices =
             listOf(

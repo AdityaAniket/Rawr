@@ -122,7 +122,7 @@ internal fun ClassicCaptureLayout(
     LaunchedEffect(recordingNow) { if (!recordingNow) revealed = false }
     // Gyro stabilisation (Settings > Video Encoder > Stabilisation): the gyro runs in video mode so its smoothed path
     // is settled when recording starts; the recorder only applies it while recording.
-    StabilizerEffect(isVideo)
+    StabilizerEffect(isVideo, state.videoResolution == com.rawr.camera.video.VideoResolutionMode.OPEN_GATE)
     // Rawr 17U fork: what the flash runs (from apos-fandango's rawr-xiaomi14u): Photo the flash mode (0 off, 1 auto, 2 on,
     // 3 torch), Video the torch. Sent again on a lens or mode change; a lens without a flash ignores it.
     val flashContext = androidx.compose.ui.platform.LocalContext.current
@@ -612,7 +612,7 @@ private fun Modifier.viewfinderFrame(bleedRatio: Float?, photoWidth: Dp): Modifi
 }
 
 @Composable
-internal fun StabilizerEffect(isVideo: Boolean) {
+internal fun StabilizerEffect(isVideo: Boolean, openGate: Boolean = false) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var mode by androidx.compose.runtime.remember {
         androidx.compose.runtime.mutableIntStateOf(com.rawr.camera.video.StabilizerSensor.mode(context))
@@ -629,9 +629,12 @@ internal fun StabilizerEffect(isVideo: Boolean) {
     val cellMode = DockLayout.stabMode
     androidx.compose.runtime.LaunchedEffect(cellMode) { if (cellMode >= 0) mode = cellMode }
     val sensor = androidx.compose.runtime.remember { com.rawr.camera.video.StabilizerSensor(context) }
-    androidx.compose.runtime.DisposableEffect(isVideo, mode, levelHorizon) {
+    androidx.compose.runtime.DisposableEffect(isVideo, mode, levelHorizon, openGate) {
+        // Rawr 17U fork: Open Gate gets its room from a crop (video/VideoStabCrop, 1:1 pixels), so Strong does not
+        // zoom 1.1x there.
         sensor.configure(isVideo && mode > 0, com.rawr.camera.video.StabilizerSensor.smoothingSeconds(mode), levelHorizon,
-            strongZoom = mode >= 2)
+            strongZoom = mode >= 2 && !openGate)
+        com.rawr.camera.video.VideoStabCrop.setMode(if (isVideo && sensor.available) mode else 0)
         onDispose { sensor.close() }
     }
 }
@@ -668,7 +671,7 @@ internal fun Modifier.occupies(key: String): Modifier = composed {
 @Composable
 internal fun ForkCaptureEffects(state: CaptureUiState, videoControls: VideoControlState, dispatch: CaptureDispatch) {
     val isVideo = state.captureMode == CaptureMode.Video
-    StabilizerEffect(isVideo)
+    StabilizerEffect(isVideo, state.videoResolution == com.rawr.camera.video.VideoResolutionMode.OPEN_GATE)
     androidx.compose.runtime.LaunchedEffect(Unit) { com.rawr.camera.night.NightSettings.setMode(false); com.rawr.camera.pano.PanoMode.setOn(false) }
     androidx.compose.runtime.LaunchedEffect(state.selectedLensId, state.captureMode) {
         dispatch(com.rawr.camera.architecture.SetFlashMode(0))

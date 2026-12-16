@@ -32,6 +32,10 @@ inline constexpr std::size_t kAgxControlCount = tonemap::kAgxControlCount;
 
 void applyRenderProfile(ColorRenderProfile profile, tonemap::TonemapParams& params) noexcept;
 
+// Display P3 still output. Applies to sRGB-encoded renders (NTRL, direct sRGB, AgX sRGB, user LUTs); log, Rec.709 and
+// film renders stay sRGB. Returns true, with params.outputSpace.gamut set, only when P3 was requested and applied.
+[[nodiscard]] bool applyDisplayP3Output(bool requested, bool filmEnabled, tonemap::TonemapParams& params) noexcept;
+
 [[nodiscard]] const char* colorRenderProfileName(ColorRenderProfile profile) noexcept;
 [[nodiscard]] bool colorRenderProfileFromId(std::uint32_t id, ColorRenderProfile* out) noexcept;
 [[nodiscard]] bool isAgxProfile(ColorRenderProfile profile) noexcept;

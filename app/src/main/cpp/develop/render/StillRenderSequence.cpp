@@ -44,6 +44,8 @@ void recordPostDemosaic(RenderResources& resources, RenderCommandSession& comman
     denoiseRequest.noiseB = rendered.denoiseNoiseB;
     denoiseRequest.noiseB2 = rendered.denoiseNoiseB2;
     denoiseRequest.noiseThreshold = rendered.denoiseNoiseThreshold;
+    denoiseRequest.chroma = rendered.chromaDenoise;
+    denoiseRequest.merged = rendered.chromaMerged;
     // One submission per wavelet tile: the whole-frame denoise is
     // ~400 ms of GPU work and stalled the viewfinder as one submit.
     resources.postDemosaic().setDenoiseTileBoundary([&] { commands.submitAndRestart("denoise-tile"); });
@@ -86,6 +88,15 @@ void recordPostDemosaic(RenderResources& resources, RenderCommandSession& comman
     // Bound each submission (post-demosaic, tone/film, gainmap+readback)
     // so the preview queue can run between them.
     commands.submitAndRestart("post-demosaic");
+    if (rendered.chromaDenoise) {
+        // The noise model the chroma denoise measured from this image (on the GPU: readable once the submission above has finished).
+        const auto noise = resources.postDemosaic().lastMeasuredNoise();
+        __android_log_print(ANDROID_LOG_INFO, "RawrCamNative",
+                            "DENOISE_CHROMA_MEASURED requestId=%llu merged=%d valid=%d a=%.4g b=%.4g level=%.3f shading=%d dims=%ux%u",
+                            static_cast<unsigned long long>(rendered.requestId), rendered.chromaMerged ? 1 : 0,
+                            noise.valid ? 1 : 0, noise.a, noise.b, noise.levelScale, rendered.lensShading.valid() ? 1 : 0,
+                            rendered.width, rendered.height);
+    }
 }
 // RawTherapee capture sharpening on the demosaiced pre-WB image, in place,
 // before post-demosaic (RT's order: before denoise and white balance). The
@@ -331,11 +342,22 @@ GainmapRecording recordGainmapAndReadback(RenderResources& resources, RenderComm
                         inputToBase[r * 3 + c] += toBase[r * 3 + k] * gri.params.hdrToLinearSrgbRowMajor[k * 3 + c];
             const auto block =
                 tonemap::packAgxGpuBlock(tonemap::agxForHeadroom(rendered.tonemapParams.agx, headroom), inputToBase,
-                                         headroom);
+                                         headroom, rendered.tonemapParams.outputSpace.gamut);
             static_assert(sizeof(block) == sizeof(gri.params.agxTapBlock));
             std::memcpy(gri.params.agxTapBlock.data(), &block, sizeof(block));
             gri.params.agxTap = true;
             emit("STILL_GAINMAP_HDR_TAP tap=agx headroom=" + std::to_string(headroom));
+        }
+        // Display P3 base: the SDR luminance is read in P3 coordinates, so bring the non-AgX HDR tap there too (the
+        // AgX tap already renders into P3 through its block).
+        if (rendered.tonemapParams.outputSpace.gamut == tonemap::color::Gamut::DisplayP3 && !gri.params.agxTap) {
+            const auto toP3 = tonemap::color::linearGamutMatrix(tonemap::color::Gamut::SRgbRec709,
+                                                                tonemap::color::Gamut::DisplayP3);
+            float composed[9]{};
+            for (int r = 0; r < 3; ++r)
+                for (int c = 0; c < 3; ++c)
+                    for (int k = 0; k < 3; ++k) composed[r * 3 + c] += toP3[r * 3 + k] * gri.params.hdrToLinearSrgbRowMajor[k * 3 + c];
+            std::memcpy(gri.params.hdrToLinearSrgbRowMajor, composed, sizeof(composed));
         }
         if (filmUsedGlow) {
             emit("STILL_GAINMAP_HDR_TAP tap=film_glow_gain");

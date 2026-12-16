@@ -12,6 +12,9 @@ class SingleFrameCaptureOutputs final {
     ~SingleFrameCaptureOutputs();
     static bool validate(const encoding::dng::DngCaptureContext&, const JpegCaptureRequest&);
     void accept(encoding::dng::DngCaptureContext dng, JpegCaptureRequest jpeg, bool jpegRequested);
+    // Resolves a requested Display P3 JPEG against the frozen render: when it applies, `tone` renders in P3 and the
+    // JPEG is tagged P3; otherwise both stay sRGB.
+    void resolveOutputGamut(tonemap::TonemapParams& tone, bool filmEnabled);
     const JpegCaptureRequest* jpegRequest() const { return jpeg_ ? &*jpeg_ : nullptr; }
     bool wantsLinearDng() const noexcept {
         return dng_ && dng_->outputFd.valid() && dng_->compression == encoding::dng::DngCompression::Linear16;

@@ -31,6 +31,8 @@ import kotlin.math.round
 internal class StabilizerSensor(context: Context) : SensorEventListener {
     private val manager = context.getSystemService(SensorManager::class.java)
     private val gyro = manager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+    /** The phone has a gyro (the stabilisation can run). */
+    val available: Boolean get() = gyro != null
     private val gravity = manager?.getDefaultSensor(Sensor.TYPE_GRAVITY)
 
     @Volatile private var enabled = false
@@ -46,6 +48,16 @@ internal class StabilizerSensor(context: Context) : SensorEventListener {
     // slowly (~1 s): the turn is the gyro's roll plus this gap, so it levels like the gravity sensor and also takes
     // out the hand's quick roll, which the gravity reading lags or smooths away (vfilm48). NaN until the first gap.
     private var levelGap = Float.NaN
+    // Rawr 17U fork: the hold levelled to, in quarter turns of the image (0/2 the landscape holds, 1/3 portrait);
+    // -1 until the first gravity reading. It moves to another hold only 10 degrees past the halfway point, so a tilt
+    // near 45 degrees does not flip between them.
+    private var hold = -1
+    // Set when the hold changes, so the gyro gap starts again from the new hold instead of easing across 90 degrees.
+    @Volatile private var holdChanged = false
+    // Until this time (sensor clock) the gap follows the gravity fast (0.15 s): the gravity reading lags a quick
+    // turn of the phone, so the gap taken at the change is a few degrees off (vlevel1, Dec 15: 2-3.7 degrees left
+    // after turning back to portrait, fading over ~2 s with the 1 s follow).
+    private var fastGapUntil = 0L
 
     private var lastNanos = 0L
     private val angle = FloatArray(3)
@@ -68,6 +80,7 @@ internal class StabilizerSensor(context: Context) : SensorEventListener {
             level = Float.NaN
             levelNanos = 0L
             levelGap = Float.NaN
+            hold = -1
             listeningGravity = manager?.registerListener(this, gravity, 10_000) == true
         } else if (!wantHorizon && listeningGravity) {
             manager?.unregisterListener(this, gravity)
@@ -92,23 +105,39 @@ internal class StabilizerSensor(context: Context) : SensorEventListener {
 
     /**
      * Gravity in image axes is up = (-g_y, -g_x) (the sensor reports the reaction to gravity, so it points up). The
-     * tilt is the angle of that up from the image's -y, folded to the nearer of the two landscape holds; past 45
-     * degrees (portrait) the levelling fades out.
+     * tilt is the angle of that up from the nearest of the four holds (landscape either way, portrait either way).
+     * Rawr 17U fork (Vladislav Fedorov's report, Dec 15: in portrait the horizon tilted with Level horizon on): before,
+     * only the two landscape holds counted and past 45 degrees the levelling faded out, so in portrait the frame
+     * turned with the hand instead of levelling. Pointed at the floor or the sky (little gravity across the image)
+     * the tilt means nothing, so the last level is kept.
      */
     private fun onGravity(event: SensorEvent) {
         val upX = -event.values[1]
         val upY = -event.values[0]
-        var tilt = atan2(upX, -upY)
-        tilt -= (PI * round(tilt / PI)).toFloat()
-        val target = if (abs(tilt) <= (PI / 4).toFloat()) tilt else 0f
+        if (upX * upX + upY * upY < LEVEL_MIN_ACROSS * LEVEL_MIN_ACROSS) return
+        val raw = atan2(upX, -upY)
+        val quarter = (PI / 2).toFloat()
+        var h = hold
+        if (h < 0) {
+            h = Math.floorMod(round(raw / quarter).toInt(), 4)
+        } else {
+            val off = wrap(raw - h * quarter)
+            if (abs(off) > quarter / 2 + HOLD_HYSTERESIS) h = Math.floorMod(round(raw / quarter).toInt(), 4)
+        }
+        val target = wrap(raw - h * quarter)
         val t = event.timestamp
         val previous = level
-        level = if (previous.isNaN() || levelNanos == 0L) target else {
+        level = if (h != hold || previous.isNaN() || levelNanos == 0L) target else {
             val dt = ((t - levelNanos) / 1e9f).coerceIn(0f, .1f)
             previous + (1f - exp(-dt / .08f)) * (target - previous)
         }
+        if (hold >= 0 && h != hold) holdChanged = true
+        hold = h
         levelNanos = t
     }
+
+    /** [a] wrapped to -pi..pi. */
+    private fun wrap(a: Float): Float = a - (2 * PI * round(a / (2 * PI))).toFloat()
 
     override fun onSensorChanged(event: SensorEvent) {
         if (!enabled) return
@@ -159,7 +188,13 @@ internal class StabilizerSensor(context: Context) : SensorEventListener {
         if (horizon && !tilt.isNaN()) {
             // The camera's roll from gravity is -tilt (the gyro's angle moves the other way: vfilm48, r = -0.88).
             val gap = -tilt - angle[2]
-            levelGap = if (levelGap.isNaN()) gap else levelGap + (1f - exp(-dt / 1f)) * (gap - levelGap)
+            if (holdChanged) {
+                holdChanged = false
+                levelGap = Float.NaN
+                fastGapUntil = t + FAST_GAP_NANOS
+            }
+            val follow = if (t < fastGapUntil) .15f else 1f
+            levelGap = if (levelGap.isNaN()) gap else levelGap + (1f - exp(-dt / follow)) * (gap - levelGap)
             shake[2] = angle[2] + levelGap
         }
         runCatching { NativeStabilizer.push(t, shake[0], shake[1], shake[2], angle[0], angle[1], angle[2]) }
@@ -195,6 +230,11 @@ internal class StabilizerSensor(context: Context) : SensorEventListener {
         private const val PREFS = "rawr_17u"
         private const val KEY = "video_stabilisation"
         private const val KEY_HORIZON = "video_level_horizon"
+        // Gravity across the image below this (m/s², about a third of g: the phone tipped ~70 degrees towards the
+        // floor or the sky) leaves the level as it was.
+        private const val LEVEL_MIN_ACROSS = 3.3f
+        private const val HOLD_HYSTERESIS = .175f  // 10 degrees
+        private const val FAST_GAP_NANOS = 1_500_000_000L
 
         /** 0 Off, 1 Standard, 2 Strong. */
         fun mode(context: Context): Int =

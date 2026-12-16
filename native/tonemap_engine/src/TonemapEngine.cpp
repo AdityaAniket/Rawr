@@ -101,10 +101,12 @@ bool validConfig(const TonemapConfig& config) noexcept {
 
 bool validParams(const TonemapParams& params) noexcept {
     if (static_cast<unsigned>(params.renderTransform) > 4 ||
-        static_cast<unsigned>(params.outputSpace.gamut) > static_cast<unsigned>(color::Gamut::DisplayP3) ||
+        static_cast<unsigned>(params.outputSpace.gamut) > 8 ||
         static_cast<unsigned>(params.outputSpace.transfer) > 14) return false;  // 11: HLG, 12: PQ, 13/14: OpenDRT (Rawr 17U fork)
     if (params.renderTransform == RenderTransform::AgX &&
-        (!validAgx(params.agx) || (params.outputSpace.transfer != color::TransferFunction::SRgb &&
+        (!validAgx(params.agx) ||
+         (params.outputSpace.gamut != color::Gamut::SRgbRec709 && params.outputSpace.gamut != color::Gamut::DisplayP3) ||
+         (params.outputSpace.transfer != color::TransferFunction::SRgb &&
                                    params.outputSpace.transfer != color::TransferFunction::Rec709)))
         return false;
     return validAdaptiveTone(params.adaptiveTone) && finite(params.exposureEV) && finite(params.blackPointEV) &&
@@ -161,7 +163,8 @@ GpuParameters buildGpuParameters(const TonemapParams& params, const float* matri
     gpu.directRender[1] = static_cast<uint32_t>(params.outputSpace.gamut);
     gpu.directRender[2] = static_cast<uint32_t>(params.outputSpace.transfer);
     if (params.renderTransform == RenderTransform::AgX)
-        gpu.agx = packAgxGpuBlock(params.agx, color::linearGamutMatrix(color::Gamut::AcesCgAp1, color::Gamut::Rec2020), 1.0f, params.outputSpace.gamut);
+        gpu.agx = packAgxGpuBlock(params.agx, color::linearGamutMatrix(color::Gamut::AcesCgAp1, color::Gamut::Rec2020), 1.0f,
+                                  params.outputSpace.gamut);
     std::memcpy(gpu.neutralGamut, conversions.neutral.data(), sizeof(gpu.neutralGamut));
     std::memcpy(gpu.userInputGamut, conversions.userInput.data(), sizeof(gpu.userInputGamut));
     std::memcpy(gpu.userOutputGamut, conversions.userOutput.data(), sizeof(gpu.userOutputGamut));

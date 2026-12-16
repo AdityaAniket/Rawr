@@ -338,7 +338,6 @@ internal fun FilmSimLook.withFlag(action: SetFilmSimFlag): FilmSimLook {
 
 data class SetMultiframeBaseFrameMode(val value: MultiframeBaseFrameMode) : SettingsApplicationAction
 
-data class SetMultiframeChromaDenoise(val enabled: Boolean) : SettingsApplicationAction
 
 data class SetMultiframeRextureNativeRgb(val enabled: Boolean) : SettingsApplicationAction
 data class SetMultiframeRextureDetailRestore(val enabled: Boolean) : SettingsApplicationAction

@@ -66,6 +66,10 @@ int main(int argc, char** argv) {
     j.dng.gps = rawrcam::metadata::makeGps(0, 0, -5432.1, std::nullopt, 1793059200123LL);
     j.mergedDng.gps = j.dng.gps;
     j.jpeg.output.gps = j.dng.gps;
+    // Rawr 17U fork: the photo aspect (XPan) and the digital zoom must survive the journal.
+    j.jpeg.output.aspectNum = 65;
+    j.jpeg.output.aspectDen = 24;
+    j.jpeg.output.digitalZoom = 2.0f;
     j.dng.deviceModel = "V2562";
     j.dng.deviceMake = "vivo";
     j.dng.deviceDisplayModel = "X300 Ultra";
@@ -108,6 +112,8 @@ int main(int argc, char** argv) {
     assert(restored.mergedDng.gps->altitude[0] == j.dng.gps->altitude[0]);
     assert(restored.jpeg.output.gps->altitude[0] == j.dng.gps->altitude[0]);
     assert(!restored.jpeg.output.gps->has_horizontal_error);
+    assert(restored.jpeg.output.aspectNum == 65 && restored.jpeg.output.aspectDen == 24);
+    assert(restored.jpeg.output.digitalZoom == 2.0f);
     // Profile-aware jobs written before adaptive tone, and before AgX, used
     // the same POD prefix. Recreate those on-disk layouts and ensure the newer
     // fields keep their defaults.
@@ -470,6 +476,8 @@ int main(int argc, char** argv) {
     const auto direct = loadHeader(directPath, directOffset);
     assert(direct.dng.gps && direct.mergedDng.gps && direct.jpeg.output.gps);
     assert(direct.dng.gps->altitude[0] == j.dng.gps->altitude[0]);
+    assert(direct.jpeg.output.aspectNum == 65 && direct.jpeg.output.aspectDen == 24 &&
+           direct.jpeg.output.digitalZoom == 2.0f);
     assert(directOffset == 24 && direct.referenceIndex == j.referenceIndex);
     assert(direct.dng.deviceDisplayModel == "X300 Ultra");
     assert(direct.dng.resolvedRecipe == j.dng.resolvedRecipe);
@@ -515,6 +523,29 @@ int main(int argc, char** argv) {
             constexpr size_t distortionBytes = sizeof(uint32_t) + sizeof(bool);  // absent optional
             constexpr size_t dcpBytes = sizeof(uint32_t) + sizeof(uint64_t);     // empty string
             size_t fieldEnd = acquisition ? bytes.size() - footerBytes : offset;
+            // v19/v20: without the photo aspect and digital zoom (three size-prefixed PODs) at the end.
+            constexpr size_t framingBytes = 3 * (sizeof(uint32_t) + sizeof(uint32_t));
+            bytes.erase(fieldEnd - framingBytes, framingBytes);
+            fieldEnd -= framingBytes;
+            {
+                auto v19 = bytes;
+                const uint64_t version = acquisition ? 0x524157524a4f4214ull : 0x524157524a4f4213ull;
+                std::memcpy(v19.data() + sizeof(uint32_t), &version, sizeof(version));
+                const auto legacyPath = jobPath(root, "v19-no-framing.dng");
+                {
+                    std::ofstream output(legacyPath, std::ios::binary);
+                    output.write(v19.data(), v19.size());
+                }
+                const auto legacy = loadHeader(legacyPath, offset);
+                assert(legacy.jpeg.output.gps && legacy.jpeg.output.aspectNum == 0 &&
+                       legacy.jpeg.output.aspectDen == 0 && legacy.jpeg.output.digitalZoom == 1.0f);
+                size_t count = 0;
+                (void)load(legacyPath, [&](CaptureJob&, size_t, const std::vector<uint8_t>& pixels) {
+                    assert(pixels == j.frame.raw16);
+                    ++count;
+                });
+                assert(count == 2);
+            }
             const size_t gpsBytes = sizeof(uint32_t) + sizeof(bool) + sizeof(uint32_t) + sizeof(tinydng_gps);
             bytes.erase(fieldEnd - gpsBytes, gpsBytes);
             fieldEnd -= gpsBytes;

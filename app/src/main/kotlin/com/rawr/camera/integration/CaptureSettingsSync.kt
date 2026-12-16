@@ -112,6 +112,15 @@ internal class CaptureSettingsSync(
         ) { previewCoordinator.setAntibandingMode(it) }
         // rawr AE keeps its shutter in step with it under Auto, PWM LEDs included (native FlickerPeriod.h).
         syncStream(sensedFlickerPeriodNs) { previewCoordinator.setSensedFlickerPeriodNs(it) }
+        // Rawr 17U fork: Open Gate's stabilisation crop (video/VideoStabCrop): the viewfinder frames it at once, and
+        // the next take's pipeline and encoder are prepared at the cropped size.
+        var stabCropFirst = true
+        syncStream(com.rawr.camera.video.VideoStabCrop.sixtyFourths) { _ ->
+            val state = controller.state.value
+            applyStabCrop(state.captureMode, state.videoResolution)
+            if (stabCropFirst) stabCropFirst = false
+            else if (state.videoResolution == VideoResolutionMode.OPEN_GATE) prewarmVideo()
+        }
         syncSetting({ it.highlightProtection }) {
             previewCoordinator.setPostGainKneeWidthEv(com.rawr.camera.settings.model.postGainKneeWidthEvFor(it))
         }
@@ -224,7 +233,19 @@ internal class CaptureSettingsSync(
      * Open Gate and Photo show the full frame (clear). Output sizes are
      * sensor-landscape, matching the recorder's frame sizes.
      */
+    /**
+     * Rawr 17U fork: Open Gate's stabilisation crop goes native only in Video at Open Gate. Native frames the idle
+     * viewfinder's "no crop" case (Photo, and Open Gate) the same way, so a crop left set showed in Photo too
+     * (itzdfplayer, Dec 14: the 23mm's Strong crop on the 59mm's viewfinder, presentation crop 1664x1248 of 2048x1536).
+     */
+    private fun applyStabCrop(mode: CaptureMode, resolution: VideoResolutionMode) {
+        val n = if (mode == CaptureMode.Video && resolution == VideoResolutionMode.OPEN_GATE)
+            com.rawr.camera.video.VideoStabCrop.sixtyFourths.value else 0
+        previewCoordinator.setVideoStabCrop(n)
+    }
+
     fun updatePreviewCrop(mode: CaptureMode, resolution: VideoResolutionMode) {
+        applyStabCrop(mode, resolution)
         // The recorder's frame (VideoCropRequest); native resolves Open Gate and applies the
         // aspect and halving with the same rule, for the viewfinder and the prewarm.
         val state = controller.state.value
@@ -290,6 +311,16 @@ internal class CaptureSettingsSync(
         val setup = encoderSetup(resolution)
         if (setup != null) {
             previewCoordinator.prewarmVideoEncoder(setup)
+            // Rawr 17U fork: asked again once the camera has settled on the new size (Dec 15: after 1080p -> 4K the
+            // first take found no encoder prepared). Native builds nothing when the same one is already held.
+            encoderPrewarmRetry = scope.launch {
+                for (wait in ENCODER_PREWARM_SETTLE_MS) {
+                    delay(wait)
+                    val state = controller.state.value
+                    if (state.captureMode != CaptureMode.Video) return@launch
+                    encoderSetup(state.videoResolution)?.let(previewCoordinator::prewarmVideoEncoder)
+                }
+            }
             return
         }
         encoderPrewarmRetry = scope.launch {
@@ -311,7 +342,8 @@ internal class CaptureSettingsSync(
         val frameSize = runCatching {
             // Same size as the recording (CaptureRecordingBackend): above 30 fps Open Gate keeps the 30 fps aspect.
             resolution.resolve(org.json.JSONObject(previewCoordinator.cameraControlSnapshot()), state.videoAspect,
-                highFps = state.effectiveVideoFps() > 30)
+                highFps = state.effectiveVideoFps() > 30,
+                stabCrop = com.rawr.camera.video.VideoStabCrop.sixtyFourths.value)
         }.getOrNull() ?: when (resolution) {
             VideoResolutionMode.HD1080 -> VideoFrameSize(1920, 1080)
             VideoResolutionMode.UHD4K -> VideoFrameSize(3840, 2160)
@@ -337,5 +369,7 @@ internal class CaptureSettingsSync(
         const val ENCODER_PREWARM_RETRY_DELAY_MS = 250L
         /** About 6 s: a cold session publishes the snapshot well within it. */
         const val ENCODER_PREWARM_RETRY_ATTEMPTS = 24
+        /** Rawr 17U fork: the asks after a prepared one, as the camera settles (ms between them). */
+        val ENCODER_PREWARM_SETTLE_MS = longArrayOf(1_000L, 2_000L)
     }
 }

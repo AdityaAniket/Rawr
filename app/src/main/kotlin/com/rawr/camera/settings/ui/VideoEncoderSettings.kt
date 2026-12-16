@@ -315,13 +315,14 @@ private fun StabilisationGroup() {
     SettingsGroup(
         title = "Stabilisation",
         description = "Gyro stabilisation (gyro tracking from apos-fandango's Rawr X14U). Takes out hand shake (up/down, " +
-            "left/right) by moving the frame inside the sensor's spare area, so it needs a " +
-            "recording smaller than the sensor (4K or 1080p, not Open Gate) and works on the fast recording path " +
+            "left/right) by moving the frame inside the sensor's spare area, so it needs a recording smaller than " +
+            "the sensor. Open Gate records a crop while it is on (Standard 3712x2784, Strong 3328x2496 on the main " +
+            "lens, pixels kept 1:1); off, Open Gate records the whole sensor. It works on the fast recording path " +
             "only. The lens OIS is turned off while it runs. Don't stabilise the video again in Gyroflow."
     ) {
         SettingsRow(
             "Stabilisation", value = listOf("Off", "Standard", "Strong")[mode],
-            supportingText = "Strong also zooms in 1.1x at 30 fps and below, for more room to steady the frame."
+            supportingText = "Strong also zooms in 1.1x at 30 fps and below in 4K and 1080p, for more room to steady the frame. In Open Gate it crops more instead (no zoom)."
         )
         CompactChoiceRow(listOf(0, 1, 2), mode, { listOf("Off", "Standard", "Strong")[it] }) {
             mode = it

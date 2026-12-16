@@ -576,6 +576,11 @@ void main() {
         }
     }
 
+    // Display P3 output: NTRL, direct and LUT renders finish as sRGB-encoded values, so re-express them in P3
+    // primaries last. (AgX already produced P3 linear above; log renders carry their own gamut.)
+    if (notPathLog() && !pathAgx() && P.directRender.y == RAWR_GAMUT_DISPLAYP3 && P.directRender.z == RAWR_TF_SRGB)
+        encoded = clamp(srgbOETF(rawrFromSrgbLinear(srgbEOTF(clamp(encoded, 0.0, 1.0)), RAWR_GAMUT_DISPLAYP3)), 0.0, 1.0);
+
     // The high-precision recording variant leaves quantization and dither to
     // the final GPU RGB-to-10-bit-YCbCr stage. Preview retains its 8-bit dither.
 #if RAWR_TONEMAP_OUTPUT_RGB10A2

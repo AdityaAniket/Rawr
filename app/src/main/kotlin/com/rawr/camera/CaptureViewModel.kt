@@ -50,6 +50,7 @@ import com.rawr.camera.settings.model.FilmSimSpecs
 import com.rawr.camera.settings.model.SettingsCatalog
 import com.rawr.camera.settings.model.withRenderProfile
 import com.rawr.camera.settings.model.SettingsValues
+import com.rawr.camera.settings.model.withMaster
 import com.rawr.camera.settings.model.options
 import com.rawr.camera.settings.model.persistedId
 import com.rawr.camera.settings.model.storedValue
@@ -670,6 +671,10 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
                         photoCaptureSharpeningEnabled = event.level != null,
                         photoCaptureSharpeningLevel = event.level ?: c.photoCaptureSharpeningLevel
                     )
+                // Same fields the Denoise settings page writes (Off keeps the parked values).
+                is CaptureQuickEvent.SetDenoise ->
+                    if (video) c.copy(videoDenoiseEnabled = event.enabled)
+                    else c.copy(photoDenoise = c.photoDenoise.withMaster(event.enabled))
             }
         }
     }

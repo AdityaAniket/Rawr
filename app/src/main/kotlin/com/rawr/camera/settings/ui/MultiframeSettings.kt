@@ -98,14 +98,6 @@ internal fun MultiframeSettings(state: SettingsUiState, dispatch: SettingsDispat
                 }
                 SettingDivider()
             }
-            // Needs the burst noise fit, which both merges run; JPEG only: the merged DNG is written before rendering.
-            SettingsSwitchRow(
-                title = "Chroma Denoise",
-                checked = state.values.multiframeChromaDenoise,
-                supportingText =
-                    "JPEG only. Removes leftover colour blotches from the merged image (chroma only, luma untouched) using the noise measured from the burst. Separate from Image > Denoise, which applies to single frames.",
-                enabled = enabled
-            ) { dispatch.invoke(SetMultiframeChromaDenoise(it)) }
             SettingDivider()
             if (rexture) {
                 SettingsSwitchRow(

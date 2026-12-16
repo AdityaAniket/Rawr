@@ -1,6 +1,7 @@
 #include "encoding/jpeg/JpegCaptureWriter.h"
 #include "encoding/jpeg/JpegExif.h"
 #include "encoding/jpeg/JpegAspectCrop.h"
+#include "encoding/jpeg/JpegIccProfile.h"
 
 #include <android/log.h>
 #include <gainmap/UltrahdrMux.h>
@@ -309,6 +310,9 @@ inline bool isPngSubsampling(ChromaSubsampling s) noexcept {
 JpegCaptureWriter::~JpegCaptureWriter() { reset(); }
 
 namespace {
+const std::vector<unsigned char>& iccFor(const JpegCaptureContext& context) {
+    return iccApp2Segment(context.outputGamut == OutputGamut::DisplayP3);
+}
 // Pure byte mux (MPF + GContainer/hdrgm XMP + ISO 21496-1); ported constants
 // live in gainmap::UltrahdrMux.
  bool assembleUltraHdr(const unsigned char* baseJpeg, std::size_t baseSize, const unsigned char* mapJpeg,
@@ -323,6 +327,8 @@ namespace {
      params.hdrCapacityMinLog2 = context.ultraHdr.hdrCapacityMinLog2;
      params.hdrCapacityMaxLog2 = context.ultraHdr.hdrCapacityMaxLog2;
      params.multiChannel = context.ultraHdr.multiChannelMap;
+    params.iccApp2 = iccFor(context).data();
+    params.iccApp2Size = iccFor(context).size();
     gainmap::UltrahdrMuxResult result = gainmap::UltrahdrMux::assembleParts(
         baseJpeg, baseSize, mapJpeg, mapSize, exif.empty() ? nullptr : exif.data(), exif.size(), params, out);
     if (!result.ok) {
@@ -359,7 +365,8 @@ bool writeUltraHdrFallback(int fd, const unsigned char* baseJpeg, std::size_t ba
     };
     if (!writeAll(fd, baseJpeg, 2u) || !writeAll(fd, exifHeader, sizeof(exifHeader)) ||
         !writeAll(fd, exif.data(), exif.size()) || !writeAll(fd, xmpHeader, sizeof(xmpHeader)) ||
-        !writeAll(fd, xmp.data(), xmp.size()) || !writeAll(fd, baseJpeg + 2u, baseSize - 2u)) {
+        !writeAll(fd, xmp.data(), xmp.size()) ||
+        !writeAll(fd, iccFor(context).data(), iccFor(context).size()) || !writeAll(fd, baseJpeg + 2u, baseSize - 2u)) {
         return false;
     }
     encodeMsOut = baseMs;
@@ -521,11 +528,12 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
                         spng_set_option(pngCtx, SPNG_IMG_COMPRESSION_LEVEL, 1);
                         spng_set_option(pngCtx, SPNG_FILTER_CHOICE, SPNG_FILTER_CHOICE_SUB);
                         spng_set_ihdr(pngCtx, &ihdr);
-                        if (context.displayP3) {
+                        if (context.outputGamut == OutputGamut::DisplayP3) {
+                            const auto& p3 = iccProfileBytes(true);
                             struct spng_iccp iccp{};
                             std::snprintf(iccp.profile_name, sizeof(iccp.profile_name), "Display P3");
-                            iccp.profile_len = sizeof(kDisplayP3IccProfile);
-                            iccp.profile = const_cast<char*>(reinterpret_cast<const char*>(kDisplayP3IccProfile));
+                            iccp.profile_len = p3.size();
+                            iccp.profile = const_cast<char*>(reinterpret_cast<const char*>(p3.data()));
                             spng_set_iccp(pngCtx, &iccp);
                         } else {
                             spng_set_srgb(pngCtx, 0);
@@ -646,7 +654,8 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
                         };
                         if (!writeAll(fd, soi, sizeof(soi)) || !writeAll(fd, exifHeader, sizeof(exifHeader)) ||
                             !writeAll(fd, exif.data(), exif.size()) || !writeAll(fd, xmpHeader, sizeof(xmpHeader)) ||
-                            !writeAll(fd, xmp.data(), xmp.size()) || !writeBody()) {
+                            !writeAll(fd, xmp.data(), xmp.size()) ||
+                            !writeAll(fd, iccFor(context).data(), iccFor(context).size()) || !writeBody()) {
                             done.error = "JPEG write failed: " + std::string(std::strerror(errno));
                         }
                     }

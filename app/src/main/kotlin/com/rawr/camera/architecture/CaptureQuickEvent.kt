@@ -59,4 +59,6 @@ sealed interface CaptureQuickEvent {
     data class CompareLook(val active: Boolean) : CaptureQuickEvent
     /** Photo only; null turns capture sharpening off. */
     data class SetCaptureSharpening(val level: CaptureSharpeningLevel?) : CaptureQuickEvent
+    /** Photo or video denoise, whichever the current capture mode renders with. */
+    data class SetDenoise(val enabled: Boolean) : CaptureQuickEvent
 }

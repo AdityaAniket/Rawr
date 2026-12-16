@@ -237,7 +237,7 @@ inline constexpr float kAgxPresetControls[kAgxPresetCount][kAgxControlCount] = {
      0.0f, 1.0f, 0.1f, 0.034906585f, 0.1f, -0.017453292f, 0.15f, -0.05235988f},
     // Rawr
     {6.5f, -10.0f,
-     3.1f, 1.41f, 1.15f, 0.0f, 0.182f, 0.0f, 0.0f, 1.0f, 0.0f, 2.2f,
+     3.1f, 4.5f, 1.15f, 0.0f, 0.182f, 0.2f, 0.0f, 1.0f, 0.0f, 2.2f,
      1.0f, 0.0f, 0.9f, 1.25f, 1.0f,
      0.1f, 0.0f, 0.1f, 0.0f, 0.15f, 0.0f,
      0.5f, 1.0f, 0.1f, 0.0f, 0.1f, 0.0f, 0.15f, 0.0f},
@@ -409,7 +409,8 @@ struct AgxMatrices {
 };
 
 // darktable _create_matrices() with base = pipe = linear Rec2020.
-inline AgxMatrices compileAgxMatrices(const AgxPrimaries& q, color::Gamut outputGamut = color::Gamut::SRgbRec709) {
+// `display` is the output primaries: sRGB/Rec.709 or Display P3 (the final matrix is the only difference).
+inline AgxMatrices compileAgxMatrices(const AgxPrimaries& q, color::Gamut display = color::Gamut::SRgbRec709) {
     using namespace agx_detail;
     const BaseProfile base = rec2020Profile();
     const M3 xyzToBase = inverse(base.toXyz);
@@ -437,7 +438,7 @@ inline AgxMatrices compileAgxMatrices(const AgxPrimaries& q, color::Gamut output
     out.ap1ToBase = color::linearGamutMatrix(color::Gamut::AcesCgAp1, color::Gamut::Rec2020);
     out.baseToRendering = toMat3(baseToRendering);
     out.renderingToSrgb =
-        toMat3(mul(toM3(color::linearGamutMatrix(color::Gamut::Rec2020, outputGamut)), renderingToBase));
+        toMat3(mul(toM3(color::linearGamutMatrix(color::Gamut::Rec2020, display)), renderingToBase));
     out.renderingLuma = {float(renderingToXyz[1][0]), float(renderingToXyz[1][1]), float(renderingToXyz[1][2])};
     return out;
 }
@@ -538,8 +539,9 @@ inline color::Vec3 agxRender(color::Vec3 ap1, const AgxCurve& t, const AgxMatric
     return color::applyMatrix(m.renderingToSrgb, out);
 }
 
-inline color::Vec3 agxRenderReference(const color::Vec3& ap1, const AgxParams& p) {
-    return agxRender(ap1, compileAgxCurve(p), compileAgxMatrices(p.primaries));
+inline color::Vec3 agxRenderReference(const color::Vec3& ap1, const AgxParams& p,
+                                      color::Gamut display = color::Gamut::SRgbRec709) {
+    return agxRender(ap1, compileAgxCurve(p), compileAgxMatrices(p.primaries, display));
 }
 
 // Same AgX rendered for a display with `headroom` x SDR white: the white
@@ -571,14 +573,14 @@ static_assert(sizeof(AgxGpuBlock) == 320, "AgX GPU block must match agx.glsl");
 // inputToBase maps the caller's linear input to linear Rec2020; the engine
 // passes AP1 -> Rec2020.
 inline AgxGpuBlock packAgxGpuBlock(const AgxParams& params, const color::Mat3& inputToBase, float outputScale = 1.0f,
-                                   color::Gamut outputGamut = color::Gamut::SRgbRec709) {
+                                   color::Gamut display = color::Gamut::SRgbRec709) {
     const auto columnMajor = [](float (&out)[16], const color::Mat3& rowMajor) {
         for (int row = 0; row < 3; ++row)
             for (int col = 0; col < 3; ++col) out[col * 4 + row] = rowMajor[row * 3 + col];
         out[15] = 1.0f;
     };
     const AgxCurve t = compileAgxCurve(params);
-    const AgxMatrices m = compileAgxMatrices(params.primaries, outputGamut);
+    const AgxMatrices m = compileAgxMatrices(params.primaries, display);
     AgxGpuBlock b{};
     columnMajor(b.inputToBase, inputToBase);
     columnMajor(b.baseToRendering, m.baseToRendering);

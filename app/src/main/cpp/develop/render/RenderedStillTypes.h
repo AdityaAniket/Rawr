@@ -6,6 +6,9 @@
 
 #include <array>
 #include <cstdint>
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 #include <optional>
 #include <string>
 
@@ -18,6 +21,15 @@ struct AAssetManager;
 struct AAsset;
 
 namespace rawrcam::develop::rendered {
+// Debug switch for A/B against the wavelet denoise: `setprop debug.rawr.denoise_legacy 1` keeps the old path (removed once the chroma denoise is device-verified).
+inline bool legacyDenoiseRequested() {
+#ifdef __ANDROID__
+    char value[PROP_VALUE_MAX] = {};
+    return __system_property_get("debug.rawr.denoise_legacy", value) > 0 && value[0] == '1';
+#else
+    return false;
+#endif
+}
 struct RenderedStillContext {
     color::DcpProfilePtr dcpProfile;
     float dcpWeight1 = 1.0f;
@@ -90,6 +102,10 @@ struct RenderedStillContext {
     // Rawr 17U fork: second noise part of a LOFIC merge (k x Short), 0 = off.
     float denoiseNoiseB2 = 0.0f;
     float denoiseNoiseThreshold = 0.0f;
+    // Chroma denoise (raw_denoise::ChromaDenoise): luma untouched, noise level measured from the image itself. Replaces the wavelet denoise above
+    // when set (the wavelet fields are then ignored); chromaMerged = the render input is a multiframe merge.
+    bool chromaDenoise = false;
+    bool chromaMerged = false;
     // 1A multiframe sensor-clip OR evidence. Set by MfsrCaptureJob when
     // the reference RAW sensor bits were ORed into the clip mask; used only
     // for accurate logging/diagnostics (behavior already baked into the mask).

@@ -178,6 +178,8 @@ using rawrcam::jni::DenoiseIntent;
 // into each capture's JPEG context at the shutter, so a later change never reaches it.
 std::atomic<uint32_t> gPhotoAspectNum{0};
 std::atomic<uint32_t> gPhotoAspectDen{0};
+// JPEG output primaries (Display P3 when set), frozen into each capture at the shutter the same way.
+std::atomic<bool> gPhotoDisplayP3{false};
 using rawrcam::jni::parseDenoiseSpec;
 void fillJpegContext(JNIEnv* env, rawrcam::capture::JpegCaptureRequest& jpeg, jint fd, jint rotation,
                      int64_t wallClockMillis, int16_t utcOffsetMinutes, const std::string& make,
@@ -214,6 +216,9 @@ void fillJpegContext(JNIEnv* env, rawrcam::capture::JpegCaptureRequest& jpeg, ji
                                   : (jpegSubsampling == 0 ? rawrcam::encoding::jpeg::ChromaSubsampling::Yuv444
                                   : (jpegSubsampling == 1 ? rawrcam::encoding::jpeg::ChromaSubsampling::Yuv422
                                                           : rawrcam::encoding::jpeg::ChromaSubsampling::Yuv420)));
+    jpeg.output.outputGamut = gPhotoDisplayP3.load(std::memory_order_relaxed)
+                                  ? rawrcam::encoding::jpeg::OutputGamut::DisplayP3
+                                  : rawrcam::encoding::jpeg::OutputGamut::SRgb;
     jpeg.output.ultraHdr.enabled = ultraHdrEnabled == JNI_TRUE;
     jpeg.output.ultraHdr.gainmapQuality = std::clamp(static_cast<int>(ultraHdrGainmapQuality), 1, 100);
 }
@@ -239,6 +244,10 @@ extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreview
 extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setTapFocusHold(JNIEnv*, jobject,
                                                                                                      jint holdMs) {
     rawrcam::camera::tapFocusHoldMs().store(holdMs > 0 ? int(holdMs) : 0, std::memory_order_relaxed);
+}
+extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setPhotoDisplayP3(
+    JNIEnv*, jobject, jboolean enabled) {
+    gPhotoDisplayP3.store(enabled == JNI_TRUE, std::memory_order_relaxed);
 }
 extern "C" JNIEXPORT jlong JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_create(
     JNIEnv* env, jobject, jstring filesDir, jstring nativeLibraryDir, jstring customDriverPath) {
@@ -316,6 +325,11 @@ extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreview
                                              static_cast<uint32_t>(std::max(height, 0)),
                                              static_cast<uint32_t>(std::max(aspectNum, 0)),
                                              static_cast<uint32_t>(std::max(aspectDen, 0)), halve == JNI_TRUE);
+}
+// Rawr 17U fork: Open Gate's stabilisation crop (Kotlin's VideoStabCrop).
+extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setVideoStabCrop(
+    JNIEnv*, jobject, jlong h, jint sixtyFourths) {
+    rawrcam::session::setVideoStabCrop(handle(h), static_cast<uint32_t>(std::clamp(sixtyFourths, 0, 63)));
 }
 extern "C" JNIEXPORT jstring JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_videoStats(JNIEnv* env,
                                                                                                      jobject, jlong h) {
@@ -530,7 +544,7 @@ Java_com_rawr_camera_integration_NativePreviewEngine_setPersistZslRingEnabled(JN
 extern "C" JNIEXPORT jint JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_prepareExperimentalMultiframe(
     JNIEnv*, jobject, jlong h, jint maxFrames, jint longFrames, jboolean rextureLongFrame, jboolean quadMerge) {
     return static_cast<jint>(rawrcam::session::prepareExperimentalMultiframe(
-        handle(h), static_cast<uint32_t>(std::clamp(maxFrames, 2, 90)), static_cast<uint32_t>(std::clamp(longFrames, 0, 88)),
+        handle(h), static_cast<uint32_t>(std::clamp(maxFrames, 2, 30)), static_cast<uint32_t>(std::clamp(longFrames, 0, 28)),
         rextureLongFrame == JNI_TRUE, quadMerge == JNI_TRUE));
 }
 extern "C" JNIEXPORT void JNICALL
@@ -592,7 +606,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreview
 }
 extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setExpectedMergeFrames(
     JNIEnv*, jobject, jlong h, jint frames) {
-    rawrcam::session::setExpectedMergeFrames(handle(h), static_cast<uint32_t>(std::clamp(frames, 1, 90)));
+    rawrcam::session::setExpectedMergeFrames(handle(h), static_cast<uint32_t>(std::clamp(frames, 1, 30)));
 }
 extern "C" JNIEXPORT void JNICALL
 Java_com_rawr_camera_integration_NativePreviewEngine_setExperimentalZeroCopy(JNIEnv*, jobject, jlong h, jboolean v) {
@@ -1259,7 +1273,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreview
 }
 
 extern "C" JNIEXPORT jstring JNICALL Java_com_rawr_camera_integration_InternalTraceNative_copyInAppLogcat(
-    JNIEnv* env, jclass) {
+    JNIEnv* env, jobject) {
     const std::string text = rawrcam::diagnostics::copyInAppLogcat();
     return env->NewStringUTF(text.c_str());
 }

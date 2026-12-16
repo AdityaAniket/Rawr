@@ -9,8 +9,10 @@
 extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_video_NativeStabilizer_setEnabled(JNIEnv*, jobject,
                                                                                        jboolean enabled) {
     const bool on = enabled == JNI_TRUE;
-    if (rawrcam::geometry::stabilizerEnabled().exchange(on, std::memory_order_relaxed) != on)
+    if (rawrcam::geometry::stabilizerEnabled().exchange(on, std::memory_order_relaxed) != on) {
         rawrcam::geometry::stabilizerTrack().clear();
+        rawrcam::geometry::stabilizerLastFrameApplied().store(-1, std::memory_order_relaxed);
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_video_NativeStabilizer_setLevelHorizon(JNIEnv*, jobject,
@@ -35,14 +37,13 @@ extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_video_NativeStabilizer_pu
                                                float(rawYaw), float(rawRoll)});
 }
 
-// Rawr 17U fork: the stabilisation was applied to a recorded frame in the last half second.
+// Rawr 17U fork: the lens OIS can be off - the last recorded frame got the stabilisation, or no take has run since
+// it was switched on (Dec 15: before, OIS went off only once a take was being stabilised, and the lens re-centring
+// showed as a jump a quarter second into every take).
 extern "C" JNIEXPORT jboolean JNICALL Java_com_rawr_camera_video_NativeStabilizer_applied(JNIEnv*, jobject) {
-    const int64_t last = rawrcam::geometry::stabilizerAppliedNs().load(std::memory_order_relaxed);
-    if (last == 0) return JNI_FALSE;
-    timespec now{};
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    const int64_t age = int64_t(now.tv_sec) * 1'000'000'000 + now.tv_nsec - last;
-    return age >= 0 && age < 500'000'000 ? JNI_TRUE : JNI_FALSE;
+    if (!rawrcam::geometry::stabilizerEnabled().load(std::memory_order_relaxed)) return JNI_FALSE;
+    return rawrcam::geometry::stabilizerLastFrameApplied().load(std::memory_order_relaxed) != 0 ? JNI_TRUE
+                                                                                               : JNI_FALSE;
 }
 
 // Room of the current recording as angles {x, y, roll} (radians); zeros when there is none.

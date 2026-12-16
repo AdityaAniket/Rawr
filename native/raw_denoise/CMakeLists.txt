@@ -22,7 +22,7 @@ endif()
 
 if(RAW_DENOISE_BUILD_VULKAN)
   # Production tiled image pipeline (links into the app still path).
-  add_library(raw_denoise STATIC src/DenoisePipeline.cpp)
+  add_library(raw_denoise STATIC src/DenoisePipeline.cpp src/ChromaDenoise.cpp src/ChromaNoise.cpp)
   add_library(raw_denoise::raw_denoise ALIAS raw_denoise)
   target_include_directories(raw_denoise PUBLIC include)
   target_link_libraries(raw_denoise PUBLIC ${VULKAN_LIB})
@@ -38,4 +38,10 @@ if(RAW_DENOISE_BUILD_TESTS)
     ${Vulkan_INCLUDE_DIRS})
   target_link_libraries(denoise_bench PRIVATE raw_denoise ${VULKAN_LIB})
   target_compile_options(denoise_bench PRIVATE -Wall -Wextra -Wpedantic)
+
+  # Lab runner for the chroma denoise (shaders load from files, see tools/build_chroma_shaders.sh).
+  add_executable(chroma_lab validation/chroma_lab.cpp)
+  target_include_directories(chroma_lab PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${Vulkan_INCLUDE_DIRS})
+  target_link_libraries(chroma_lab PRIVATE raw_denoise ${VULKAN_LIB})
+  target_compile_options(chroma_lab PRIVATE -Wall -Wextra -Wpedantic)
 endif()

@@ -389,6 +389,8 @@ internal fun JpegSettings(state: SettingsUiState, dispatch: SettingsDispatch) {
             SettingDivider()
             SelectorDropdownRow(state, ChoiceSelectorKind.JpegChromaSubsampling, dispatch)
             SettingDivider()
+            SelectorDropdownRow(state, ChoiceSelectorKind.OutputColorSpace, dispatch, title = "Color Space")
+            SettingDivider()
             SettingsSwitchRow(
                 title = "Ultra HDR",
                 checked = state.values.ultraHdrEnabled,

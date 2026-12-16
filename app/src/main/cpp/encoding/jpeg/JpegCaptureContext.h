@@ -23,6 +23,12 @@ enum class ChromaSubsampling : std::uint8_t {
     Png444_16 = 4,
 };
 
+// Primaries the JPEG pixels are encoded in (transfer is always sRGB). Set only when the render really produced them.
+enum class OutputGamut : std::uint8_t {
+    SRgb = 0,
+    DisplayP3 = 1,
+};
+
 // UltraHDR (JPEG_R) output intent. Disabled by default; the file stays a
 // legacy SDR JPEG. When enabled, StillImageRenderer records a full-res
 // recovery map on GPU (multi-channel RGB by default, preserving hue) and
@@ -54,7 +60,8 @@ struct JpegCaptureContext {
     // scaled back to the size the aspect left.
     float digitalZoom = 1.0f;
     ChromaSubsampling subsampling = ChromaSubsampling::Yuv420;
-    bool displayP3 = false;
+    // Requested by the app; the capture job resolves it (film/log renders stay sRGB) before rendering.
+    OutputGamut outputGamut = OutputGamut::SRgb;
     rawrcam::color::UltraHdrParams ultraHdr;
     std::string rendererDisplayName;
     // Rawr 17U fork: the processing recipe JSON (CaptureRecipe.kt, or the Renderer's draft), written into the EXIF

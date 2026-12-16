@@ -100,11 +100,15 @@ enum class PrewarmTake : int { Reused, Empty, Mismatch, Expired };
 // ways: it is the kill switch when the pool misbehaves in the field, and the switch to
 // trial it on the next device.
 inline constexpr char kPrewarmDefaultOnDevice[] = "dada";
+// Rawr 17U fork: the pool (the-marox's PR #8) is on by default on the 17U too (Paulo, Dec 15: the first 4K60 take
+// after opening Video or a change waited up to 147-253 ms on the encoder and missed 8-20 frames in its first 1.5 s;
+// with the pool the next take waited 3 ms).
+inline constexpr char kPrewarmDefaultOnDevice17U[] = "nezha";
 
 [[nodiscard]] inline bool prewarmEnabled(const std::string& property, const std::string& device) noexcept {
     if (property == "1" || property == "true" || property == "on") return true;
     if (property == "0" || property == "false" || property == "off") return false;
-    return device == kPrewarmDefaultOnDevice;
+    return device == kPrewarmDefaultOnDevice || device == kPrewarmDefaultOnDevice17U;
 }
 
 }  // namespace rawrcam::video

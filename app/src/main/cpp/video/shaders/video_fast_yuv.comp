@@ -51,6 +51,7 @@ layout(std140, binding = 2) uniform FastParams {
     uvec4 yuv0;   // yOffsetWords, yStrideWords, cOffsetWords, cStrideWords
     uvec4 yuv1;   // swapUV, monitorEnabled, BT.2020 matrix (HDR video, Rawr 17U fork)
     vec4 warp;    // VIDEO_FAST_WARP: scale * cos, scale * sin of the rotation; x, y shift in sensor pixels
+    vec4 rs;      // VIDEO_FAST_WARP (Rawr 17U fork): rolling shutter - x, y extra shift per sensor row; z: centre row
 } fp;
 #include "video_quad_core.glsl"
 
@@ -60,7 +61,9 @@ layout(std140, binding = 2) uniform FastParams {
 vec2 warpSource(vec2 o) {
     vec2 c = vec2(pc.cropX, pc.cropY) + 0.5 * vec2(pc.outWidth, pc.outHeight);
     vec2 d = o - c;
-    return c + vec2(fp.warp.x * d.x - fp.warp.y * d.y, fp.warp.y * d.x + fp.warp.x * d.y) + fp.warp.zw;
+    vec2 s = c + vec2(fp.warp.x * d.x - fp.warp.y * d.y, fp.warp.y * d.x + fp.warp.x * d.y) + fp.warp.zw;
+    // Rawr 17U fork, rolling shutter: a row read later saw the camera turned further; its source moves with it.
+    return s + fp.rs.xy * (s.y - fp.rs.z);
 }
 
 ivec2 videoTileBase() {

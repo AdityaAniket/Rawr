@@ -9,6 +9,7 @@ const uint RAWR_GAMUT_ARRI_WG3 = 4u;
 const uint RAWR_GAMUT_SONY_SGAMUT3CINE = 5u;
 const uint RAWR_GAMUT_PANASONIC_VGAMUT = 6u;
 const uint RAWR_GAMUT_FUJIFILM_FGAMUT_C = 7u;
+const uint RAWR_GAMUT_DISPLAYP3 = 8u;
 const uint RAWR_TF_LINEAR = 0u;
 const uint RAWR_TF_SRGB = 1u;
 const uint RAWR_TF_DAVINCI_INTERMEDIATE = 2u;
@@ -165,6 +166,7 @@ vec3 rawrToSrgbLinear(vec3 x, uint src) {
     if (src == RAWR_GAMUT_ARRI_WG3) return RAWR_ARRI_WG3_TO_SRGB * x;
     if (src == RAWR_GAMUT_SONY_SGAMUT3CINE) return RAWR_SONY_SGAMUT3CINE_TO_SRGB * x;
     if (src == RAWR_GAMUT_FUJIFILM_FGAMUT_C) return RAWR_FUJIFILM_FGAMUT_C_TO_SRGB * x;
+    if (src == RAWR_GAMUT_DISPLAYP3) return RAWR_DISPLAYP3_TO_SRGB * x;
     return RAWR_PANASONIC_VGAMUT_TO_SRGB * x;
 }
 vec3 rawrFromSrgbLinear(vec3 x, uint dst) {
@@ -175,6 +177,7 @@ vec3 rawrFromSrgbLinear(vec3 x, uint dst) {
     if (dst == RAWR_GAMUT_ARRI_WG3) return RAWR_SRGB_TO_ARRI_WG3 * x;
     if (dst == RAWR_GAMUT_SONY_SGAMUT3CINE) return RAWR_SRGB_TO_SONY_SGAMUT3CINE * x;
     if (dst == RAWR_GAMUT_FUJIFILM_FGAMUT_C) return RAWR_SRGB_TO_FUJIFILM_FGAMUT_C * x;
+    if (dst == RAWR_GAMUT_DISPLAYP3) return RAWR_SRGB_TO_DISPLAYP3 * x;
     return RAWR_SRGB_TO_PANASONIC_VGAMUT * x;
 }
 vec3 rawrConvertLinearGamut(vec3 x, uint src, uint dst) {

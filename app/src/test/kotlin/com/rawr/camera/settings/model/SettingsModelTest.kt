@@ -463,6 +463,16 @@ class SettingsModelTest {
         assertEquals(0, antibandingModeFor(AntiFlicker.Off, 100))
     }
 
+    @Test fun quickDenoiseFollowsTheCaptureModesOwnSwitch() {
+        val controller = PersistentSettingsController()
+        controller.dispatch(SetPhotoDenoiseEnabled(true))
+        val photo = controller.state.value.values
+        assertTrue(photo.toViewfinderQuickState().denoise)
+        val video = photo.copy(captureModeId = "video")
+        assertFalse(video.toViewfinderQuickState().denoise)
+        assertTrue(video.copy(videoDenoiseEnabled = true).toViewfinderQuickState().denoise)
+    }
+
     @Test fun viewfinderDivisorIsDisplaySettingClampedToOneThroughFour() {
         val controller = PersistentSettingsController()
         controller.dispatch(SetViewfinderDivisor(3))
@@ -570,6 +580,21 @@ class SettingsModelTest {
         assertEquals(3f, video.waveletDenoiseStrength)
         assertEquals(0.6f, video.waveletDenoiseLuma)
         assertEquals(5, video.waveletDenoiseScales)
+    }
+
+    @Test fun denoiseSwitchAloneTurnsItOnEvenWithAStoredZeroStrength() {
+        val controller = PersistentSettingsController()
+        controller.dispatch(SetPhotoDenoiseStrength(0f))
+        controller.dispatch(SetPhotoDenoiseEnabled(true))
+        controller.dispatch(SetVideoDenoiseStrength(0f))
+        controller.dispatch(SetVideoDenoiseEnabled(true))
+        val values = controller.state.value.values
+        val resolved = values.photoDenoise.resolve(StillPath.SINGLE)
+        assertTrue(resolved.waveletStrength > 0f)
+        assertEquals(1, resolved.toModesArray()[0])
+        assertTrue(values.toVideoImageSettings().waveletDenoiseStrength > 0f)
+        controller.dispatch(SetVideoDenoiseEnabled(false))
+        assertEquals(0f, controller.state.value.values.toVideoImageSettings().waveletDenoiseStrength)
     }
 
     @Test fun waveletLumaAndScalesClampAndReachNativeSpec() {

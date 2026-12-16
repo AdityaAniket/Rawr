@@ -202,6 +202,7 @@ bool VideoSession::prewarmVideo(uint32_t width, uint32_t height, uint32_t bitDep
             // Open Gate: the whole image area, padded raw edges left out.
             width = (kept_.valid() ? kept_.width : rawWidth) & ~1u;
             height = (kept_.valid() ? kept_.height : rawHeight) & ~1u;
+            videoStabCrop(width, height, stabCrop_);
         }
         if (aspectNum_ != 0 && aspectDen_ != 0) {
             videoAspectFit(width, height, aspectNum_, aspectDen_);

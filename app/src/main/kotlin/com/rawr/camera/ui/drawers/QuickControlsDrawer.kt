@@ -533,6 +533,9 @@ private fun QuickImagePage(quick: ViewfinderQuickState, onQuickEvent: (CaptureQu
         "sharpening", "Capture sharpening", listOf("Off", "Low", "Med", "Sharp", "Max"),
         quick.captureSharpening?.let { levels.indexOf(it) + 1 } ?: 0, !quick.locked && photo
     ) { onQuickEvent(CaptureQuickEvent.SetCaptureSharpening(if (it == 0) null else levels[it - 1])) }
+    SegmentedRow(
+        "denoise", "Denoise", listOf("Off", "On"), if (quick.denoise) 1 else 0, !quick.locked
+    ) { onQuickEvent(CaptureQuickEvent.SetDenoise(it == 1)) }
 }
 
 @Composable

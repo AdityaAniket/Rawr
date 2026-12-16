@@ -329,7 +329,7 @@ UltrahdrMuxResult UltrahdrMux::assembleParts(const uint8_t* baseJpeg, size_t bas
     // ISO primary: namespace + min_version(2) + writer_version(2).
     const size_t isoPrimField = 2 + isoNsLen + 4;
     if (xmpPrimField + 2 > 65535 || xmpSecField + 2 > 65535 || isoSecField + 2 > 65535 ||
-        (exifSize > 0 && exifSize + 2 > 65535)) {
+        (exifSize > 0 && exifSize + 2 > 65535) || (params.iccApp2 && params.iccApp2Size > 65537)) {
         result.error = "ultrahdr mux: APP segment too large";
         return result;
     }
@@ -357,6 +357,7 @@ UltrahdrMuxResult UltrahdrMux::assembleParts(const uint8_t* baseJpeg, size_t bas
     putU16BE(out, (uint16_t)isoPrimField);
     out.insert(out.end(), kIsoNs, kIsoNs + isoNsLen);
     out.insert(out.end(), {0, 0, 0, 0});
+    if (params.iccApp2 && params.iccApp2Size > 4) out.insert(out.end(), params.iccApp2, params.iccApp2 + params.iccApp2Size);
     // Remaining base segments (DQT/SOF/DHT/APP13...) up to SOS
     for (auto [start, total] : scan.keepRanges) out.insert(out.end(), baseJpeg + start, baseJpeg + start + total);
     // MPF APP2 (offsets need final primary size: pos + marker(2) + field + rest)

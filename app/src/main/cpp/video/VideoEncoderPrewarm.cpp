@@ -106,11 +106,18 @@ void VideoEncoderPrewarm::freeEntry(Entry& entry) noexcept {
 
 bool VideoEncoderPrewarm::warm(const HevcVideoEncoderSpec& spec) noexcept {
     if (!enabled() && !spec.apv && spec.hdr != 2) return false;
+    __android_log_print(ANDROID_LOG_INFO, kTag, "VIDEO_ENCODER_PREWARM request spec=%s", hevcSpecText(spec).c_str());
     Entry displaced;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         const PreparedEncoder prepared = held();
         if (!prewarmNeeded(spec, recordingActive_, prepared)) {
+            // Rawr 17U fork: a request that builds nothing says why (Dec 15: a take after a resolution change found
+            // the pool empty with no line saying it had been asked).
+            if (!hevcSpecUsable(spec)) {
+                __android_log_print(ANDROID_LOG_INFO, kTag, "VIDEO_ENCODER_PREWARM skip reason=spec spec=%s",
+                                    hevcSpecText(spec).c_str());
+            }
             if (recordingActive_) {
                 __android_log_print(ANDROID_LOG_INFO, kTag, "VIDEO_ENCODER_PREWARM skip reason=recording spec=%s",
                                     hevcSpecText(spec).c_str());

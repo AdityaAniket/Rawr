@@ -253,7 +253,12 @@ class NativeVideoRecorder(private val context: Context, private val preview: Raw
                 .put("transfer", request.logProfile?.transfer?.name ?: if (request.rec709) "Rec709" else "SRgb")
                 .put("timestampPolicy", request.timestampPolicy.name)
                 .put("metadataGamut", metadataGamut).put("metadataTransfer", metadataTransfer)
-                .put("processing", preview.videoImageSettingsSnapshot()?.toJson()))
+                .put("processing", preview.videoImageSettingsSnapshot()?.toJson())
+                // Rawr 17U fork (Vladislav Fedorov's report, Dec 15: the log could not tell which stabilisation ran):
+                // the stabilisation chosen (0 Off, 1 Standard, 2 Strong), Level horizon, and whether it is on now.
+                .put("stabMode", StabilizerSensor.mode(context))
+                .put("stabLevelHorizon", StabilizerSensor.levelHorizon(context))
+                .put("stabActive", StabilizerState.active.value))
         } catch (error: Throwable) {
             gyroLog?.abort()
             gyroLog = null

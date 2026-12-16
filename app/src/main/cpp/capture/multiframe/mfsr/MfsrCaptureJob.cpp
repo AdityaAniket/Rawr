@@ -33,6 +33,7 @@
 #include "capture/multiframe/StripMerge.h"
 #include "capture/multiframe/mfsr/MergeProcessor.h"
 #include "capture/persistence/CaptureJob.h"
+#include "tonemap/ColorRenderProfile.h"
 #include "capture/persistence/FrameRecipe.h"
 #include "capture/persistence/ProcessingRecipe.h"
 #include "capture/single/SingleFrameCaptureContextBuilder.h"
@@ -250,7 +251,7 @@ void MfsrCaptureJob::runStages(Published& published) {
     const bool stripJpeg =
         (stripMode || stacker) && work->jpegRequested && std::uint64_t(ctx.rawWidth) * ctx.rawHeight <= kStripMergePixels;
     bool stripJpegPublished = !stripJpeg;
-    // Rexture JPEG / Linear DNG from its own RGB (setting "JPEG demosaic: Rexture native").
+    // Rexture JPEG from its own RGB (setting "JPEG demosaic: Rexture native"); the DNG is the mosaic either way.
     const bool nativeRgb = work->tuning.mergeAlgorithm == kMergeAlgorithmRexture && runDevelopPipeline &&
                            mergedJpeg.develop.multiframeNativeRgb;
     const bool dumpRzslRequested = work->dumpRzslRequested;
@@ -310,6 +311,11 @@ void MfsrCaptureJob::runStages(Published& published) {
         LOGI("MULTIFRAME_BRACKET lift=%.2fEV render=%.2fEV reference=%u capture=%u", dngLiftEv, liftEv,
              job->referenceIndex, tuning.bracketCapture);
     }
+    mergedJpeg.output.outputGamut = rawrcam::tonemap_integration::applyDisplayP3Output(
+                                        mergedJpeg.output.outputGamut == rawrcam::encoding::jpeg::OutputGamut::DisplayP3,
+                                        work->filmEnabled, frozenTonemap)
+                                        ? rawrcam::encoding::jpeg::OutputGamut::DisplayP3
+                                        : rawrcam::encoding::jpeg::OutputGamut::SRgb;
     const auto baseFrameMode = work->baseFrameMode;
     const auto sharpnessScores = work->sharpnessScores;
     const double sharpnessMs = work->sharpnessMs;
@@ -889,7 +895,7 @@ void MfsrCaptureJob::runStages(Published& published) {
                  static_cast<unsigned long long>(requestId), motionCombine, frameCount, stacked.alignedFrames,
                  stacked.hotPixels, stacked.clippedOut, double(stacked.bytesRead) / 1048576.0, stacked.totalMs);
         } else {
-            if (jpegRequested && !nativeRgb && multiframePrewarmDemosaic() && job->referenceMetadata.cameraContext)
+            if (runDevelopPipeline && !nativeRgb && multiframePrewarmDemosaic() && job->referenceMetadata.cameraContext)
                 try {
                     const auto& camera = *job->referenceMetadata.cameraContext;
                     const auto geometry = develop::StillDemosaicGeometry::SensorNative;
@@ -1436,7 +1442,12 @@ void MfsrCaptureJob::runStages(Published& published) {
                 // texture, so the single-frame profile is never used.
                 renderedContext.denoiseStrength = 0.0f;
                 outputInfo.chromaDenoiseLabel = "off";
-                if (mergedJpeg.develop.multiframeChromaDenoise) {
+                if (mergedJpeg.develop.multiframeChromaDenoise && !develop::rendered::legacyDenoiseRequested()) {
+                    // Chroma denoise measures the merged image's noise level itself (burst-fit model not needed).
+                    renderedContext.chromaDenoise = true;
+                    renderedContext.chromaMerged = true;
+                    outputInfo.chromaDenoiseLabel = "chroma (measured per image, merged)";
+                } else if (mergedJpeg.develop.multiframeChromaDenoise) {
                     const auto& n = mergeResult->estimatedNoise;
                     // HDR+ Quality reports the frames' worth of averaging the merged image got: frames gated out of moving
                     // tiles do not lower the noise there. Rexture divides by the burst, but at most by
@@ -1445,22 +1456,11 @@ void MfsrCaptureJob::runStages(Published& published) {
                     // whole burst weakened this denoise 3x from 4 to 12 frames and 12-frame shots kept 2.6x the colour
                     // noise of 4-frame ones. Capped, 8 and 12 frames come out as clean as 4 and keep more colour detail;
                     // 2 and 4 frames are unchanged. (Ed's #170)
-                    const float rawBurstFrames = float(std::max<std::uint32_t>(mergeResult->frameCount, 1u));
-                    // Frame-count-aware chroma denoise: for HDR+ Quality use effectiveFrames; for Rexture,
-                    // rx_even holds moving-region noise near the ~4-frame level while static regions keep
-                    // averaging down, so scale gently as 4 + 2*log2(N/4) above 4 frames and taper the UV
-                    // threshold & max wavelet scale at high frame counts to preserve fine color detail.
+                    constexpr std::uint32_t kRextureChromaModelFrames = 4u;
                     const float frames =
                         mergeResult->effectiveFrames > 0.0f
                             ? std::max(mergeResult->effectiveFrames, 1.0f)
-                            : (rawBurstFrames <= 4.0f
-                                   ? rawBurstFrames
-                                   : 4.0f + 2.0f * std::log2(rawBurstFrames / 4.0f));
-                    const float effectiveCount =
-                        mergeResult->effectiveFrames > 0.0f ? std::max(mergeResult->effectiveFrames, 1.0f) : rawBurstFrames;
-                    const float taper = std::clamp((effectiveCount - 6.0f) / 54.0f, 0.0f, 1.0f);
-                    const float thresholdUv = 0.75f - 0.27f * taper;
-                    const int maxScale = effectiveCount >= 24.0f ? 4 : 5;
+                            : float(std::clamp<std::uint32_t>(mergeResult->frameCount, 1u, kRextureChromaModelFrames));
                     // Rawr 17U fork: the fit is in the reference's units; a scaled output (s) has variance s a y + s^2 b.
                     const float outScale = std::exp2(-mergeResult->outputScaleEv);
                     const float a = .5f * (n.slopeBySite[1] + n.slopeBySite[2]) / frames * outScale;
@@ -1472,9 +1472,19 @@ void MfsrCaptureJob::runStages(Published& published) {
                         // 5 wavelet scales (about 1 to 32 px), not 7: the 64 and 128 px scales cost about half the denoise
                         // (12 MP on the Mac: 142 -> 69 ms) and change nothing visible on 2-4 frame ISO 700-1300 bursts (large
                         // flat areas 2-5 % more colour variation, chart noise within 3 %, colour kept and edges slightly better).
-                        renderedContext.denoiseMaxScale = maxScale;
+                        renderedContext.denoiseMaxScale = 5;
+                        // Colour axes of the white-balanced image on an exact VST: darktable's rows (built for
+                        // white-balanced input) on this pre-WB image left pre-WB grey alone, magenta / green after
+                        // white balance, so with luma untouched that noise survived at every scale as blotches.
                         renderedContext.denoiseWbColourAxes = true;
-                        renderedContext.denoiseNoiseThresholdUv = thresholdUv;
+                        // Colour thresholds from the noise (k x band noise) with the garrote shrink, not darktable's
+                        // BayesShrink: that takes the signal from the whole tile, ~0 in a mostly neutral tile, so every
+                        // colour detail went (small coloured objects kept 7-45% of their colour) whatever the force.
+                        // k 0.75 on synthetic 7-frame Rexture noise, deep / dark / mid grey (tmp/crush/tradeoff.py):
+                        // colour noise left 7 / 6 / 5% (shipping 13 / 11 / 9%), at the 32 px blotch scale 4 / 3 / 3%
+                        // (36 / 11 / 6%); object colour kept 29-64 / 39-83 / 43-92% (17-30 / 8-33 / 7-45%); edge bleed
+                        // as without denoise.
+                        renderedContext.denoiseNoiseThresholdUv = 0.75f;
                         renderedContext.denoiseGarrote = true;
                         // The merged image reaching the render carries lens shading (prepareRgb / preparePackedCfa apply
                         // renderedContext.lensShading): a corner with gain g holds g to g^2 times the noise variance the
@@ -1484,10 +1494,7 @@ void MfsrCaptureJob::runStages(Published& published) {
                         renderedContext.denoiseNoiseA = a;
                         renderedContext.denoiseNoiseB = b;
                         outputInfo.chromaDenoiseLabel =
-                            "wavelet chroma (burst=" + std::to_string(mergeResult->frameCount) +
-                            ", eff=" + std::to_string(frames) +
-                            ", thr=" + std::to_string(thresholdUv) +
-                            ", scales=" + std::to_string(maxScale) + ")";
+                            "wavelet chroma (burst noise / " + std::to_string(frames) + ")";
                     } else {
                         outputInfo.chromaDenoiseLabel = "skipped (no burst noise fit)";
                     }
@@ -1516,9 +1523,7 @@ void MfsrCaptureJob::runStages(Published& published) {
                     renderedContext.colorRenderProfile == tonemap_integration::ColorRenderProfile::AgX) {
                     renderedContext.tonemapParams.outputSpace = {tonemap::color::Gamut::DisplayP3,
                                                                  tonemap::color::TransferFunction::SRgb};
-                    mergedJpeg.output.displayP3 = true;
-                } else {
-                    mergedJpeg.output.displayP3 = false;
+                    mergedJpeg.output.outputGamut = encoding::jpeg::OutputGamut::DisplayP3;
                 }
                 renderedContext.linearDngReadback = wantLinearMergedDng;
                 renderedContext.linearDngOnly = wantLinearMergedDng && !jpegRequested;
@@ -1674,9 +1679,7 @@ void MfsrCaptureJob::runStages(Published& published) {
                     auto jpegContext = std::move(mergedJpeg);
                     jpegContext.output.appliedLensShadingCorrection = jpegContext.develop.lensShadingCorrectionEnabled;
                     jpegContext.output.appliedFccSteps = jpegContext.develop.fccSteps;
-                    const bool isPngOut = jpegContext.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444 ||
-                                          jpegContext.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16;
-                    const bool mfUltraHdr = !isPngOut && jpegContext.output.ultraHdr.enabled && rendered.gainmapPixelData() &&
+                    const bool mfUltraHdr = jpegContext.output.ultraHdr.enabled && rendered.gainmapPixelData() &&
                                             rendered.gainmapPixelBytes() > 0;
                     bool mfWriterAccepted = false;
                     // Padded raw edges: the merge and render ran on the whole
@@ -1729,24 +1732,12 @@ void MfsrCaptureJob::runStages(Published& published) {
                     rendered.releasePixels();
                 }
             } catch (const std::exception& e) {
-                if (wantLinearMergedDng && !mergedStarted && !mergedPublished && mergedFrame &&
-                    mergedDng.outputFd.valid()) {
-                    LOGI("MULTIFRAME_LINEAR_DNG_FALLBACK_CFA_CATCH requestId=%llu error=%s",
-                         static_cast<unsigned long long>(requestId), e.what());
-                    mergedDng.compression = encoding::dng::DngCompression::LosslessJpeg;
-                    auto context = std::move(mergedDng);
-                    mergedStarted = mergedWriter.start(mergedFrame, std::move(context));
-                    if (!mergedStarted) {
-                        failDng(mergedDisplayName, "merged_dng_start_rejected");
-                        mergedPublished = true;
-                    }
-                }
+                mergedJpeg.output.outputFd.reset();
+                // Release mapped pixels so a worker exception cannot poison
+                // the persistent engine: start() rejects while mapped_ is set.
                 rendered.releasePixels();
-                if (jpegRequested) {
-                    mergedJpeg.output.outputFd.reset();
-                    failJpeg(std::string("merged_jpeg_failed: ") + e.what());
-                    jpegPublished = true;
-                }
+                failJpeg(std::string("merged_jpeg_failed: ") + e.what());
+                jpegPublished = true;
             }
         }
         dumpRzsl();

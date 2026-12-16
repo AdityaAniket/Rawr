@@ -6,6 +6,8 @@
 #include <functional>
 #include <fcc/Fcc.hpp>
 #include <memory>
+#include <raw_denoise/ChromaDenoise.hpp>
+#include <raw_denoise/ChromaNoise.hpp>
 #include <raw_denoise/DenoisePipeline.hpp>
 #include <string_view>
 #include <vector>
@@ -91,6 +93,15 @@ struct DenoiseRequest {
     // output's prepare stage does): the noise model is scaled by each pixel's gain
     // (raw_denoise::DenoiseParams::shadingGains), so shaded corners are denoised like the centre. Off: shipped behaviour.
     bool shadingAwareNoise = false;
+    // Chroma denoise (raw_denoise::ChromaDenoise): luma untouched, noise level measured from the image itself. When set, the wavelet fields above are
+    // ignored. `merged` = the source is a multiframe merge (merged band-noise shape, level measured from its chroma bands).
+    // chromaNoiseA/B > 0 skip the per-image measurement and use that model (video: temporally smoothed estimate of earlier frames).
+    bool chroma = false;
+    // Video: measure from the previous use of this processor and smooth over time (no mid-frame host round trip).
+    bool chromaTemporal = false;
+    bool merged = false;
+    float chromaNoiseA = 0.0f;
+    float chromaNoiseB = 0.0f;
 };
 class PostDemosaicProcessor final {
    public:
@@ -140,6 +151,16 @@ class PostDemosaicProcessor final {
     // setTileBoundary): lets the caller split the denoise into one GPU
     // submission per tile. Clear it after record() if it captures locals.
     void setDenoiseTileBoundary(std::function<void()> boundary) { denoiseTileBoundary_ = std::move(boundary); }
+    // Noise model measured by the last chroma denoise record (valid = false when it used a supplied model or could not measure). `levelScale` is the
+    // merged-level multiplier already applied (1 for single frames). Stills measure on the GPU: call once that record() has finished executing.
+    struct MeasuredNoise {
+        float a = 0.0f, b = 0.0f, levelScale = 1.0f;
+        bool valid = false;
+    };
+    [[nodiscard]] MeasuredNoise lastMeasuredNoise() noexcept {
+        resolveMeasuredNoise();
+        return measuredNoise_;
+    }
     // Creates the Inpaint Opposed pipelines ahead of the first record() that needs them.
     void prepareColoropp();
     // True when the last record() used Inpaint Opposed and so needs the tap.
@@ -151,6 +172,7 @@ class PostDemosaicProcessor final {
     void releaseScratch() noexcept;
 
    private:
+    void resolveMeasuredNoise() noexcept;
     void createWbPipeline();
     void createHighlightPipeline();
     void createHighlightGuidePipelines();
@@ -226,6 +248,12 @@ class PostDemosaicProcessor final {
     // lazily on the first enabled record (strength <= 0 skips everything).
     std::unique_ptr<raw_denoise::DenoisePipeline> denoise_;
     std::function<void()> denoiseTileBoundary_;
+    bool chromaTilesPending_ = false, chromaEmaValid_ = false;
+    bool chromaMeasurePending_ = false;  // the last still record measured on the GPU: measuredNoise_ is read from it on first use
+    float chromaEmaA_ = 0.0f, chromaEmaB_ = 0.0f;
+    std::unique_ptr<raw_denoise::ChromaDenoise> chroma_;
+    std::unique_ptr<raw_denoise::ChromaNoiseTiles> chromaTiles_;
+    MeasuredNoise measuredNoise_{};
     std::unique_ptr<::fcc::FalseColorCorrectionPipeline> fcc_;
     std::unique_ptr<rawr::highlight::ColoroppProcessor> coloropp_;
     bool coloroppActive_ = false;

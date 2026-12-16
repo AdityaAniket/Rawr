@@ -75,6 +75,13 @@ fun DenoiseConfig.withWaveletLuma(value: Float): DenoiseConfig =
 fun DenoiseConfig.withWaveletScales(value: Int): DenoiseConfig =
     withConfig(config.copy(scales = value.coerceIn(1, 7)))
 
+/**
+ * Native treats a wavelet strength above zero as "denoise on" (the chroma denoiser measures its own level). With the
+ * sliders gone, on must never collapse to off through a stored zero strength; the stored values only matter for the
+ * debug legacy wavelet path.
+ */
+const val DENOISE_ON_MIN_STRENGTH = 0.1f
+
 /** Capture path capabilities the resolver decides on. Device gates (float16
  * compute, geometry size) stay native with SKIP emits; this covers the
  * path-level decisions that used to be re-derived at every tap site. */
@@ -84,9 +91,9 @@ enum class StillPath {
 }
 
 /**
- * Exactly what the still pipeline may run, after path arbitration. Every
- * method is off on the merged path: the multiframe merge does its own
- * denoising.
+ * Exactly what the still pipeline may run, after path arbitration. The
+ * merged path resolves to off here: multiframe asks for the chroma denoise
+ * through its own flag (multiframeChromaDenoise, from the same switch).
  */
 data class ResolvedDenoise(
     val waveletStrength: Float = 0f,
@@ -98,9 +105,8 @@ data class ResolvedDenoise(
 
 /**
  * Single path arbitration point. Native keeps its device gates as backstop.
- * The dedicated denoiser is single-frame only: a multiframe merge already
- * denoises (burst-fitted noise model plus fallback cleanup of motion areas),
- * so it resolves to off on the merged path.
+ * The single-frame request is resolved here; the merged path resolves to off
+ * and gets the chroma denoise through multiframeChromaDenoise instead.
  */
 fun DenoiseConfig.resolve(path: StillPath): ResolvedDenoise {
     if (path == StillPath.MULTIFRAME && this !is DenoiseConfig.Off) {
@@ -110,7 +116,7 @@ fun DenoiseConfig.resolve(path: StillPath): ResolvedDenoise {
         is DenoiseConfig.Off -> ResolvedDenoise()
         is DenoiseConfig.Wavelet ->
             ResolvedDenoise(
-                waveletStrength = config.strength,
+                waveletStrength = config.strength.coerceAtLeast(DENOISE_ON_MIN_STRENGTH),
                 waveletDetail = config.detail,
                 waveletLuma = config.luma,
                 waveletScales = config.scales

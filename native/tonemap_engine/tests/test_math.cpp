@@ -93,6 +93,49 @@ static int testAgx() {
     return 0;
 }
 
+// Display P3: matrix identities, and AgX P3 output is the sRGB render re-expressed in P3 primaries.
+static int testDisplayP3() {
+    using namespace tonemap;
+    using color::Gamut;
+    const auto toP3 = color::linearGamutMatrix(Gamut::SRgbRec709, Gamut::DisplayP3);
+    const auto fromP3 = color::linearGamutMatrix(Gamut::DisplayP3, Gamut::SRgbRec709);
+    for (int r = 0; r < 3; ++r) {
+        if (std::abs(toP3[r * 3] + toP3[r * 3 + 1] + toP3[r * 3 + 2] - 1.0f) > 2e-5f) {
+            std::cerr << "p3 white row " << r << "\n";
+            return 30;
+        }
+        for (int c = 0; c < 3; ++c) {
+            float v = 0.0f;
+            for (int k = 0; k < 3; ++k) v += fromP3[r * 3 + k] * toP3[k * 3 + c];
+            if (std::abs(v - (r == c ? 1.0f : 0.0f)) > 5e-5f) {
+                std::cerr << "p3 inverse " << r << c << "\n";
+                return 31;
+            }
+        }
+    }
+    // sRGB green primary sits inside P3: P3 coordinates are all positive and below 1.
+    const auto g = color::applyMatrix(toP3, {0.0f, 1.0f, 0.0f});
+    if (g[0] < 0.0f || g[2] < 0.0f || g[1] > 1.0f) {
+        std::cerr << "p3 green\n";
+        return 32;
+    }
+    for (uint32_t i = 0; i < kAgxPresetCount; ++i) {
+        const AgxParams p = agxPreset(AgxPreset(i));
+        for (const color::Vec3 c : {color::Vec3{0.18f, 0.18f, 0.18f}, {0.4f, 0.2f, 0.05f}, {0.05f, 0.2f, 0.6f}}) {
+            const auto s = agxRenderReference(c, p);
+            const auto d = agxRenderReference(c, p, Gamut::DisplayP3);
+            const auto e = color::applyMatrix(toP3, s);
+            for (int k = 0; k < 3; ++k)
+                if (std::abs(d[k] - e[k]) > 2e-4f) {
+                    std::cerr << "agx p3 preset " << i << " ch " << k << " " << d[k] << " vs " << e[k] << "\n";
+                    return 33;
+                }
+        }
+    }
+    std::cout << "CPP_DISPLAY_P3_TEST_PASS\n";
+    return 0;
+}
+
 int main() {
     {
         const auto preset = tonemap::TonemapPresets::NeutralBaseline();
@@ -103,5 +146,6 @@ int main() {
         }
     }
     std::cout << "CPP_CONFIG_PRESET_TEST_PASS\n";
+    if (const int r = testDisplayP3()) return r;
     return testAgx();
 }

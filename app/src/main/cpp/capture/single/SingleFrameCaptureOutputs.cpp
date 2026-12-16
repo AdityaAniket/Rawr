@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "capture/persistence/FrameRecipe.h"
+#include "tonemap/ColorRenderProfile.h"
 #include "develop/render/DenoiseProfile.h"
 #include "encoding/jpeg/JpegPublicDescription.h"
 
@@ -51,6 +52,19 @@ void SingleFrameCaptureOutputs::accept(encoding::dng::DngCaptureContext dng, Jpe
     dng_ = std::move(dng);
     if (jpegRequested) jpeg_ = std::move(jpeg);
 }
+void SingleFrameCaptureOutputs::resolveOutputGamut(tonemap::TonemapParams& tone, bool filmEnabled) {
+    if (!jpeg_) return;
+    const bool isPng = jpeg_->output.subsampling == encoding::jpeg::ChromaSubsampling::Png444 ||
+                       jpeg_->output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16;
+    const bool sfPng16 = !filmEnabled &&
+                         jpeg_->output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16 &&
+                         jpeg_->output.digitalZoom <= 1.001f;
+    const bool agxP3 = sfPng16 && jpeg_->develop.colorRenderProfile == tonemap_integration::ColorRenderProfile::AgX;
+    const bool p3 = agxP3 || tonemap_integration::applyDisplayP3Output(
+        jpeg_->output.outputGamut == encoding::jpeg::OutputGamut::DisplayP3, filmEnabled, tone);
+    jpeg_->output.outputGamut = p3 ? encoding::jpeg::OutputGamut::DisplayP3 : encoding::jpeg::OutputGamut::SRgb;
+    if (isPng) jpeg_->output.ultraHdr.enabled = false;
+}
 void SingleFrameCaptureOutputs::prepare(const imaging::RawSnapshot& captured, const tonemap::TonemapParams& tone,
                                         float gain, bool filmEnabled) {
     std::string description = encoding::kCapturedWith;
@@ -66,13 +80,9 @@ void SingleFrameCaptureOutputs::prepare(const imaging::RawSnapshot& captured, co
                 : 0.0f;
         description = encoding::jpeg::buildPublicDescription(
             settings, frozen, jpeg_->output.rendererDisplayName, jpeg_->output.quality, jpeg_->output.subsampling,
-            filmEnabled, jpeg_->output.filmDescription, strength, a, b);
+            filmEnabled, jpeg_->output.filmDescription, strength, a, b, /*rendererExport=*/false,
+            settings.denoiseStrength > 0 && !develop::rendered::legacyDenoiseRequested());
         jpeg_->output.imageDescription = description;
-        const bool sfPng16 = !filmEnabled &&
-                             jpeg_->output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16 &&
-                             jpeg_->output.digitalZoom <= 1.001f;
-        jpeg_->output.displayP3 =
-            sfPng16 && jpeg_->develop.colorRenderProfile == tonemap_integration::ColorRenderProfile::AgX;
     }
     // Flash (from apos-fandango's rawr-xiaomi14u) (Dec 5, user): a line when the flash fired (or the torch lit) this frame. ASCII only: EXIF
     // ImageDescription is ASCII ("·" showed as "??").
@@ -90,26 +100,6 @@ void SingleFrameCaptureOutputs::prepare(const imaging::RawSnapshot& captured, co
         dng_->imageDescription = description;
         dng_->baselineExposureEV = static_cast<float>(std::log2(std::max(1.0e-6f, gain)));
     }
-}
-bool SingleFrameCaptureOutputs::startLinearDng(std::shared_ptr<const imaging::RawSnapshot> frame,
-                                               const std::string& recipe,
-                                               std::shared_ptr<const std::vector<uint8_t>> linearRgba16f,
-                                               uint32_t width, uint32_t height, std::array<float, 3> wbRgb) {
-    if (dng_) {
-        dng_->linearRgb16 = std::move(linearRgba16f);
-        dng_->linearWidth = width;
-        dng_->linearHeight = height;
-        dng_->linearWhiteBalanceRgb = wbRgb;
-    }
-    return startDng(std::move(frame), recipe);
-}
-bool SingleFrameCaptureOutputs::startDngFallbackCfa(std::shared_ptr<const imaging::RawSnapshot> frame,
-                                                    const std::string& recipe) {
-    if (dng_) {
-        dng_->compression = encoding::dng::DngCompression::LosslessJpeg;
-        dng_->linearRgba16f.reset();
-    }
-    return startDng(std::move(frame), recipe);
 }
 bool SingleFrameCaptureOutputs::startDng(std::shared_ptr<const imaging::RawSnapshot> frame, const std::string& recipe) {
     if (!dng_) return false;
@@ -134,6 +124,29 @@ bool SingleFrameCaptureOutputs::startDng(std::shared_ptr<const imaging::RawSnaps
     dngCompletion_ = std::move(failed);
     return false;
 }
+bool SingleFrameCaptureOutputs::startLinearDng(std::shared_ptr<const imaging::RawSnapshot> frame,
+                                               const std::string& recipe,
+                                               std::shared_ptr<const std::vector<uint8_t>> linearRgba16f,
+                                               uint32_t width, uint32_t height, std::array<float, 3> wbRgb) {
+    if (dng_) {
+        dng_->linearRgb16 = std::move(linearRgba16f);
+        dng_->linearWidth = width;
+        dng_->linearHeight = height;
+        dng_->linearWhiteBalanceRgb = wbRgb;
+    }
+    return startDng(std::move(frame), recipe);
+}
+bool SingleFrameCaptureOutputs::startDngFallbackCfa(std::shared_ptr<const imaging::RawSnapshot> frame,
+                                                    const std::string& recipe) {
+    if (dng_) {
+        dng_->compression = encoding::dng::DngCompression::LosslessJpeg;
+        dng_->linearRgba16f.reset();
+        dng_->linearRgb16.reset();
+        dng_->linearWidth = 0;
+        dng_->linearHeight = 0;
+    }
+    return startDng(std::move(frame), recipe);
+}
 bool SingleFrameCaptureOutputs::startJpeg(const SingleFrameDevelopResult& result) {
     const auto& completed = result.completion;
     if (!completed.success || !jpeg_) {
@@ -149,7 +162,8 @@ bool SingleFrameCaptureOutputs::startJpeg(const SingleFrameDevelopResult& result
         jpeg_->output.imageDescription = encoding::jpeg::buildPublicDescription(
             jpeg_->develop, result.context->tonemapParams, jpeg_->output.rendererDisplayName, jpeg_->output.quality,
             jpeg_->output.subsampling, /*filmRendered=*/false, jpeg_->output.filmDescription,
-            result.context->denoiseStrength, result.context->denoiseNoiseA, result.context->denoiseNoiseB);
+            result.context->denoiseStrength, result.context->denoiseNoiseA, result.context->denoiseNoiseB,
+            /*rendererExport=*/false, result.context->chromaDenoise);
         emit("JPEG_FILM_FALLBACK_DESCRIPTION requestId=" + std::to_string(completed.requestId));
     }
 
@@ -164,10 +178,8 @@ bool SingleFrameCaptureOutputs::startJpeg(const SingleFrameDevelopResult& result
     jpeg_.reset();
     applySingleFrameDevelopTimings(jpegContext.output, result);
     const std::string displayName = jpegContext.output.displayName;
-    const bool isPng = jpegContext.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444 ||
-                       jpegContext.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16;
     const bool ultraHdr =
-        !isPng && jpegContext.output.ultraHdr.enabled && result.pixels.gainmapPixels && result.pixels.gainmapBytes > 0;
+        jpegContext.output.ultraHdr.enabled && result.pixels.gainmapPixels && result.pixels.gainmapBytes > 0;
     bool writerAccepted = false;
     if (ultraHdr) {
         writerAccepted = jpegWriter_.startUltraHdr(completed.requestId, result.pixels.pixels, result.pixels.bytes,

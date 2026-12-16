@@ -335,11 +335,6 @@ internal fun ImageSettings(state: SettingsUiState, dispatch: SettingsDispatch) {
     }
 }
 
-private fun photoDenoiseLabel(denoise: DenoiseConfig): String = when (denoise) {
-    is DenoiseConfig.Off -> "Off"
-    is DenoiseConfig.Wavelet -> "Wavelet %.1f".format(denoise.config.strength)
-}
-
 @Composable
 internal fun DemosaicSettings(state: SettingsUiState, dispatch: SettingsDispatch) {
     SettingsPageContainer {

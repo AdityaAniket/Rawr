@@ -316,6 +316,7 @@ class StillCaptureCoordinator(
         val singleDenoise = current.photoDenoise.resolve(StillPath.SINGLE)
         val submitStartedNs = if (BuildConfig.DEBUG) android.os.SystemClock.elapsedRealtimeNanos() else 0L
         if (BuildConfig.DEBUG) Log.i(TAG, "CAPTURE_TIMING stage=submit_job event=begin token=${input.requestedAtNs}")
+        preview.setPhotoDisplayP3(current.imageTone.outputColorSpaceId == com.rawr.camera.settings.model.SettingsCatalog.OUTPUT_DISPLAY_P3_ID)
         val requestId =
             if (multiframe) {
                 val mfDenoise = current.photoDenoise.resolve(StillPath.MULTIFRAME)
@@ -369,7 +370,8 @@ class StillCaptureCoordinator(
                     dumpRzslRequested = zslPersistRequested,
                     multiframeTuning = current.activeMultiframeTuning,
                     multiframeBaseFrameMode = current.multiframeBaseFrameMode,
-                    multiframeChromaDenoise = current.multiframeChromaDenoise,
+                    // One denoise switch (Image > Denoise) covers single frames, merges and video.
+                    multiframeChromaDenoise = current.photoDenoise is com.rawr.camera.settings.model.DenoiseConfig.Wavelet,
                     multiframeDetailRestore = current.multiframeRextureDetailRestore,
                     multiframeRextureFullStep = current.multiframeRextureGrain == com.rawr.camera.settings.model.MultiframeRextureGrain.Full,
                     multiframeCpuAlign = current.multiframeCpuAlign.nativeId,

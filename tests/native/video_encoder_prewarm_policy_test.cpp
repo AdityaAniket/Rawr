@@ -194,6 +194,8 @@ void gateDecisions() {
     // and an unmeasured device has no evidence it is worth it.
     assert(prewarmEnabled("", "dada"));
     assert(!prewarmEnabled("", "blazer"));
+    assert(prewarmEnabled("", "nezha"));  // Rawr 17U fork: on by default on the 17U too
+    assert(!prewarmEnabled("0", "nezha"));
 
     // The property overrides the default both ways: kill switch in the field, and the
     // way to trial the pool on the next device.

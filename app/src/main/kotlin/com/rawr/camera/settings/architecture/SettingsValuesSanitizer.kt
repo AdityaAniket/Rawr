@@ -76,7 +76,9 @@ internal fun sanitizeSettingsValues(persisted: SettingsValues, defaults: Setting
                     tone.jpegQuality,
                     defaults.imageTone.jpegQuality
                 ),
-            outputColorSpaceId = defaults.imageTone.outputColorSpaceId,
+            outputColorSpaceId =
+                tone.outputColorSpaceId.takeIf { id -> capabilities.outputColorSpaces.any { it.id == id } }
+                    ?: defaults.imageTone.outputColorSpaceId,
             transferFunctionId = defaults.imageTone.transferFunctionId,
             jpegChromaSubsamplingId =
                 tone.jpegChromaSubsamplingId.takeIf { id ->

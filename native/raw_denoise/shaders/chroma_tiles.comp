@@ -1,0 +1,69 @@
+#version 450
+// Noise-level statistics of the green channel on non-overlapping 32x32 tiles: mean level, robust fine-band noise (median |g - gauss(g, 1)| x 1.4826)
+// and the fraction of samples that are exactly zero (clipped at black). One workgroup per tile; a few KB of output for a whole frame.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0, rgba16f) readonly uniform image2D srcImg;
+layout(set = 0, binding = 1, std430) writeonly buffer TileOut { vec4 tileOut[]; };
+layout(push_constant) uniform P { uvec4 dim; } p;  // xy = image size, z = tile stride (every z-th tile in each direction is measured), z = tile stride (every z-th 32x32 tile in each direction is measured)
+const int T = 32, R = 4, S = T + 2 * R;
+shared float tileG[S * S];
+shared float rowBlur[S * T];
+shared uint hist[256];
+shared float partial[256];
+shared uint zpart[256];
+float gw(int i) { return exp(-0.5 * float(i * i)); }
+void main() {
+    ivec2 org = ivec2(gl_WorkGroupID.xy) * T * int(p.dim.z);
+    ivec2 sz = ivec2(p.dim.xy);
+    uint li = gl_LocalInvocationIndex;
+    hist[li] = 0u;
+    for (uint i = li; i < uint(S * S); i += 256u) {
+        ivec2 q = clamp(org + ivec2(int(i) % S, int(i) / S) - R, ivec2(0), sz - 1);
+        tileG[i] = imageLoad(srcImg, q).g;
+    }
+    barrier();
+    float norm = 0.0;
+    for (int i = -R; i <= R; i++) norm += gw(i);
+    for (uint i = li; i < uint(S * T); i += 256u) {
+        int x = int(i) % T, y = int(i) / T;
+        float a = 0.0;
+        for (int k = -R; k <= R; k++) a += gw(k) * tileG[y * S + x + R + k];
+        rowBlur[y * T + x] = a / norm;
+    }
+    barrier();
+    float acc = 0.0;
+    uint z = 0u;
+    for (uint i = li; i < uint(T * T); i += 256u) {
+        int x = int(i) % T, y = int(i) / T;
+        float b = 0.0;
+        for (int k = -R; k <= R; k++) b += gw(k) * rowBlur[(y + R + k) * T + x];
+        b /= norm;
+        float g = tileG[(y + R) * S + x + R];
+        acc += g;
+        z += g <= 0.0 ? 1u : 0u;
+        float f = abs(g - b);
+        int bin = f < 6.1e-5 ? 0 : clamp(int((log2(f) + 14.0) * 16.0), 0, 255);
+        atomicAdd(hist[bin], 1u);
+    }
+    partial[li] = acc;
+    zpart[li] = z;
+    barrier();
+    // parallel tree sums and histogram scan (faster than a serial 256-bin loop in one thread on the phone: 2.7 vs 3.2 ms at 12 MP)
+    for (uint o = 128u; o > 0u; o >>= 1) {
+        if (li < o) { partial[li] += partial[li + o]; zpart[li] += zpart[li + o]; }
+        barrier();
+    }
+    for (uint o = 1u; o < 256u; o <<= 1) {
+        uint v = li >= o ? hist[li - o] : 0u;
+        barrier();
+        hist[li] += v;
+        barrier();
+    }
+    const uint half_ = uint(T * T / 2);
+    uint prev = li > 0u ? hist[li - 1u] : 0u;
+    if (hist[li] >= half_ && prev < half_) {
+        float med = li == 0u ? 0.0 : exp2((float(li) + 0.5) / 16.0 - 14.0);
+        ivec2 tid = ivec2(gl_WorkGroupID.xy);
+        tileOut[tid.y * gl_NumWorkGroups.x + tid.x] = vec4(partial[0] / float(T * T), 1.4826 * med, float(zpart[0]) / float(T * T), 0.0);
+    }
+}

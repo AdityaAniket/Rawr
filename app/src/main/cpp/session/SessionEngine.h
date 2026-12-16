@@ -80,6 +80,9 @@ class SessionEngine {
     // Gate) built ahead of recordings. The prewarm thread builds it off the
     // engine lock and rebuilds after camera reconfiguration and recordings.
     void requestVideoPrewarm(uint32_t width, uint32_t height, uint32_t bitDepth);
+    // Rawr 17U fork: Open Gate with the gyro stabilisation records a centred crop of the image area (sixty-fourths
+    // a side kept, 0 = none; Kotlin's VideoStabCrop): the viewfinder and the prewarm frame it.
+    void setVideoStabCrop(uint32_t sixtyFourths);
     // Frees it again when leaving Video mode.
     void releaseVideoProcessing();
     std::string videoStats();
@@ -354,6 +357,7 @@ class SessionEngine {
     uint32_t videoAspectNum_ = 0;
     uint32_t videoAspectDen_ = 0;
     bool videoCropHalve_ = false;
+    uint32_t videoStabCrop_ = 0;
     bool videoHighFps_ = false;  // mu_
     bool videoRawFrame_ = false;  // mu_
     void applyVideoCropLocked();

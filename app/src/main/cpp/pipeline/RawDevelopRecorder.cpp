@@ -2,6 +2,7 @@
 
 #include "video/ContextKeptArea.h"
 #include "camera/DigitalZoom.h"
+#include "geometry/Stabilizer.h"
 #include "video/VideoResamplePolicy.h"
 
 #include <vulkan/vulkan.h>
@@ -773,7 +774,16 @@ RawDevelopRecordResult RawDevelopRecorder::record(const RawDevelopRecordInput& i
                                                           in.videoCropOutHeight, kept,
                                                           rawrcam::video::videoResampleEnabled());
         if (full.width != 0) {
-            previewCrop = rawrcam::video::scaleVideoSourceRect(full, in.rawWidth, in.rawHeight, in.previewWidth,
+            // Rawr 17U fork: the zoom the stabilisation will add (Strong, Level horizon), shown before recording.
+            auto window = full;
+            if (!full.resample) {
+                float marginX = 0.0f, marginY = 0.0f;
+                rawrcam::video::videoWindowMargins(full, kept, in.rawWidth, in.rawHeight, marginX, marginY);
+                window = rawrcam::video::zoomVideoSourceRect(
+                    full, rawrcam::geometry::stabilizerPreviewZoom(0.5f * float(full.width), 0.5f * float(full.height),
+                                                                   marginX, marginY, in.videoHighFps));
+            }
+            previewCrop = rawrcam::video::scaleVideoSourceRect(window, in.rawWidth, in.rawHeight, in.previewWidth,
                                                                in.previewHeight);
         }
     }

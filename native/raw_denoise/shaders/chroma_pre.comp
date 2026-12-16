@@ -1,0 +1,26 @@
+#version 450
+// Half-resolution chroma/guide plane: per 2x2 block, mean of (U', V', Y') after the per-channel VST.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0, rgba16f) readonly uniform image2D srcImg;
+layout(set = 0, binding = 1, rgba16f) writeonly uniform image2D halfImg;
+layout(set = 0, binding = 2, rgba16f) readonly uniform image2D deltaImg;  // clip-bias correction per half pixel (not read when off)
+layout(set = 0, binding = 3, rgba16f) writeonly uniform image2D accumImg;  // z: untouched noisy half-resolution Y' mean (fine band reference); xy: kept detail, starts at 0
+#define CHROMA_LSC_BINDING 4
+#include "chroma_common.glsl"
+void main() {
+    ivec2 hp = ivec2(gl_GlobalInvocationID.xy);
+    if (hp.x >= int(p.dim.z) || hp.y >= int(p.dim.w)) return;
+    bool clipOn = clipBiasOn();
+    vec4 delta4 = clipOn ? imageLoad(deltaImg, hp) : vec4(0.0, 0.0, 0.0, 1.0);
+    vec3 delta = delta4.rgb;
+    vec3 g = shadingHalf(hp + ivec2(0, int(p.ctl.z)));  // lens-shading gain: the model holds for x / g
+    vec3 sum = vec3(0.0);
+    for (int dy = 0; dy < 2; dy++)
+        for (int dx = 0; dx < 2; dx++) {
+            ivec2 q = min((hp + ivec2(0, int(p.ctl.z))) * 2 + ivec2(dx, dy), ivec2(p.dim.xy) - 1);
+            sum += toAxes(vstForward((imageLoad(srcImg, q).rgb + delta) / g));
+        }
+    vec3 ax = sum * 0.25;
+    imageStore(halfImg, hp, vec4(ax.xy * delta4.a, ax.z, 0.0));
+    imageStore(accumImg, hp, vec4(0.0, 0.0, ax.z, 0.0));
+}

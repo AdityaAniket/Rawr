@@ -170,6 +170,7 @@ internal fun BurstPanel(state: CaptureUiState, modifier: Modifier = Modifier, fi
     val fps by com.rawr.camera.burst.BurstDrive.fps.collectAsState()
     val intervalOn by com.rawr.camera.burst.BurstDrive.intervalOn.collectAsState()
     val intervalS by com.rawr.camera.burst.BurstDrive.intervalS.collectAsState()
+    val intervalFrames by com.rawr.camera.burst.BurstDrive.intervalFrames.collectAsState()
     val run by com.rawr.camera.burst.BurstDrive.run.collectAsState()
     val last by com.rawr.camera.burst.BurstDrive.last.collectAsState()
     val o = state.orientation
@@ -245,11 +246,15 @@ internal fun BurstPanel(state: CaptureUiState, modifier: Modifier = Modifier, fi
                 NightChip("TAP", "TO STOP", false, o, "bracket_stop")
             }
         } else if (r == null) {
-            NightChip("$frames", "FRAMES", true, o, "burst_frames") { com.rawr.camera.burst.BurstDrive.cycleFrames() }
+            // INTERVAL has its own count, with 600 and ∞ (until stopped).
+            if (intervalOn) NightChip(com.rawr.camera.burst.BurstDrive.framesLabel(intervalFrames), "FRAMES", true, o,
+                "interval_frames") { com.rawr.camera.burst.BurstDrive.cycleIntervalFrames() }
+            else NightChip("$frames", "FRAMES", true, o, "burst_frames") { com.rawr.camera.burst.BurstDrive.cycleFrames() }
             // INTERVAL: EVERY n seconds in FPS's place.
             if (intervalOn) NightChip("$intervalS S", "EVERY", true, o, "burst_every") { com.rawr.camera.burst.BurstDrive.cycleInterval() }
             else NightChip("$fps", "FPS", true, o, "burst_fps") { com.rawr.camera.burst.BurstDrive.cycleFps() }
-            NightChip(NightPlanner.durationLabel(if (intervalOn) frames * intervalS.toDouble() else frames / fps.toDouble()),
+            NightChip(if (intervalOn && intervalFrames <= 0) "∞"
+                else NightPlanner.durationLabel(if (intervalOn) intervalFrames * intervalS.toDouble() else frames / fps.toDouble()),
                 "RAW", false, o, "burst_info")
             // The viewer; after a burst it reads what the burst kept ("300 frames").
             val viewerContext = LocalContext.current
@@ -257,7 +262,8 @@ internal fun BurstPanel(state: CaptureUiState, modifier: Modifier = Modifier, fi
                 com.rawr.camera.burst.BurstViewerActivity.open(viewerContext)
             }
         } else {
-            NightChip(if (r.stopping) "STOP" else "${r.kept}/${r.total}", "FRAME", true, o, "burst_frame", width = 92.dp)
+            NightChip(if (r.stopping) "STOP" else "${r.kept}/${com.rawr.camera.burst.BurstDrive.framesLabel(r.total)}", "FRAME",
+                true, o, "burst_frame", width = 92.dp)
             if (intervalOn) NightChip("$intervalS S", "EVERY", false, o, "burst_every")
             else NightChip("$fps", "FPS", false, o, "burst_fps")
             NightChip("TAP", "TO STOP", false, o, "burst_stop")
@@ -454,6 +460,7 @@ private fun chipHelp(tag: String, label: String): String? = when (tag) {
     "bracket_centre" -> "Centre: moves the whole set darker (−) or brighter (+) from the meter, without touching EV. Tap to change."
     "bracket_hdr" -> "HDR: what the set is merged into after it. JPG: one photo, with what moved left out. DNG: one linear raw with the whole range, for Lightroom. BOTH, or OFF for the photos alone. Tap to change."
     "burst_frames" -> "Frames: how many RAW frames a tap takes. Tap to change."
+    "interval_frames" -> "Frames: how many RAW frames INTERVAL takes, up to 600, or ∞ until you tap the shutter again. It also stops by itself with less than 1 GB free (about 6 MB a frame at 1x). Tap to change."
     "burst_fps" -> "FPS: frames a second. The camera runs 30; 15 keeps 1 in 2, 10 keeps 1 in 3. Tap to change."
     "burst_every" -> "Every: the seconds between frames in INTERVAL. Tap to change."
     "burst_info" -> "RAW: how long the burst lasts; its frames go into one .rraw file."
@@ -519,7 +526,7 @@ private fun RangeRulerContent(ruler: RangeRuler, o: com.rawr.camera.model.Orient
 private fun chipReset(tag: String): (() -> Unit)? = when (tag) {
     "night_plan" -> { { NightSettings.resetPlan() } }
     "night_time" -> { { NightSettings.resetTime() } }
-    "bracket_frames", "bracket_step", "bracket_centre", "bracket_hdr", "burst_frames", "burst_fps", "burst_every" ->
+    "bracket_frames", "bracket_step", "bracket_centre", "bracket_hdr", "burst_frames", "burst_fps", "burst_every", "interval_frames" ->
         { { com.rawr.camera.burst.BurstDrive.resetChip(tag) } }
     else -> null
 }

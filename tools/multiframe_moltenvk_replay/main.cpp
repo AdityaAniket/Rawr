@@ -454,6 +454,7 @@ struct TuneOpts {
     bool dumpCfa = false;
     int repeat = 1;
     int maxFrames = 0;  // 0 = all frames
+    int frameStart = -1;  // --frame-start S (with --max-frames N): merge frames S..S+N-1, reference = their middle frame (disjoint groups for noise tests)
     int cpuAlign = 0;   // --cpu-align N: companions are aligned on the CPU (N threads, NEON) on a worker thread, overlapped with the merge
     std::string calProfile;  // calibration.txt (R/G1/G2/B a/b lines) for noise-source=calibrated
     std::string suffix;
@@ -1170,9 +1171,17 @@ int replay(const std::string& path, const std::filesystem::path& outputDir, cons
         int start = refOrig - useFrames / 2;
         if (start < 0) start = 0;
         if (start + useFrames > total) start = total - useFrames;
+        if (tune.frameStart >= 0) {
+            if (tune.frameStart + useFrames > total) throw std::invalid_argument("--frame-start + --max-frames exceeds the burst");
+            start = tune.frameStart;
+            runFrames.assign(burst.begin() + start, burst.begin() + start + useFrames);
+            runRef = static_cast<std::uint32_t>(useFrames / 2);
+            metaRef = static_cast<std::uint32_t>(start) + runRef;
+        } else {
         runFrames.assign(burst.begin() + start, burst.begin() + start + useFrames);
         runRef = static_cast<std::uint32_t>(refOrig - start);
         metaRef = static_cast<std::uint32_t>(refOrig);
+        }
     }
     if (tune.rextureShadowWeighting) {
         const auto referenceIso = metadata[metaRef].sensitivity;
@@ -1604,6 +1613,7 @@ int main(int argc, char** argv) {
             else if (a == "--dump-cfa") tune.dumpCfa = true;
             else if (a == "--repeat") tune.repeat = std::stoi(need(a.c_str()));
             else if (a == "--max-frames") tune.maxFrames = std::stoi(need(a.c_str()));
+            else if (a == "--frame-start") tune.frameStart = std::stoi(need(a.c_str()));
             else if (a == "--cpu-align") tune.cpuAlign = std::stoi(need(a.c_str()));
             else if (a == "--rexture-detail-restore") {
                 const int v = std::stoi(need(a.c_str()));

@@ -715,7 +715,7 @@ Java_com_rawr_camera_renderer_RendererNative_render(JNIEnv* e, jobject, jlong id
             c.imageDescription = rawrcam::encoding::jpeg::buildPublicDescription(
                 o.develop, o.context.tonemapParams, rendererDisplayName, c.quality, c.subsampling, c.filmRendered,
                 filmDescription, o.context.denoiseStrength, o.context.denoiseNoiseA, o.context.denoiseNoiseB,
-                /*rendererExport=*/true);
+                /*rendererExport=*/true, o.context.chromaDenoise);
             // Full parity with still captures: dual-encode + mux when the
             // GPU gain map ran, legacy SDR otherwise (same fallback contract
             // as SingleFrame/MFSR: missing map degrades, never fails).

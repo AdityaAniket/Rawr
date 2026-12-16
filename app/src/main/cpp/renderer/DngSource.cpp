@@ -652,6 +652,32 @@ float DngSource::normalizedSample(uint16_t raw, uint32_t sx, uint32_t sy, bool s
             v *= gain(r.gainmaps[k], sx, sy, image_->width, image_->height);
     return float(v * 255.0);
 }
+std::vector<float> DngSource::shadingGrid(uint32_t gridW, uint32_t gridH) const {
+    const auto& r = image_->raw;
+    const uint32_t W = image_->width, H = image_->height;
+    if (!r.gainmap_count || gridW < 2 || gridH < 2 || W < 2 || H < 2) return {};
+    std::vector<float> out(size_t(gridW) * gridH * 4, 1.0f);
+    for (uint32_t j = 0; j < gridH; ++j)
+        for (uint32_t i = 0; i < gridW; ++i) {
+            // Grid point (i, j) sits at sensor pixel i (W - 1) / (gridW - 1), the lens-shading map convention.
+            const uint32_t x = uint32_t(std::lround(double(i) * (W - 1) / (gridW - 1)));
+            const uint32_t y = uint32_t(std::lround(double(j) * (H - 1) / (gridH - 1)));
+            float* g = &out[(size_t(j) * gridW + i) * 4];
+            for (uint32_t site = 0; site < 4; ++site) {
+                // the pixel of this CFA site nearest the grid point (inside the raster)
+                uint32_t sx = (x & ~1u) + (site & 1u), sy = (y & ~1u) + (site >> 1);
+                if (sx >= W) sx -= 2;
+                if (sy >= H) sy -= 2;
+                double v = 1.0;
+                for (size_t k = 0; k < r.gainmap_count; ++k) v *= gain(r.gainmaps[k], sx, sy, W, H);
+                const uint8_t colour = image_->cfa.pattern[site];
+                if (colour == 0) g[0] = float(v);
+                else if (colour == 2) g[3] = float(v);
+                else g[1 + (site >> 1)] = float(v);  // Camera2 order: green of the even row, then of the odd row
+            }
+        }
+    return out;
+}
 std::vector<float> DngSource::normalized(uint32_t x, uint32_t y, uint32_t w, uint32_t h, bool shading) {
 #ifndef NDEBUG
     auto pixels = replayCfa_.empty() ? read(x, y, w, h) : std::vector<uint16_t>{};
