@@ -1324,6 +1324,9 @@ struct NativeCameraController::Impl final : CameraEventSink {
                  " wbMode=" + std::to_string(static_cast<int>(control.whiteBalanceMode)));
         }
         control.oisEnabled = oisEnabledPreference;
+        diag(std::string("CAMERA_OIS_PREFERENCE enabled=") + (control.oisEnabled ? "true" : "false") +
+             " supported=" + (control.capabilities.oisSupported ? "true" : "false") +
+             " cameraId=" + route.cameraId);
         control.requestedAntibandingMode = antibandingPreference;
         control.autoMinFps = std::clamp(autoMinFpsPreference, 5, 30);
         const auto fixedFpsSupported = [&] {
@@ -2487,7 +2490,9 @@ struct NativeCameraController::Impl final : CameraEventSink {
         oisEnabledPreference = enabled;
         control.oisEnabled = enabled;
         diag(std::string("CAMERA_OIS_PREFERENCE enabled=") + (enabled ? "true" : "false") +
-             " supported=" + (control.capabilities.oisSupported ? "true" : "false"));
+             " supported=" +
+             (control.capabilities.cameraId.empty() ? "pending"
+                                                    : (control.capabilities.oisSupported ? "true" : "false")));
         submitRepeatingLocked();
     }
 
