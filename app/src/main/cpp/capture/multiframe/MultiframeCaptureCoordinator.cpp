@@ -15,7 +15,6 @@
 namespace rawrcam::capture::multiframe {
 namespace {
 constexpr const char* kTag = "RawrCamNative";
-constexpr std::size_t kMultiframeCaptureFrames = 90u;
 // A copied RAW slot becomes snapshot-ready only when its preview fence retires.
 // Keep one slot of headroom per in-flight preview frame so shutter capture can
 // obtain 30 ready frames without waiting on or starving the realtime pipeline.
