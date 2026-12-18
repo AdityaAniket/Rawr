@@ -1,0 +1,1001 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+// Block CFA (quad 2x2 / 4x4 same-colour blocks) -> Bayer remosaic. The camera
+// rows are first copied (RAW16, transfer) or unpacked (RAW10, pass 3) into an
+// R16 scratch image: image loads are cached in 2D where storage-buffer loads
+// of the camera buffer are not (Adreno 840: 9 ms -> see RawRemosaicker.cpp).
+// One shader, passes by pc.pass:
+//  3. RAW10 only: unpack the camera rows into the raw image;
+// 14. RAW16 quad with a gain field (imaging/QuadGainField.h): load the camera
+//     rows into the raw image, each sample divided by its position's gain
+//     (diff buffer: 6 quadratic coefficients per surface, then a 32 x 24
+//     residual grid per surface). With the disparity correction on, the load
+//     goes to the pd image instead and raw_disparity.comp writes the raw image;
+//  6. exact 2x2 source sum -> half-resolution quarter-DN Quad image;
+//  7. High Quad Bayer reconstruction (after pass 0 statistics);
+//  8. Detail Quad: per red/blue block, cubic green into the green image and the block moments
+//     (mean green, mean sample, green variance and covariance sums) into the moment image;
+//  9. Detail Quad Bayer out (colour line fitted to the wanted colour's block moments).
+// 18. Quad out (Frame::quadOut, no remosaic): the loaded quad samples (gain field, disparity correction) to the
+//     destination, with the hot pixel repair (pc.hot bit 0) and its relaxed candidates listed (bit 1), see quadOut():
+//     pass 18 finishes the blocks that pass the cheap test and marks the rest, which
+// 19. finishes (the neighbour and ring tests; quadOutPass, quadHotPass).
+// With the chroma stage ("Detail+", imaging/QuadConvert.h; fusedConvert, RawRemosaicker's convert pipelines) pass 8
+// also writes the 4 x 4-pixel cell statistics, pass 9 writes Detail's Bayer into the raw image (in place: each
+// invocation reads only its own block's samples) and
+// 17. the chroma stage reads it there and writes the destination (red and blue sites blended with Detail's green x
+//     the smooth colour ratio). The cell-grid passes between 8 and 9 are raw_convert.comp.
+// Phase-response fit (Hexadeca reduction only, mirrors imaging/PhaseFit.h):
+//  13. clear the statistics; 10. block sums (16 raw samples) into the green
+//  image; 11. statistics over a lattice of flat blocks (shared-memory
+//  accumulation, then global atomics); 12. curve per (block type, position)
+//  from the statistics; pass 6 then divides each sample by its curve value
+//  before the exact 2x2 sum. Statistics and curve live in the diff buffer.
+// Standard:
+//  0. green at every pixel into the green image, and per R/B block the
+//     mean of raw - green and the mean green;
+//  2. Bayer out into the destination image.
+// Fast:
+//  4. per block, the mean raw;
+//  5. Bayer out from the block means.
+// Mirrors app/src/main/cpp/imaging/CfaRemosaic.h expression for expression;
+// tests/native/raw_remosaic_vulkan_test.cpp compares the two.
+layout(constant_id = 0) const uint specializedPass = 0u;
+layout(constant_id = 1) const bool fusedConvert = false;  // passes 8 and 9 with the chroma stage
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(std430, set = 0, binding = 0) readonly buffer Source { uint words[]; } src;
+layout(set = 0, binding = 1, r16ui) writeonly uniform uimage2D dst;
+// Written through 2/3, read through the readonly aliases 5/6 (same views):
+// Adreno caches only readonly image loads.
+layout(set = 0, binding = 2, r16ui) writeonly uniform uimage2D rawImage;
+layout(set = 0, binding = 3, r16ui) writeonly uniform uimage2D greenImage;
+// Per block: Standard (raw - green mean, green mean); Fast (raw mean, unused),
+// as float pairs in words 2i, 2i+1. Phase fit: statistics in words [0, 2880),
+// curve (floats) from word 2880.
+layout(std430, set = 0, binding = 4) buffer Diff { uint words[]; } diff;
+layout(set = 0, binding = 5, r16ui) readonly uniform uimage2D rawRead;
+layout(set = 0, binding = 6, r16ui) readonly uniform uimage2D greenRead;
+layout(std430, set = 0, binding = 7) readonly buffer DiffRead { uint words[]; } diffRead;
+// Detail block moments, one texel per red/blue block at (bx >> 1, by).
+layout(set = 0, binding = 8, rgba32f) writeonly uniform image2D momImage;
+layout(set = 0, binding = 9, rgba32f) readonly uniform image2D momRead;
+// Disparity input (raw_disparity.comp reads it, binding 10 readonly there).
+layout(set = 0, binding = 10, r16ui) writeonly uniform uimage2D pdImage;
+// Chroma stage cell grids (one texel per 4 x 4 pixels; raw_convert.comp): statistics (R, G, B block means and
+// the maximum sample, black removed) written by pass 8; fine colour planes and weights (chroma, structure, chroma
+// consistency) read by pass 17 (the coarse planes stay bound, unused here).
+layout(set = 0, binding = 11, rgba16f) writeonly uniform image2D cellImage;
+layout(set = 0, binding = 12, rgba16f) readonly uniform image2D lsRead;
+layout(set = 0, binding = 13, rgba16f) readonly uniform image2D lfRead;
+layout(set = 0, binding = 14, rgba16f) readonly uniform image2D wmRead;
+// The destination as a buffer instead of the image (pc.dstBuffer): tight RAW16 rows, two samples per word, only the
+// window rows [dstRowFirst, dstRowEnd), from that first row on (the caller binds the buffer at that row).
+layout(std430, set = 0, binding = 15) writeonly buffer DstBuffer { uint words[]; } dstBuf;
+// Pass 19's relaxed hot pixel candidates: word 0 counts them (may exceed the capacity), then frame pixel indices.
+layout(std430, set = 0, binding = 16) buffer HotList { uint words[]; } hotList;
+layout(push_constant) uniform P {
+    uint width;
+    uint height;
+    uint rowStrideBytes;
+    uint block;
+    uint order;
+    uint raw10;
+    uint pass;
+    uint blocksX;
+    uint blocksY;
+    uint parityR;  // block parity of R and B: (py << 1) | px
+    uint parityB;
+    float codesPerDn;
+    float blackLevel;  // raw black (phase fit)
+    uint fit;          // pass 6 applies the phase-fit curve
+    uint fitStride;    // odd statistics lattice stride
+    uint fieldRow0;    // pass 14: the window's first row in the frame
+    uint fieldHeight;  // pass 14: frame height (the field's v range)
+    uint disparity;    // pass 14: write the pd image (disparity correction follows)
+    float noiseSlope;  // raw_disparity.comp's
+    float noiseFloor;
+    uint dstBuffer;    // write the Bayer out into dstBuf, not dst
+    uint dstRowFirst;
+    uint dstRowEnd;
+    uint hot;          // passes 18-19: bit 0 repair hot pixels, bit 1 list the relaxed candidates
+    uint hotCapacity;  // entries the list holds after its count
+    uint hotRow0;      // the window's first frame row, and the frame's rows (borders, list indices)
+    uint hotFrameHeight;
+    uint hotRowFirst;  // window rows whose candidates are listed
+    uint hotRowEnd;
+}
+pc;
+
+// Every Bayer-out pass writes whole 2 x 2 groups (x0, y0 even). The image skips texels outside it; the buffer form
+// needs an even width and writes only its row range.
+void storeGroup(int x0, int y0, uint c00, uint c10, uint c01, uint c11) {
+    if (pc.dstBuffer != 0u) {
+        const uint rowWords = pc.width >> 1u, column = uint(x0) >> 1u;
+        if (uint(y0) >= pc.dstRowFirst && uint(y0) < pc.dstRowEnd)
+            dstBuf.words[(uint(y0) - pc.dstRowFirst) * rowWords + column] = (c00 & 0xffffu) | (c10 << 16u);
+        if (uint(y0) + 1u >= pc.dstRowFirst && uint(y0) + 1u < pc.dstRowEnd)
+            dstBuf.words[(uint(y0) + 1u - pc.dstRowFirst) * rowWords + column] = (c01 & 0xffffu) | (c11 << 16u);
+        return;
+    }
+    imageStore(dst, ivec2(x0, y0), uvec4(c00, 0u, 0u, 0u));
+    imageStore(dst, ivec2(x0 + 1, y0), uvec4(c10, 0u, 0u, 0u));
+    imageStore(dst, ivec2(x0, y0 + 1), uvec4(c01, 0u, 0u, 0u));
+    imageStore(dst, ivec2(x0 + 1, y0 + 1), uvec4(c11, 0u, 0u, 0u));
+}
+
+vec2 diffAt(uint i) { return vec2(uintBitsToFloat(diffRead.words[2u * i]), uintBitsToFloat(diffRead.words[2u * i + 1u])); }
+void storeDiff(uint i, vec2 v) {
+    diff.words[2u * i] = floatBitsToUint(v.x);
+    diff.words[2u * i + 1u] = floatBitsToUint(v.y);
+}
+
+uint byteAt(uint offset) { return (src.words[offset >> 2u] >> ((offset & 3u) * 8u)) & 0xffu; }
+
+float rawAt(int x, int y) {
+    ivec2 p = ivec2(clamp(x, 0, int(pc.width) - 1), clamp(y, 0, int(pc.height) - 1));
+    return float(imageLoad(rawRead, p).r);
+}
+
+// 0 R, 1 G, 2 B at block (or pixel) parity.
+uint channelAt(uint x, uint y) {
+    uint i = (y & 1u) * 2u + (x & 1u);
+    if (pc.order == 0u) return i == 0u ? 0u : (i == 3u ? 2u : 1u);
+    if (pc.order == 1u) return i == 1u ? 0u : (i == 2u ? 2u : 1u);
+    if (pc.order == 2u) return i == 2u ? 0u : (i == 1u ? 2u : 1u);
+    return i == 3u ? 0u : (i == 0u ? 2u : 1u);
+}
+
+// Green for the 2x2 group at (x0, y0), always inside one block. Same
+// arithmetic per pixel as CfaRemosaicGreen::at; the horizontal terms depend
+// only on the row and the vertical ones only on the column, so each is
+// loaded once per group.
+// Cubic Hermite between p0 and p1, slopes m0/m1, clamped to [p0, p1]
+// (CfaRemosaic.h cfaHermite).
+float hermite(float p0, float p1, float m0, float m1, float t) {
+    float t2 = t * t, t3 = t2 * t;
+    float v = (2.0 * t3 - 3.0 * t2 + 1.0) * p0 + (t3 - 2.0 * t2 + t) * m0 + (-2.0 * t3 + 3.0 * t2) * p1 +
+              (t3 - t2) * m1;
+    return clamp(v, min(p0, p1), max(p0, p1));
+}
+
+void greenGroup(uint x0, uint y0, out float g[4], bool cubic) {
+    int N = int(pc.block), X0 = int(x0), Y0 = int(y0);
+    int bx = X0 / N * N, by = Y0 / N * N;
+    bool green = channelAt(x0 / pc.block, y0 / pc.block) == 1u;
+    int xl = bx - 1 >= 0 ? bx - 1 : bx + N;
+    int xr = bx + N < int(pc.width) ? bx + N : xl;
+    int yt = by - 1 >= 0 ? by - 1 : by + N;
+    int yb = by + N < int(pc.height) ? by + N : yt;
+    float gh[2][2], gv[2][2], ah[2], av[2];
+    for (int j = 0; j < 2; ++j) {
+        int Y = Y0 + j;
+        float gl = rawAt(xl, Y), gr = rawAt(xr, Y);
+        ah[j] = abs(gl - gr) + abs(rawAt(bx, Y) - rawAt(bx + N - 1, Y)) +
+                0.5 * abs(rawAt(bx - 2 * N + N - 1, Y) - rawAt(bx + 2 * N, Y));
+        for (int i = 0; i < 2; ++i) {
+            float th = xr != xl ? float(X0 + i - xl) / float(xr - xl) : 0.5;
+            gh[j][i] = gl + (gr - gl) * th;
+            if (cubic && xr != xl) {
+                float len = float(xr - xl);
+                gh[j][i] = hermite(gl, gr, (gl - rawAt(xl - 1, Y)) * len, (rawAt(xr + 1, Y) - gr) * len, th);
+            }
+        }
+    }
+    for (int i = 0; i < 2; ++i) {
+        int X = X0 + i;
+        float gt = rawAt(X, yt), gb = rawAt(X, yb);
+        av[i] = abs(gt - gb) + abs(rawAt(X, by) - rawAt(X, by + N - 1)) +
+                0.5 * abs(rawAt(X, by - 2 * N + N - 1) - rawAt(X, by + 2 * N));
+        for (int j = 0; j < 2; ++j) {
+            float tv = yb != yt ? float(Y0 + j - yt) / float(yb - yt) : 0.5;
+            gv[j][i] = gt + (gb - gt) * tv;
+            if (cubic && yb != yt) {
+                float len = float(yb - yt);
+                gv[j][i] = hermite(gt, gb, (gt - rawAt(X, yt - 1)) * len, (rawAt(X, yb + 1) - gb) * len, tv);
+            }
+        }
+    }
+    float kEps = pc.codesPerDn;
+    for (int j = 0; j < 2; ++j)
+        for (int i = 0; i < 2; ++i) {
+            if (green) {
+                g[j * 2 + i] = rawAt(X0 + i, Y0 + j);
+                continue;
+            }
+            float wh = 1.0 / ((ah[j] + kEps) * (ah[j] + kEps)), wv = 1.0 / ((av[i] + kEps) * (av[i] + kEps));
+            g[j * 2 + i] = (wh * gh[j][i] + wv * gv[j][i]) / (wh + wv);
+        }
+}
+
+uint roundDn(float v) { return uint(clamp(floor(abs(v) + 0.5) * sign(v), 0.0, 65535.0)); }
+
+float greenAt(uint x, uint y) { return float(imageLoad(greenRead, ivec2(int(x), int(y))).r); }
+
+float bayerAt(uint x, uint y) {
+    uint want = channelAt(x, y);
+    if (want == 1u) return greenAt(x, y);
+    if (channelAt(x / pc.block, y / pc.block) == want) return rawAt(int(x), int(y));
+    // Block parity of the wanted colour.
+    uint parity = want == 0u ? pc.parityR : pc.parityB;
+    uint py = parity >> 1u, px = parity & 1u;
+    float n = float(pc.block), half_ = float(pc.block - 1u) * 0.5;
+    float fx = (float(x) - float(px * pc.block) - half_) / (2.0 * n);
+    float fy = (float(y) - float(py * pc.block) - half_) / (2.0 * n);
+    int kxMax = int((pc.blocksX - 1u - px) / 2u), kyMax = int((pc.blocksY - 1u - py) / 2u);
+    int kx = clamp(int(floor(fx)), 0, kxMax), ky = clamp(int(floor(fy)), 0, kyMax);
+    int kx1 = min(kx + 1, kxMax), ky1 = min(ky + 1, kyMax);
+    uint bx0 = uint(kx * 2 + int(px)), bx1 = uint(kx1 * 2 + int(px));
+    uint by0 = uint(ky * 2 + int(py)), by1 = uint(ky1 * 2 + int(py));
+    float tx = clamp(fx - float(kx), 0.0, 1.0), ty = clamp(fy - float(ky), 0.0, 1.0);
+    // cfaBlendDiff: bilinear weights scaled by green similarity, so a block
+    // across a strong edge doesn't push R/B on the dark side to black.
+    float g0 = greenAt(x, y);
+    uint bxs[2] = uint[2](bx0, bx1), bys[2] = uint[2](by0, by1);
+    float wx[2] = float[2](1.0 - tx, tx), wy[2] = float[2](1.0 - ty, ty);
+    float sum = 0.0, weight = 0.0;
+    for (int j = 0; j < 2; ++j)
+        for (int i = 0; i < 2; ++i) {
+            vec2 dg = diffAt(bys[j] * pc.blocksX + bxs[i]);
+            float sigma = 0.1 * max(g0, dg.y) + 4.0 * pc.codesPerDn;
+            float r = (dg.y - g0) / sigma;
+            float wgt = (wx[i] * wy[j] + 1e-4) / (1.0 + r * r);
+            sum += wgt * dg.x;
+            weight += wgt;
+        }
+    return g0 + sum / weight;
+}
+
+// High Quad: CPU radius=2 sub-blocks, same ordered taps and quartic
+// green-similarity weights. Standard pass 0 already provides Quad statistics.
+float highAt(uint x, uint y) {
+    uint want = channelAt(x, y);
+    float g0 = greenAt(x, y);
+    if (want == 1u) return g0;
+    if (channelAt(x / 2u, y / 2u) == want) return rawAt(int(x), int(y));
+    ivec2 centre = ivec2(x / 2u, y / 2u);
+    vec2 pos = vec2(x & 1u, y & 1u) * 0.5 + 0.25;
+    float sum = 0.0, weight = 0.0;
+    for (int oy = -2; oy <= 2; ++oy)
+        for (int ox = -2; ox <= 2; ++ox) {
+            ivec2 q = centre + ivec2(ox, oy);
+            if (q.x < 0 || q.y < 0 || q.x >= int(pc.blocksX) || q.y >= int(pc.blocksY)) continue;
+            if (channelAt(uint(q.x), uint(q.y)) != want) continue;
+            vec2 delta = vec2(ox, oy) + 0.5 - pos;
+            float spatial = exp(-(delta.x * delta.x + delta.y * delta.y) * 0.25);
+            vec2 dg = diffAt(uint(q.y) * pc.blocksX + uint(q.x));
+            float sigma = 0.1 * max(g0, dg.y) + 4.0 * pc.codesPerDn;
+            float r = (dg.y - g0) / sigma;
+            float w = spatial / (1.0 + r * r * r * r);
+            sum += w * dg.x;
+            weight += w;
+        }
+    return g0 + (weight > 0.0 ? sum / weight : 0.0);
+}
+
+
+uint sourceAt(uint x, uint y) {
+    if (pc.raw10 != 0u) {
+        uint base = y * pc.rowStrideBytes + (x >> 2u) * 5u, k = x & 3u;
+        return (byteAt(base + k) << 2u) | ((byteAt(base + 4u) >> (2u * k)) & 3u);
+    }
+    uint offset = y * pc.rowStrideBytes + 2u * x;
+    return byteAt(offset) | (byteAt(offset + 1u) << 8u);
+}
+
+// ---- Phase-response fit (see imaging/PhaseFit.h) ----
+const uint FIT_BINS = 40u;
+const uint FIT_STATS = 2880u;  // 4 * 40 * 18 words
+const float FIT_LOG_MIN = 1.3862944;  // ln 4
+float fitLogStep() { return log(225.0) / float(FIT_BINS); }
+uint fitIndex(uint type, uint bin, uint slot) { return (type * FIT_BINS + bin) * 18u + slot; }
+float blockSumAt(uint bx, uint by) { return float(imageLoad(greenRead, ivec2(int(bx), int(by))).r); }
+shared uint fitAcc[2880];
+
+// Corrected, summed 2x2 group at (sx, sy) (even): the four samples share one
+// 4x4 block, so the brightness lookup is done once.
+float fitSum2x2(uint sx, uint sy) {
+    uint bx = sx >> 2u, by = sy >> 2u;
+    float m = max(blockSumAt(bx, by) / 16.0 - pc.blackLevel, 1.0);
+    float f = clamp((log(m) - (FIT_LOG_MIN + 0.5 * fitLogStep())) / fitLogStep(), 0.0, float(FIT_BINS) - 1.001);
+    uint i0 = uint(f);
+    float fr = f - float(i0);
+    uint type = ((by & 1u) << 1u) | (bx & 1u);
+    float sum = 0.0;
+    for (uint j = 0u; j < 2u; ++j)
+        for (uint i = 0u; i < 2u; ++i) {
+            uint x = sx + i, y = sy + j, p = ((y & 3u) << 2u) | (x & 3u);
+            uint base = FIT_STATS + (type * 16u + p) * FIT_BINS + i0;
+            float ratio = uintBitsToFloat(diffRead.words[base]) * (1.0 - fr) + uintBitsToFloat(diffRead.words[base + 1u]) * fr;
+            sum += (float(sourceAt(x, y)) - pc.blackLevel) / ratio + pc.blackLevel;
+        }
+    return sum;
+}
+
+void fitFinalizeType(uint type) {
+    float stride2 = float(pc.fitStride * pc.fitStride);
+    float minBin = max(1.0, floor(300.0 / stride2)), minTotal = max(1.0, floor(2000.0 / stride2));
+    uint lutBase = FIT_STATS + type * 16u * FIT_BINS;
+    for (uint i = 0u; i < 16u * FIT_BINS; ++i) diff.words[lutBase + i] = floatBitsToUint(1.0);
+    float total = 0.0;
+    for (uint b = 0u; b < FIT_BINS; ++b) total += float(diff.words[fitIndex(type, b, 0u)]);
+    if (total < minTotal) return;
+    float logMean[40];
+    float ratio[40][16];
+    uint used = 0u;
+    for (uint b = 0u; b < FIT_BINS; ++b) {
+        float n = float(diff.words[fitIndex(type, b, 0u)]);
+        if (n < minBin) continue;
+        float meanM = float(diff.words[fitIndex(type, b, 1u)]) / 16.0 / n - pc.blackLevel;
+        if (!(meanM > 0.0)) continue;
+        float mean = 0.0;
+        for (uint p = 0u; p < 16u; ++p) {
+            ratio[used][p] = (float(diff.words[fitIndex(type, b, 2u + p)]) / n - pc.blackLevel) / meanM;
+            mean += ratio[used][p];
+        }
+        mean /= 16.0;
+        for (uint p = 0u; p < 16u; ++p) ratio[used][p] /= mean;
+        logMean[used++] = log(meanM);
+    }
+    if (used < 3u) return;
+    for (uint p = 0u; p < 16u; ++p) {
+        float curve[40];
+        for (uint b = 0u; b < FIT_BINS; ++b) {
+            float x = FIT_LOG_MIN + (float(b) + 0.5) * fitLogStep();
+            if (x <= logMean[0]) {
+                curve[b] = ratio[0][p];
+            } else if (x >= logMean[used - 1u]) {
+                curve[b] = ratio[used - 1u][p];
+            } else {
+                uint k = 0u;
+                while (k + 2u < used && logMean[k + 1u] < x) ++k;
+                float f = (x - logMean[k]) / (logMean[k + 1u] - logMean[k]);
+                curve[b] = ratio[k][p] + (ratio[k + 1u][p] - ratio[k][p]) * f;
+            }
+        }
+        for (uint b = 0u; b < FIT_BINS; ++b) {
+            float lo = curve[b > 0u ? b - 1u : 0u], hi = curve[b + 1u < FIT_BINS ? b + 1u : FIT_BINS - 1u];
+            diff.words[lutBase + p * FIT_BINS + b] = floatBitsToUint(0.25 * lo + 0.5 * curve[b] + 0.25 * hi);
+        }
+    }
+}
+
+// cfaFastAt: own sample, else block means of the wanted colour interpolated.
+float fastAt(uint x, uint y) {
+    uint want = channelAt(x, y), bx = x / pc.block, by = y / pc.block;
+    if (channelAt(bx, by) == want) return rawAt(int(x), int(y));
+    if (want == 1u) {
+        int bl = bx > 0u ? int(bx) - 1 : int(bx) + 1, br = bx + 1u < pc.blocksX ? int(bx) + 1 : bl;
+        int bt = by > 0u ? int(by) - 1 : int(by) + 1, bb = by + 1u < pc.blocksY ? int(by) + 1 : bt;
+        float tx = ((float(x % pc.block) + 0.5) / float(pc.block) + 0.5) * 0.5;
+        float ty = ((float(y % pc.block) + 0.5) / float(pc.block) + 0.5) * 0.5;
+        float ml = diffAt(by * pc.blocksX + uint(bl)).x, mr = diffAt(by * pc.blocksX + uint(br)).x;
+        float mt = diffAt(uint(bt) * pc.blocksX + bx).x, mb = diffAt(uint(bb) * pc.blocksX + bx).x;
+        float gh = ml + (mr - ml) * tx;
+        float gv = mt + (mb - mt) * ty;
+        return 0.5 * (gh + gv);
+    }
+    uint parity = want == 0u ? pc.parityR : pc.parityB;
+    uint py = parity >> 1u, px = parity & 1u;
+    float n = float(pc.block), half_ = float(pc.block - 1u) * 0.5;
+    float fx = (float(x) - float(px * pc.block) - half_) / (2.0 * n);
+    float fy = (float(y) - float(py * pc.block) - half_) / (2.0 * n);
+    int kxMax = int((pc.blocksX - 1u - px) / 2u), kyMax = int((pc.blocksY - 1u - py) / 2u);
+    int kx = clamp(int(floor(fx)), 0, kxMax), ky = clamp(int(floor(fy)), 0, kyMax);
+    int kx1 = min(kx + 1, kxMax), ky1 = min(ky + 1, kyMax);
+    uint bx0 = uint(kx * 2 + int(px)), bx1 = uint(kx1 * 2 + int(px));
+    uint by0 = uint(ky * 2 + int(py)), by1 = uint(ky1 * 2 + int(py));
+    float tx = clamp(fx - float(kx), 0.0, 1.0), ty = clamp(fy - float(ky), 0.0, 1.0);
+    float m00 = diffAt(by0 * pc.blocksX + bx0).x, m10 = diffAt(by0 * pc.blocksX + bx1).x;
+    float m01 = diffAt(by1 * pc.blocksX + bx0).x, m11 = diffAt(by1 * pc.blocksX + bx1).x;
+    float top = m00 + (m10 - m00) * tx, bottom = m01 + (m11 - m01) * tx;
+    return top + (bottom - top) * ty;
+}
+
+// ---- Detail Quad (passes 8, 9), mirrors the Detail branch of remosaicBlockCfa ----
+const float kDetailSimilarity = 0.5, kDetailSlopeLambda = 4.0;
+const float kDetailSpatialLog2 = -0.25 * 0.06 * 1.44269504;  // kDetailSpatial on quarter-pixel^2 units, log2 e
+
+// The workgroup's block moments: its 16 x 16 blocks + 4 per side, moments image columns (bx >> 1) - 2 .. + 9 (12),
+// rows - 4 .. + 19 (24). Each fit reads ~21 of them, each one read by every pixel within the radius: staged once.
+const int MOM_W = 12, MOM_H = 24;
+shared vec4 sMom[MOM_W * MOM_H];
+ivec2 sMomOrigin;  // moments image texel at sMom[0]
+vec4 momAt(int bx, int by) { return sMom[(by - sMomOrigin.y) * MOM_W + ((bx >> 1) - sMomOrigin.x)]; }
+
+// Colour line at the pixel's green from the wanted colour's block moments (CfaLineSums add + fit).
+float detailFit(int x, int y, float g0, uint want) {
+    uint parity = want == 0u ? pc.parityR : pc.parityB;
+    int bpy = int(parity >> 1u), bpx = int(parity & 1u);
+    int pbx = x >> 1, pby = y >> 1;
+    float w = 0.0, su = 0.0, sv = 0.0, suu = 0.0, suv = 0.0, umin = 1e30, umax = -1e30;
+    float floorSigma = 4.0 * pc.codesPerDn;
+    // The wanted colour's blocks repeat every 2 blocks: start at the first one with its parity.
+    int byFirst = pby - 4 + (((pby - 4) & 1) != bpy ? 1 : 0), bxFirst = pbx - 4 + (((pbx - 4) & 1) != bpx ? 1 : 0);
+    // At most 5 x 5 blocks (fewer when the first one starts a block late): fixed, unrolled bounds, same order.
+    [[unroll]] for (int j = 0; j < 5; ++j) {
+        int by = byFirst + 2 * j;
+        if (by > pby + 4 || by < 0 || by >= int(pc.blocksY)) continue;
+        int ty = 4 * by + 1 - 2 * y;  // twice the vertical distance to the block centre (odd)
+        [[unroll]] for (int i = 0; i < 5; ++i) {
+            int bx = bxFirst + 2 * i;
+            if (bx > pbx + 4 || bx < 0 || bx >= int(pc.blocksX)) continue;
+            int tx = 4 * bx + 1 - 2 * x;
+            if (tx * tx + ty * ty > 4 * 49) continue;  // kDetailRadius = 7
+            vec4 m = momAt(bx, by);
+            float d = m.x - g0, e = m.y - g0;
+            float sg = kDetailSimilarity * max(g0, m.x) + floorSigma;
+            float s2 = sg * sg, s4 = s2 * s2, d2 = d * d;
+            // exp(-(d^2) * 0.06) with d^2 = (tx^2 + ty^2) / 4: one exp2, no table lookup.
+            float wgt = exp2(float(tx * tx + ty * ty) * kDetailSpatialLog2) * s4 / (s4 + d2 * d2);
+            w += 4.0 * wgt;
+            su += 4.0 * wgt * d;
+            sv += 4.0 * wgt * e;
+            suu += wgt * (m.z + 4.0 * d * d);
+            suv += wgt * (m.w + 4.0 * d * e);
+            if (wgt > 1e-3) {
+                umin = min(umin, d);
+                umax = max(umax, d);
+            }
+        }
+    }
+    if (!(w > 0.0)) return g0;
+    float mu = su / w, mv = sv / w;
+    float var_ = suu / w - mu * mu, cov = suv / w - mu * mv;
+    float lambda = kDetailSlopeLambda * pc.codesPerDn * pc.codesPerDn;
+    float slope = (cov + lambda) / (var_ + lambda);
+    float margin = umax - umin;
+    float uHere = clamp(0.0, umin - margin, umax + margin);
+    return g0 + mv + slope * (uHere - mu) - uHere;
+}
+
+// Pass 8 with the chroma stage: each block's sample mean and maximum (black removed), then one invocation per
+// 2 x 2 blocks writes its cell (QuadConvert.h cell statistics). The workgroup's 16 x 16 blocks are 8 x 8 whole cells
+// (convert needs width and height multiples of 4).
+shared vec2 sBlock[256];
+void cellStatsPass(uint bx, uint by) {
+    vec2 mm = vec2(0.0);
+    if (bx < pc.blocksX && by < pc.blocksY) {
+        const int x = int(2u * bx), y = int(2u * by);
+        const float s0 = rawAt(x, y) - pc.blackLevel, s1 = rawAt(x + 1, y) - pc.blackLevel;
+        const float s2 = rawAt(x, y + 1) - pc.blackLevel, s3 = rawAt(x + 1, y + 1) - pc.blackLevel;
+        mm = vec2(0.25 * ((s0 + s1) + (s2 + s3)), max(max(s0, s1), max(s2, s3)));
+    }
+    sBlock[gl_LocalInvocationIndex] = mm;
+    barrier();
+    const uvec2 l = gl_LocalInvocationID.xy;
+    const ivec2 c = ivec2(gl_WorkGroupID.xy) * 8 + ivec2(l);
+    if (l.x >= 8u || l.y >= 8u || c.x >= int(pc.width >> 2u) || c.y >= int(pc.height >> 2u)) return;
+    float mean[2][2];
+    float mx = -1e30;
+    for (int a = 0; a < 2; ++a)
+        for (int b = 0; b < 2; ++b) {
+            const vec2 v = sBlock[(2u * l.y + uint(a)) * 16u + 2u * l.x + uint(b)];
+            mean[a][b] = v.x;
+            mx = max(mx, v.y);
+        }
+    const int ry = int(pc.parityR >> 1u), rx = int(pc.parityR & 1u), by_ = int(pc.parityB >> 1u), bx_ = int(pc.parityB & 1u);
+    // The two blocks that are neither R nor B.
+    const float g0 = ry == rx ? mean[0][1] : mean[0][0], g1 = ry == rx ? mean[1][0] : mean[1][1];
+    imageStore(cellImage, c, vec4(mean[ry][rx], 0.5 * (g0 + g1), mean[by_][bx_], mx));
+}
+
+// Pass 8, one invocation per block: green of a red/blue block and its moments.
+void detailGreenPass(uint bx, uint by) {
+    if (fusedConvert) cellStatsPass(bx, by);  // every invocation reaches its barrier
+    if (bx >= pc.blocksX || by >= pc.blocksY || channelAt(bx, by) == 1u) return;
+    int X0 = int(2u * bx), Y0 = int(2u * by);
+    float g4[4], v4[4];
+    greenGroup(uint(X0), uint(Y0), g4, true);
+    for (int k = 0; k < 4; ++k) {
+        ivec2 p = ivec2(min(X0 + (k & 1), int(pc.width) - 1), min(Y0 + (k >> 1), int(pc.height) - 1));
+        g4[k] = float(roundDn(g4[k]));
+        v4[k] = rawAt(p.x, p.y);
+        imageStore(greenImage, ivec2(X0 + (k & 1), Y0 + (k >> 1)), uvec4(uint(g4[k]), 0u, 0u, 0u));
+    }
+    float mg = 0.25 * ((g4[0] + g4[1]) + (g4[2] + g4[3])), mv = 0.25 * ((v4[0] + v4[1]) + (v4[2] + v4[3]));
+    float gg = 0.0, gv = 0.0;
+    for (int k = 0; k < 4; ++k) {
+        float dg = g4[k] - mg;
+        gg += dg * dg;
+        gv += dg * (v4[k] - mv);
+    }
+    imageStore(momImage, ivec2(int(bx >> 1u), int(by)), vec4(mg, mv, gg, gv));
+}
+
+// ---- Chroma stage helpers (pass 17) ----
+const float kDarkRatioFloor = 3.0;
+float pick(vec3 v, uint c) { return c == 0u ? v.x : c == 2u ? v.z : v.y; }
+// Bilinear fetch of a cell grid at cell C, fraction F (macro: GLSL cannot pass a formatted image).
+#define CELL_BILINEAR(IMG, C, F)                                                                                    \
+    ((imageLoad(IMG, C) * (1.0 - (F).x) + imageLoad(IMG, (C) + ivec2(1, 0)) * (F).x) * (1.0 - (F).y) +             \
+     (imageLoad(IMG, (C) + ivec2(0, 1)) * (1.0 - (F).x) + imageLoad(IMG, (C) + ivec2(1, 1)) * (F).x) * (F).y)
+
+// Pass 9, one invocation per block (2x2 pixels): Bayer out.
+void detailOutPass(uint bx, uint by) {
+    // Every invocation helps stage the tile before any returns (barrier). Texels outside the image are never read
+    // (detailFit skips blocks outside the frame).
+    sMomOrigin = ivec2(gl_WorkGroupID.xy) * ivec2(8, 16) - ivec2(2, 4);
+    const ivec2 momSize = imageSize(momRead);
+    for (int i = int(gl_LocalInvocationIndex); i < MOM_W * MOM_H; i += 256) {
+        const ivec2 t = sMomOrigin + ivec2(i % MOM_W, i / MOM_W);
+        sMom[i] = all(greaterThanEqual(t, ivec2(0))) && all(lessThan(t, momSize)) ? imageLoad(momRead, t) : vec4(0.0);
+    }
+    barrier();
+    if (bx >= pc.blocksX || by >= pc.blocksY) return;
+    bool colourBlock = channelAt(bx, by) != 1u;
+    uint blockColour = channelAt(bx, by);
+    uint codes[4] = uint[4](0u, 0u, 0u, 0u);
+    for (int k = 0; k < 4; ++k) {
+        int x = int(2u * bx) + (k & 1), y = int(2u * by) + (k >> 1);
+        if (x >= int(pc.width) || y >= int(pc.height)) continue;
+        uint want = channelAt(uint(x), uint(y));
+        float own = rawAt(x, y);
+        float g0 = colourBlock ? float(imageLoad(greenRead, ivec2(x, y)).r) : own;
+        float v;
+        if (want == 1u) v = g0;
+        else if (blockColour == want) v = own;
+        else v = detailFit(x, y, g0, want);
+        codes[k] = roundDn(v);
+        // With the chroma stage Detail's Bayer goes to the raw image (pass 17 reads its neighbours there).
+        if (fusedConvert) imageStore(rawImage, ivec2(x, y), uvec4(codes[k], 0u, 0u, 0u));
+    }
+    if (!fusedConvert) storeGroup(int(2u * bx), int(2u * by), codes[0], codes[1], codes[2], codes[3]);
+}
+
+// Pass 17, one invocation per block (2x2 pixels): the chroma stage (QuadConvert.h pixel pass) on Detail's Bayer in
+// the raw image. Green sites are copied; red and blue sites blend towards Detail's green (Hamilton-Adams) x the
+// fine colour ratio, by the chroma weight and then by the thin-line weight.
+float detailAt(int x, int y) {  // Detail's output, black removed, reflected at the window border
+    x = x < 0 ? -x : x >= int(pc.width) ? 2 * int(pc.width) - 2 - x : x;
+    y = y < 0 ? -y : y >= int(pc.height) ? 2 * int(pc.height) - 2 - y : y;
+    return float(imageLoad(rawRead, ivec2(x, y)).r) - pc.blackLevel;
+}
+void chromaStagePass(uint bx, uint by) {
+    if (bx >= pc.blocksX || by >= pc.blocksY) return;
+    // The block's four pixels share one 2 x 2 cell neighbourhood (x = 2 bx, 2 bx + 1 floor to the same cell).
+    const int x0 = int(2u * bx), y0 = int(2u * by);
+    const ivec2 cc = ivec2(clamp(int(floor((float(x0) + 0.5) * 0.25 - 0.5)), 0, int(pc.width >> 2u) - 2),
+                           clamp(int(floor((float(y0) + 0.5) * 0.25 - 0.5)), 0, int(pc.height >> 2u) - 2));
+    uint codes[4];
+    [[unroll]] for (int k = 0; k < 4; ++k) {
+        const int x = x0 + (k & 1), y = y0 + (k >> 1);
+        const uint cb = channelAt(uint(x), uint(y));
+        const uint code = imageLoad(rawRead, ivec2(x, y)).r;
+        codes[k] = code;
+        if (cb == 1u) continue;
+        const float d = float(code) - pc.blackLevel;
+        const vec2 f = vec2((float(x) + 0.5) * 0.25 - 0.5 - float(cc.x), (float(y) + 0.5) * 0.25 - 0.5 - float(cc.y));
+        const vec4 wm = CELL_BILINEAR(wmRead, cc, f);
+        const float wco = wm.x, wc = wm.y * wm.z * (1.0 - wco);
+        float result = d;
+        if (wco > 0.0 || wc > 0.0) {
+            const vec3 lf = CELL_BILINEAR(lfRead, cc, f).rgb;
+            const float lfc = pick(lf, cb), lfg = lf.g;
+            const float ratioGC = lfg / max(lfc, kDarkRatioFloor);
+            // quadConvertGreenAt: green neighbours 1 px away, the same colour 2 px away.
+            const float l = detailAt(x - 1, y), r = detailAt(x + 1, y), u = detailAt(x, y - 1), dn = detailAt(x, y + 1);
+            const float lh = 2.0 * d - detailAt(x - 2, y) - detailAt(x + 2, y);
+            const float lv = 2.0 * d - detailAt(x, y - 2) - detailAt(x, y + 2);
+            const float dh = abs(l - r) + abs(lh) * ratioGC, dv = abs(u - dn) + abs(lv) * ratioGC;
+            const float kg = clamp(ratioGC, 0.0, 4.0) * 0.25;
+            const float gh = 0.5 * (l + r) + kg * lh, gv = 0.5 * (u + dn) + kg * lv;
+            const float ghat = dh < dv ? gh : dv < dh ? gv : 0.5 * (gh + gv);
+            const float est = ghat * (lfc / max(lfg, kDarkRatioFloor));
+            result = result * (1.0 - wco) + est * wco;
+            result = result * (1.0 - wc) + est * wc;
+        }
+        codes[k] = uint(clamp(floor(result + pc.blackLevel + 0.5), 0.0, 65535.0));
+    }
+    storeGroup(x0, y0, codes[0], codes[1], codes[2], codes[3]);
+}
+
+// Passes 0 and 2 run one invocation per 2x2 pixel group (always inside one
+// block, n being 2 or 4): a quarter of the invocations, shared loads, and
+// still enough of them in flight. A 16x16 workgroup covers 32x32 pixels, so
+// blocks never straddle workgroups; pass 0 sums each block's groups in
+// shared memory.
+shared float partialSum[16][16];
+shared float partialGreen[16][16];
+shared uint partialCount[16][16];
+
+
+// Pass 18 (imaging/QuadHotPixel.h findQuadHotPixels + repairQuadPixels, expression for expression; the CPU orders tied
+// samples by position as below). A defect lights one pixel of a block, or a pair, far above the block's other pixels
+// while the 12 pixels around the block stay near their colour's local level (light always spreads past one block).
+const float HOT_SIGMAS = 6.0, HOT_RELAXED = 4.0, HOT_RATIO = 3.0, HOT_RING = 0.25;
+float hotAt(int x, int y) {  // clamped: strip windows' margin rows reach past the window (their output is discarded)
+    return float(imageLoad(rawRead, clamp(ivec2(x, y), ivec2(0), ivec2(int(pc.width), int(pc.height)) - 1)).r) - pc.blackLevel;
+}
+// Flagged pixel count (0, 1 the brightest, 2 the two brightest) for the threshold `sigmas`. dimmer[f]: the dimmer
+// flagged sample; sameMax: the largest sample of the 8 nearest same-colour blocks; ringElevation: hotRingElevation.
+bool inBlock(float sigmas, uint f, float excess[2], float sigma[2], bool ratioOk[2]) {
+    return excess[f] > sigmas * sigma[f] && ratioOk[f];
+}
+uint hotDecide(float sigmas, bool ratioOk[2], float excess[2], float sigma[2], bool agree[2], float dimmer[2],
+               float sameMax, float ringElevation) {
+    for (uint f = 0u; f < 2u; ++f) {
+        if (!inBlock(sigmas, f, excess, sigma, ratioOk)) continue;
+        if (!agree[f]) continue;
+        if (dimmer[f] <= sameMax) continue;
+        precise float allowed = HOT_RING * excess[f] + 3.0 * sigma[f];
+        return ringElevation > allowed ? 0u : f + 1u;
+    }
+    return 0u;
+}
+// The largest sample of the 8 nearest same-colour blocks (4 px away): an edge or a line through the block continues there.
+float hotSameMax(int x0, int y0) {
+    float m = -1e30;
+    [[unroll]] for (int dby = -2; dby <= 2; dby += 2) {
+        [[unroll]] for (int dbx = -2; dbx <= 2; dbx += 2) {
+            if (dbx == 0 && dby == 0) continue;
+            [[unroll]] for (int j = 0; j < 2; ++j) {
+                [[unroll]] for (int i = 0; i < 2; ++i) m = max(m, hotAt(x0 + 2 * dbx + i, y0 + 2 * dby + j));
+            }
+        }
+    }
+    return m;
+}
+// How far the 12 ring pixels rise above their colour's local level (median over the 7 x 7 blocks around minus the
+// centre 3 x 3, one pixel per block; colour class = block parity relative to the centre block). Every loop is unrolled
+// over constant tables so the samples stay in registers: computed indices into local arrays were slow on the V2562's
+// Adreno (and its driver miscompiled some, see quadOut's network).
+const ivec2 HOT_LEVEL_A[10] = ivec2[10](ivec2(-3, -2), ivec2(-1, -2), ivec2(1, -2), ivec2(3, -2), ivec2(-3, 0), ivec2(3, 0),
+                                         ivec2(-3, 2), ivec2(-1, 2), ivec2(1, 2), ivec2(3, 2));  // (dbx, dby): even dby, odd dbx
+const ivec2 HOT_LEVEL_B[10] = ivec2[10](ivec2(-2, -3), ivec2(0, -3), ivec2(2, -3), ivec2(-2, -1), ivec2(2, -1), ivec2(-2, 1),
+                                         ivec2(2, 1), ivec2(-2, 3), ivec2(0, 3), ivec2(2, 3));  // odd dby, even dbx
+const ivec2 HOT_LEVEL_C[12] = ivec2[12](ivec2(-3, -3), ivec2(-1, -3), ivec2(1, -3), ivec2(3, -3), ivec2(-3, -1), ivec2(3, -1),
+                                         ivec2(-3, 1), ivec2(3, 1), ivec2(-3, 3), ivec2(-1, 3), ivec2(1, 3), ivec2(3, 3));  // both odd
+float hotLevelSample(int x0, int y0, ivec2 d) { return hotAt(x0 + 2 * d.x + ((d.y + 3) & 1), y0 + 2 * d.y + ((d.x + 3) & 1)); }
+float hotMedian10(float s[10]) {  // sorted[5] by rank (ties: any equal value)
+    float m = 0.0;
+    [[unroll]] for (int i = 0; i < 10; ++i) {
+        uint less = 0u, notMore = 0u;
+        [[unroll]] for (int j = 0; j < 10; ++j) {
+            less += s[j] < s[i] ? 1u : 0u;
+            notMore += s[j] <= s[i] ? 1u : 0u;
+        }
+        m = less <= 5u && 5u < notMore ? s[i] : m;
+    }
+    return m;
+}
+float hotMedian12(float s[12]) {  // sorted[6]
+    float m = 0.0;
+    [[unroll]] for (int i = 0; i < 12; ++i) {
+        uint less = 0u, notMore = 0u;
+        [[unroll]] for (int j = 0; j < 12; ++j) {
+            less += s[j] < s[i] ? 1u : 0u;
+            notMore += s[j] <= s[i] ? 1u : 0u;
+        }
+        m = less <= 6u && 6u < notMore ? s[i] : m;
+    }
+    return m;
+}
+float hotRingElevation(int x0, int y0) {
+    float a[10], b[10], c[12];
+    [[unroll]] for (int i = 0; i < 10; ++i) a[i] = hotLevelSample(x0, y0, HOT_LEVEL_A[i]);
+    [[unroll]] for (int i = 0; i < 10; ++i) b[i] = hotLevelSample(x0, y0, HOT_LEVEL_B[i]);
+    [[unroll]] for (int i = 0; i < 12; ++i) c[i] = hotLevelSample(x0, y0, HOT_LEVEL_C[i]);
+    const float levelA = hotMedian10(a), levelB = hotMedian10(b), levelC = hotMedian12(c);
+    float elevation = -1e30;
+    [[unroll]] for (int dy = -1; dy <= 2; ++dy) {
+        [[unroll]] for (int dx = -1; dx <= 2; ++dx) {
+            if (dx >= 0 && dx <= 1 && dy >= 0 && dy <= 1) continue;
+            const bool outY = dy < 0 || dy > 1, outX = dx < 0 || dx > 1;  // A: beside, B: above / below, C: corner
+            const float level = outY && outX ? levelC : outY ? levelB : levelA;
+            elevation = max(elevation, hotAt(x0 + dx, y0 + dy) - level);
+        }
+    }
+    return elevation;
+}
+// defer: return true (nothing stored) for a block that needs the costly tests (pass 18); quadOut(bx, by, false)
+// finishes it (pass 19).
+bool quadOut(uint bx, uint by, bool defer) {
+    const int x0 = int(2u * bx), y0 = int(2u * by);
+    const ivec2 pos[4] = ivec2[4](ivec2(x0, y0), ivec2(x0 + 1, y0), ivec2(x0, y0 + 1), ivec2(x0 + 1, y0 + 1));
+    uint code[4];
+    for (int i = 0; i < 4; ++i) code[i] = imageLoad(rawRead, pos[i]).r;
+    const uint frameBlockRows = (pc.hotFrameHeight != 0u ? pc.hotFrameHeight : pc.height) / 2u;
+    const uint fby = (pc.hotRow0 + uint(y0)) / 2u;
+    if (pc.hot != 0u && fby >= 3u && fby + 3u < frameBlockRows && bx >= 3u && bx + 3u < pc.width / 2u) {
+        // Order the four samples ascending, ties by position (as the CPU's sort): a sorting network on (code, position)
+        // keys in scalars. The V2562's Adreno driver miscompiled the insertion sort over a local index array (swaps
+        // at data-dependent indices), so no local array is written at a computed index here.
+        uint k0 = (code[0] << 2u) | 0u, k1 = (code[1] << 2u) | 1u, k2 = (code[2] << 2u) | 2u, k3 = (code[3] << 2u) | 3u;
+        uint t = min(k0, k1); k1 = max(k0, k1); k0 = t;
+        t = min(k2, k3); k3 = max(k2, k3); k2 = t;
+        t = min(k0, k2); k2 = max(k0, k2); k0 = t;
+        t = min(k1, k3); k3 = max(k1, k3); k1 = t;
+        t = min(k1, k2); k2 = max(k1, k2); k1 = t;
+        const float s0 = float(k0 >> 2u) - pc.blackLevel, s1 = float(k1 >> 2u) - pc.blackLevel,
+                    s2 = float(k2 >> 2u) - pc.blackLevel, s3 = float(k3 >> 2u) - pc.blackLevel;
+        // Samples are whole codes minus the black: the ratio and agreement tests avoid the division (the GPU's is
+        // approximate) and hold exactly, as on the CPU (ties are common). f = 0 flags the brightest, f = 1 the pair.
+        precise float sum1 = s0 + s1;
+        sum1 = sum1 + s2;
+        precise float sum2 = s0 + s1;
+        const float sums[2] = float[2](max(0.0, sum1), max(0.0, sum2));
+        const float dimmer[2] = float[2](s3, s2);
+        const float unflaggedTop[2] = float[2](s2, s1);
+        float excess[2], sigma[2];
+        bool agree[2], ratioOk[2];
+        for (int f = 0; f < 2; ++f) {
+            const float n = float(3 - f), sum = sums[f];
+            const float b = sum / n;
+            excess[f] = dimmer[f] - b;
+            precise float variance = pc.noiseSlope * b + pc.noiseFloor;
+            sigma[f] = sqrt(max(0.0, variance));
+            precise float scaled = dimmer[f] * n, ratioSum = HOT_RATIO * sum;
+            ratioOk[f] = scaled > ratioSum;
+            precise float spread = 2.0 * n * (unflaggedTop[f] - s0), room = scaled - sum;
+            agree[f] = !(spread > room);
+        }
+        // The ring is needed only when a block passes the cheap test at the relaxed threshold (a superset of strict).
+        const bool listing = (pc.hot & 2u) != 0u && uint(y0) >= pc.hotRowFirst && uint(y0) < pc.hotRowEnd;
+        const float relaxed = listing ? HOT_RELAXED : HOT_SIGMAS;
+        bool candidate = false;
+        for (int f = 0; f < 2; ++f)
+            candidate = candidate || (inBlock(relaxed, uint(f), excess, sigma, ratioOk) && agree[f]);
+        if (candidate && defer) return true;
+        float same = 0.0;
+        if (candidate) {
+            same = hotSameMax(x0, y0);
+            // The ring only where a flag is still possible (its median sorts are the pass's costliest part).
+            candidate = false;
+            for (int f = 0; f < 2; ++f) candidate = candidate || dimmer[f] > same;
+        }
+        if (candidate) {
+            const float ring = hotRingElevation(x0, y0);
+            const uint strict =
+                (pc.hot & 1u) != 0u ? hotDecide(HOT_SIGMAS, ratioOk, excess, sigma, agree, dimmer, same, ring) : 0u;
+            const uint loose = listing ? hotDecide(HOT_RELAXED, ratioOk, excess, sigma, agree, dimmer, same, ring) : 0u;
+            if (loose != 0u) {
+                const uint at = atomicAdd(hotList.words[0], loose);
+                for (uint k = 0u; k < loose; ++k)
+                    if (at + k < pc.hotCapacity) {
+                        const uint p = (k == 0u ? k3 : k2) & 3u;  // the brightest, then the second
+                        hotList.words[1u + at + k] = (pc.hotRow0 + uint(y0) + (p >> 1u)) * pc.width + uint(x0) + (p & 1u);
+                    }
+            }
+            if (strict != 0u) {
+                // repairQuadPixels: each flagged pixel takes the mean of the block's other samples (codes), rounded
+                // half up in integers (exact, as the CPU's lround).
+                const uint n = 4u - strict, total = (k0 >> 2u) + (k1 >> 2u) + (strict == 1u ? k2 >> 2u : 0u);
+                const uint fill = (2u * total + n) / (2u * n);
+                const uint p3 = k3 & 3u, p2 = strict == 2u ? k2 & 3u : 4u;
+                code[0] = p3 == 0u || p2 == 0u ? fill : code[0];
+                code[1] = p3 == 1u || p2 == 1u ? fill : code[1];
+                code[2] = p3 == 2u || p2 == 2u ? fill : code[2];
+                code[3] = p3 == 3u || p2 == 3u ? fill : code[3];
+            }
+        }
+    }
+    storeGroup(x0, y0, code[0], code[1], code[2], code[3]);
+    return false;
+}
+// Pass 18 runs only the cheap test (one invocation per QUAD_TILE x QUAD_TILE blocks, a workgroup per 32 x 32): it
+// stores the blocks that pass and marks the rest (about 2 %) in a bit mask, one word per 32 blocks of a row, after the
+// gain field coefficients in the diff buffer. Pass 19 finishes the marked blocks, gathered per workgroup so they fill
+// whole waves. The costly path lives only in pass 19's pipeline: compiled into one pass its registers slowed every
+// block (V2562, 50 MP: 96 ms in one pass, 16 in two). Both passes keep their lists in the fit pass's shared array (no
+// extra shared memory).
+const uint QUAD_TILE = 2u;
+const uint HOT_MASK_BASE = 96u + 16u * 32u * 24u;  // RawRemosaicker::kGainFieldFloats
+uint hotMaskRowWords() { return (pc.width / 2u + 31u) / 32u; }
+shared uint hotDeferredCount;
+void quadOutPass() {
+    if (gl_LocalInvocationIndex < 32u) fitAcc[gl_LocalInvocationIndex] = 0u;
+    barrier();
+    const uvec2 tile = gl_WorkGroupID.xy * 32u;
+    for (uint j = 0u; j < QUAD_TILE; ++j)
+        for (uint i = 0u; i < QUAD_TILE; ++i) {
+            const uvec2 local = gl_LocalInvocationID.xy + 16u * uvec2(i, j);
+            const uint x = tile.x + local.x, y = tile.y + local.y;
+            if (x < pc.width / 2u && y < pc.height / 2u && quadOut(x, y, true)) atomicOr(fitAcc[local.y], 1u << local.x);
+        }
+    barrier();
+    const uint row = tile.y + gl_LocalInvocationIndex;
+    if (pc.hot != 0u && gl_LocalInvocationIndex < 32u && row < pc.height / 2u)
+        diff.words[HOT_MASK_BASE + row * hotMaskRowWords() + gl_WorkGroupID.x] = fitAcc[gl_LocalInvocationIndex];
+}
+void quadHotPass() {  // one invocation per mask word, 256 per workgroup
+    if (gl_LocalInvocationIndex == 0u) hotDeferredCount = 0u;
+    barrier();
+    const uint rowWords = hotMaskRowWords(), word = gl_WorkGroupID.x * 256u + gl_LocalInvocationIndex;
+    if (word < rowWords * (pc.height / 2u)) {
+        uint bits = diff.words[HOT_MASK_BASE + word];
+        if (bits != 0u) {
+            const uint y = word / rowWords, x0 = (word - y * rowWords) * 32u;
+            uint at = atomicAdd(hotDeferredCount, uint(bitCount(bits)));
+            for (; bits != 0u; bits &= bits - 1u, ++at) {
+                const uint x = x0 + uint(findLSB(bits));
+                if (at < FIT_STATS) fitAcc[at] = (y << 16u) | x;
+                else quadOut(x, y, false);  // past the shared list (only a pathological frame)
+            }
+        }
+    }
+    barrier();
+    const uint deferred = min(hotDeferredCount, FIT_STATS);
+    for (uint k = gl_LocalInvocationIndex; k < deferred; k += 256u) quadOut(fitAcc[k] & 0xffffu, fitAcc[k] >> 16u, false);
+}
+
+void main() {
+    const uint activePass = specializedPass != 0u ? specializedPass : pc.pass;
+    uint x = gl_GlobalInvocationID.x, y = gl_GlobalInvocationID.y;
+    if (activePass == 18u) {  // quad out, one invocation per 2 x 2 block
+        quadOutPass();
+        return;
+    }
+    if (activePass == 19u) {  // the hot pixel tests for the blocks pass 18 marked
+        quadHotPass();
+        return;
+    }
+    if (activePass == 13u) {  // clear the statistics
+        for (uint i = gl_LocalInvocationIndex; i < FIT_STATS; i += 256u) diff.words[i] = 0u;
+        return;
+    }
+    if (activePass == 10u) {  // block sums (reduced width / 2 blocks per row)
+        if (x >= pc.width / 2u || y >= pc.height / 2u) return;
+        uint sum = 0u;
+        for (uint j = 0u; j < 4u; ++j)
+            for (uint i = 0u; i < 4u; ++i) sum += sourceAt(4u * x + i, 4u * y + j);
+        imageStore(greenImage, ivec2(int(x), int(y)), uvec4(min(sum, 65535u), 0u, 0u, 0u));
+        return;
+    }
+    if (activePass == 11u) {  // statistics on a stride lattice of flat blocks
+        for (uint i = gl_LocalInvocationIndex; i < FIT_STATS; i += 256u) fitAcc[i] = 0u;
+        barrier();
+        uint bw4 = pc.width / 2u, bh4 = pc.height / 2u;
+        uint bx = 4u + x * pc.fitStride, by = 4u + y * pc.fitStride;
+        if (bx + 4u <= bw4 && by + 4u <= bh4) {
+            float m = blockSumAt(bx, by) / 16.0 - pc.blackLevel;
+            if (m > 4.0) {
+                float dev = 0.0;
+                dev = max(dev, abs(blockSumAt(bx + 2u, by) / 16.0 - pc.blackLevel - m));
+                dev = max(dev, abs(blockSumAt(bx - 2u, by) / 16.0 - pc.blackLevel - m));
+                dev = max(dev, abs(blockSumAt(bx, by + 2u) / 16.0 - pc.blackLevel - m));
+                dev = max(dev, abs(blockSumAt(bx, by - 2u) / 16.0 - pc.blackLevel - m));
+                float allowance = 0.03 * m + 2.5 * sqrt((0.5 * max(m, 0.0) + 9.0) / 16.0 * 2.0);
+                if (dev < allowance) {
+                    uint bin = uint(clamp(int(floor((log(m) - FIT_LOG_MIN) / fitLogStep())), 0, int(FIT_BINS) - 1));
+                    uint type = (by & 1u) * 2u + (bx & 1u);
+                    atomicAdd(fitAcc[fitIndex(type, bin, 0u)], 1u);
+                    atomicAdd(fitAcc[fitIndex(type, bin, 1u)], uint(blockSumAt(bx, by)));
+                    for (uint p = 0u; p < 16u; ++p)
+                        atomicAdd(fitAcc[fitIndex(type, bin, 2u + p)], sourceAt(bx * 4u + (p & 3u), by * 4u + (p >> 2u)));
+                }
+            }
+        }
+        barrier();
+        for (uint i = gl_LocalInvocationIndex; i < FIT_STATS; i += 256u) {
+            uint v = fitAcc[i];
+            if (v != 0u) atomicAdd(diff.words[i], v);
+        }
+        return;
+    }
+    if (activePass == 12u) {  // curve per block type
+        if (gl_LocalInvocationIndex < 4u) fitFinalizeType(gl_LocalInvocationIndex);
+        return;
+    }
+    if (activePass == 6u) {
+        if (x >= pc.width || y >= pc.height) return;
+        uint sx = 2u*x, sy = 2u*y;
+        if (pc.fit != 0u) {
+            float s = fitSum2x2(sx, sy);
+            imageStore(rawImage, ivec2(x,y), uvec4(roundDn(s), 0u, 0u, 0u));
+            return;
+        }
+        uint sum = sourceAt(sx,sy) + sourceAt(sx+1u,sy) + sourceAt(sx,sy+1u) + sourceAt(sx+1u,sy+1u);
+        imageStore(rawImage, ivec2(x,y), uvec4(sum,0u,0u,0u));
+        return;
+    }
+    if (activePass == 14u) {  // RAW16 rows with the quad gain field divided out (QuadGainField.h)
+        if (x >= pc.width || y >= pc.height) return;
+        uint off = y * pc.rowStrideBytes + 2u * x;
+        uint word = src.words[off >> 2u];
+        uint code = (off & 2u) != 0u ? word >> 16u : word & 0xffffu;
+        uint gy = pc.fieldRow0 + y;
+        uint surface = ((((gy >> 1u) & 1u) * 2u + ((x >> 1u) & 1u)) * 4u) + (gy & 1u) * 2u + (x & 1u);
+        float u = (float(x) + 0.5) / float(pc.width) * 2.0 - 1.0;
+        float v = (float(gy) + 0.5) / float(pc.fieldHeight) * 2.0 - 1.0;
+        uint k = surface * 6u;
+        // Residual grid (QuadGainField.h quadGainGrid): nodes span the frame edge to edge.
+        const uint GX = 32u, GY = 24u;
+        float fx = clamp((u + 1.0) * 0.5 * float(GX - 1u), 0.0, float(GX - 1u));
+        float fy = clamp((v + 1.0) * 0.5 * float(GY - 1u), 0.0, float(GY - 1u));
+        uint x0 = min(uint(fx), GX - 2u), y0 = min(uint(fy), GY - 2u);
+        float tx = fx - float(x0), ty = fy - float(y0);
+        uint n = 96u + surface * GX * GY + y0 * GX + x0;
+        float n00 = uintBitsToFloat(diffRead.words[n]), n01 = uintBitsToFloat(diffRead.words[n + 1u]);
+        float n10 = uintBitsToFloat(diffRead.words[n + GX]), n11 = uintBitsToFloat(diffRead.words[n + GX + 1u]);
+        float top = n00 + (n01 - n00) * tx, bottom = n10 + (n11 - n10) * tx;
+        float grid = top + (bottom - top) * ty;
+        float g = 1.0 + uintBitsToFloat(diffRead.words[k]) +
+                  u * (uintBitsToFloat(diffRead.words[k + 1u]) + uintBitsToFloat(diffRead.words[k + 3u]) * v +
+                       uintBitsToFloat(diffRead.words[k + 4u]) * u) +
+                  v * (uintBitsToFloat(diffRead.words[k + 2u]) + uintBitsToFloat(diffRead.words[k + 5u]) * v) + grid;
+        // Bounded like quadGainInverse: the fit extrapolates where no tile had signal (dark corners).
+        float inverse = 1.0 / clamp(g, 0.7, 1.3);
+        float corrected = (float(code) - pc.blackLevel) * inverse + pc.blackLevel;
+        if (pc.disparity != 0u)
+            imageStore(pdImage, ivec2(int(x), int(y)), uvec4(roundDn(corrected), 0u, 0u, 0u));
+        else
+            imageStore(rawImage, ivec2(int(x), int(y)), uvec4(roundDn(corrected), 0u, 0u, 0u));
+        return;
+    }
+    if (activePass == 3u) {
+        if (x >= pc.width || y >= pc.height) return;
+        uint base = y * pc.rowStrideBytes + (x >> 2u) * 5u, k = x & 3u;
+        uint v = (byteAt(base + k) << 2u) | ((byteAt(base + 4u) >> (2u * k)) & 3u);
+        imageStore(rawImage, ivec2(int(x), int(y)), uvec4(v, 0u, 0u, 0u));
+        return;
+    }
+    uint x0 = x * 2u, y0 = y * 2u;
+    uint x1 = min(pc.width, x0 + 2u), y1 = min(pc.height, y0 + 2u);
+    if (activePass == 8u) {
+        detailGreenPass(x, y);
+        return;
+    }
+    if (activePass == 9u) {
+        detailOutPass(x, y);
+        return;
+    }
+    if (activePass == 17u) {
+        chromaStagePass(x, y);
+        return;
+    }
+    if (activePass == 2u || activePass == 5u || activePass == 7u) {
+        if (x0 >= pc.width || y0 >= pc.height) return;
+        uint codes[4] = uint[4](0u, 0u, 0u, 0u);
+        for (uint k = 0u; k < 4u; ++k) {
+            const uint px = x0 + (k & 1u), py = y0 + (k >> 1u);
+            if (px >= pc.width || py >= pc.height) continue;
+            float v = activePass == 7u ? highAt(px, py) : (activePass == 2u ? bayerAt(px, py) : fastAt(px, py));
+            codes[k] = roundDn(v);
+        }
+        storeGroup(int(x0), int(y0), codes[0], codes[1], codes[2], codes[3]);
+        return;
+    }
+    // Pass 0: green over the group; for R/B blocks the partial sums of raw -
+    // green and of green. Pass 4: the partial sum of raw.
+    bool colour = channelAt(x0 / pc.block, y0 / pc.block) != 1u;
+    float sum = 0.0, greenSum = 0.0;
+    uint count = 0u;
+    if (activePass == 4u) {
+        for (uint py = y0; py < y1; ++py)
+            for (uint px = x0; px < x1; ++px, ++count) sum += rawAt(int(px), int(py));
+    } else {
+        float g4[4];
+        greenGroup(x0, y0, g4, false);
+        for (uint py = y0; py < y1; ++py)
+            for (uint px = x0; px < x1; ++px, ++count) {
+                uint g = roundDn(g4[(py - y0) * 2u + (px - x0)]);
+                imageStore(greenImage, ivec2(int(px), int(py)), uvec4(g, 0u, 0u, 0u));
+                if (colour) {
+                    sum += rawAt(int(px), int(py)) - float(g);
+                    greenSum += float(g);
+                }
+            }
+    }
+    uvec2 l = gl_LocalInvocationID.xy;
+    partialSum[l.y][l.x] = sum;
+    partialGreen[l.y][l.x] = greenSum;
+    partialCount[l.y][l.x] = count;
+    barrier();
+    // The block's first group adds up the block (n/2 x n/2 groups).
+    uint groups = pc.block / 2u;
+    if (x % groups != 0u || y % groups != 0u) return;
+    uint bx = x0 / pc.block, by = y0 / pc.block;
+    if (bx >= pc.blocksX || by >= pc.blocksY) return;
+    float total = 0.0, greenTotal = 0.0;
+    uint pixels = 0u;
+    for (uint j = 0u; j < groups; ++j)
+        for (uint i = 0u; i < groups; ++i) {
+            total += partialSum[l.y + j][l.x + i];
+            greenTotal += partialGreen[l.y + j][l.x + i];
+            pixels += partialCount[l.y + j][l.x + i];
+        }
+    if (activePass == 4u)
+        storeDiff(by * pc.blocksX + bx, vec2(pixels != 0u ? total / float(pixels) : 0.0, 0.0));
+    else
+        storeDiff(by * pc.blocksX + bx, colour && pixels != 0u ? vec2(total, greenTotal) / float(pixels) : vec2(0.0));
+}

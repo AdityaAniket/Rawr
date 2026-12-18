@@ -1,0 +1,85 @@
+#version 450
+// Multiframe merges: noise level multiplier m from the first two chroma detail bands of the image itself (tile sigmas of chroma_bandstats.comp)
+// against the fixed band table: m = mean over U/V and bands 1-2 of (15th percentile of the tile sigmas) / (table sigma x merge factor), clamped
+// to 1.0-1.6, and a reading below 1 is mirrored (m -> min(1 / m, 1.5)) instead of used, fading in between 0.8 (floor 1.0) and 0.67 (full mirror). A merge whose noise is spatially correlated (quad remosaic,
+// kernel-regression merges: 3, 15 and 18 frames on a 50 MP quad sensor all read 0.6-0.67) has its fine chroma bands smoothed to 0.6x of the table while
+// the noise sits in the coarse bands and as outlier specks, which needs MORE denoise than the table level (1.5x left the foliage clean, 1.0x left
+// blotches and sparse specks, 0.667 left most of it). Bursts reading 1.04-1.2 (V2562, Xiaomi, Nexus) are unchanged.
+// Applied on the GPU to the measured model in the LensShading header (a and b times m^2), so a merge needs no host round trip.
+// One workgroup; the quantiles are exact order statistics (bisection on the order-preserving bit patterns, as chroma_fit.comp).
+layout(local_size_x = 256) in;
+layout(std430, set = 0, binding = 0) readonly buffer Probe { vec4 probe[]; };  // per tile row: band 0 tiles, then band 1 tiles; (sigma U', sigma V')
+layout(std430, set = 0, binding = 1) buffer LensShading {
+    uvec4 lscGrid;
+    uvec4 lscCrop;
+    vec4 noiseModel;
+    vec4 lscGains[];
+};
+layout(push_constant) uniform P { uvec4 t; } p;  // tiles per band row, tile rows
+
+// table sigma x merge factor of bands 0 and 1 (ChromaDenoise.cpp kProbeSig*, kProbeMrg*)
+const float kSigU0 = 0.294 * 0.97, kSigV0 = 0.247 * 1.00, kSigU1 = 0.149 * 0.94, kSigV1 = 0.120 * 0.97;
+shared uint sLo[8], sHi[8], sMid[8], sRank[8], sCnt[8];
+
+uint orderKey(float v) {
+    uint u = floatBitsToUint(v);
+    return (u & 0x80000000u) != 0u ? ~u : (u | 0x80000000u);
+}
+float fromKey(uint k) { return uintBitsToFloat((k & 0x80000000u) != 0u ? (k & 0x7fffffffu) : ~k); }
+
+void main() {
+    uint li = gl_LocalInvocationIndex;
+    uint tx = p.t.x, n = p.t.x * p.t.y;
+    if (n == 0u) return;
+    float pos = 0.15 * float(n - 1u);
+    // selection 2 * series + 0/1 (ranks floor(pos), floor(pos) + 1); series = band * 2 + channel
+    if (li < 8u) {
+        uint lo = uint(floor(pos));
+        sRank[li] = (li & 1u) == 0u ? lo : min(lo + 1u, n - 1u);
+        sLo[li] = 0u;
+        sHi[li] = 0xffffffffu;
+    }
+    barrier();
+    for (int round = 0; round < 32; round++) {
+        if (li < 8u) { sMid[li] = sLo[li] + (sHi[li] - sLo[li]) / 2u; sCnt[li] = 0u; }
+        barrier();
+        uint c[8] = uint[8](0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u);  // constant indices only
+        for (uint i = li; i < n; i += 256u) {
+            uint x = i % tx, y = i / tx;
+            vec4 b0 = probe[y * 2u * tx + x], b1 = probe[y * 2u * tx + tx + x];
+            uint k0 = orderKey(b0.x), k1 = orderKey(b0.y), k2 = orderKey(b1.x), k3 = orderKey(b1.y);
+            c[0] += k0 <= sMid[0] ? 1u : 0u;
+            c[1] += k0 <= sMid[1] ? 1u : 0u;
+            c[2] += k1 <= sMid[2] ? 1u : 0u;
+            c[3] += k1 <= sMid[3] ? 1u : 0u;
+            c[4] += k2 <= sMid[4] ? 1u : 0u;
+            c[5] += k2 <= sMid[5] ? 1u : 0u;
+            c[6] += k3 <= sMid[6] ? 1u : 0u;
+            c[7] += k3 <= sMid[7] ? 1u : 0u;
+        }
+        atomicAdd(sCnt[0], c[0]);
+        atomicAdd(sCnt[1], c[1]);
+        atomicAdd(sCnt[2], c[2]);
+        atomicAdd(sCnt[3], c[3]);
+        atomicAdd(sCnt[4], c[4]);
+        atomicAdd(sCnt[5], c[5]);
+        atomicAdd(sCnt[6], c[6]);
+        atomicAdd(sCnt[7], c[7]);
+        barrier();
+        if (li < 8u) {
+            if (sCnt[li] >= sRank[li] + 1u) sHi[li] = sMid[li]; else sLo[li] = sMid[li] + 1u;
+        }
+        barrier();
+    }
+    if (li == 0u) {
+        float f = pos - floor(pos);
+        // written out: no runtime-indexed constant arrays (Adreno)
+        float q0 = mix(fromKey(sLo[0]), fromKey(sLo[1]), f), q1 = mix(fromKey(sLo[2]), fromKey(sLo[3]), f);
+        float q2 = mix(fromKey(sLo[4]), fromKey(sLo[5]), f), q3 = mix(fromKey(sLo[6]), fromKey(sLo[7]), f);
+        float sum = q0 / kSigU0 + q1 / kSigV0 + q2 / kSigU1 + q3 / kSigV1;
+        float mRaw = sum / 4.0;
+        float wMirror = clamp((0.8 - mRaw) / 0.13, 0.0, 1.0);  // full mirror at 0.67 and below, none from 0.8 up
+        float m = mRaw < 1.0 ? mix(1.0, min(1.0 / max(mRaw, 0.01), 1.5), wMirror) : min(mRaw, 1.6);
+        if (noiseModel.w > 0.5) noiseModel = vec4(noiseModel.xy * (m * m), m, noiseModel.w);  // only a measured model is rescaled
+    }
+}

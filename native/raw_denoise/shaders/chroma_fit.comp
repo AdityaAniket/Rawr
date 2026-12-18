@@ -1,0 +1,254 @@
+#version 450
+// Image-only noise model on the GPU (the same fit as fitNoiseModel in ChromaNoise.cpp, so a still needs no host round trip): one workgroup reads
+// the 32x32 tile statistics of chroma_tiles.comp, takes the lens shading out of them, bins them by level and fits variance = a * level + b to the
+// flattest tiles of each bin (15th percentile of the tile sigma, black-clip loss modelled) with the zero fraction anchoring the dark bins.
+// Quantiles are exact order statistics: bisection on the order-preserving bit patterns, 32 rounds; after them sLo[s] is the key of the element
+// of rank sRank[s] (all selections of a phase run together). The result goes into the
+// noiseModel slot of the LensShading header read by the denoise passes; when the image cannot be measured the host's fallback stays there.
+layout(local_size_x = 256) in;
+layout(std430, set = 0, binding = 0) readonly buffer TileIn { vec4 tiles[]; };  // level, sigma, zero fraction, unused
+layout(std430, set = 0, binding = 1) buffer LensShading {
+    uvec4 lscGrid;
+    uvec4 lscCrop;
+    vec4 noiseModel;
+    vec4 lscGains[];
+};
+layout(std430, set = 0, binding = 2) buffer Work { vec4 work[]; };  // unshaded level, sigma, zero fraction, level bin (-1: none)
+layout(push_constant) uniform P {
+    uvec4 t;    // tile count, tiles per row, tile stride (every stride-th 32x32 tile was measured), unused
+    uvec4 img;  // unused
+    vec4 f;     // kappa (fine-band response of the estimator)
+} p;
+
+const int kBins = 14;
+const float kLowestLevel = 0.0015;
+const int kMaxSel = 4 * kBins;
+
+shared uint sLo[kMaxSel], sHi[kMaxSel], sMid[kMaxSel], sRank[kMaxSel], sCnt[kMaxSel];
+shared uint sN[kBins];
+shared float sEdge[kBins + 1];
+shared float sQ[kMaxSel];
+shared float bLevel[kBins], bSigma[kBins], bWeight[kBins], aLevel[kBins], aRatio[kBins], aWeight[kBins];
+shared int nBins, nAnchors;
+shared bool sValid;
+shared float rCost[3], rA[3], rB[3];
+
+uint orderKey(float v) {  // monotonic float -> uint
+    uint u = floatBitsToUint(v);
+    return (u & 0x80000000u) != 0u ? ~u : (u | 0x80000000u);
+}
+float fromKey(uint k) { return uintBitsToFloat((k & 0x80000000u) != 0u ? (k & 0x7fffffffu) : ~k); }
+
+float greenGain(vec2 xy) {  // ChromaShading::greenGainAt
+    if (lscGrid.x < 2u || lscGrid.y < 2u) return 1.0;
+    vec2 s = vec2(lscCrop.xy) + xy * float(lscCrop.z);
+    vec2 g = clamp(s / max(vec2(lscGrid.zw) - 1.0, vec2(1.0)), vec2(0.0), vec2(1.0)) * vec2(lscGrid.xy - 1u);
+    uvec2 p0 = uvec2(g), p1 = min(p0 + 1u, lscGrid.xy - 1u);
+    vec2 fr = g - vec2(p0);
+    vec4 v00 = lscGains[p0.y * lscGrid.x + p0.x], v10 = lscGains[p0.y * lscGrid.x + p1.x];
+    vec4 v01 = lscGains[p1.y * lscGrid.x + p0.x], v11 = lscGains[p1.y * lscGrid.x + p1.x];
+    float g00 = 0.5 * (v00.y + v00.z), g10 = 0.5 * (v10.y + v10.z), g01 = 0.5 * (v01.y + v01.z), g11 = 0.5 * (v11.y + v11.z);
+    float top = g00 + (g10 - g00) * fr.x, bottom = g01 + (g11 - g01) * fr.x;
+    return max(top + (bottom - top) * fr.y, 1e-3);
+}
+
+// Fine-band noise left after black clipping relative to unclipped, against L / sigma; and zero fraction -> L / sigma (tables of ChromaNoise.cpp).
+float clipResponse(float x) {
+    if (x < 0.0) return 0.0;
+    if (x > 2.5) return 1.0;
+    if (x <= 0.5) return 0.55 + (0.63 - 0.55) * x / 0.5;
+    if (x <= 1.5) return 0.63 + (0.91 - 0.63) * (x - 0.5);
+    return 0.91 + (1.0 - 0.91) * (x - 1.5);
+}
+float zeroToRatio(float z) {
+    if (z < 0.03) return 1.9;
+    if (z > 0.45) return 0.36;
+    if (z <= 0.075) return 1.9 + (1.4 - 1.9) * (z - 0.03) / 0.045;
+    if (z <= 0.15) return 1.4 + (0.97 - 1.4) * (z - 0.075) / 0.075;
+    if (z <= 0.275) return 0.97 + (0.62 - 0.97) * (z - 0.15) / 0.125;
+    return 0.62 + (0.36 - 0.62) * (z - 0.275) / 0.175;
+}
+
+float residual(int i, float la, float lb, float sqrtKappa) {
+    float a = exp(la), b = exp(lb);
+    if (i < nBins) {
+        float sg = sqrt(a * bLevel[i] + b);
+        float m = sqrtKappa * sg * max(clipResponse(bLevel[i] / sg), 1e-3);
+        return sqrt(bWeight[i]) * (log(bSigma[i]) - log(m));
+    }
+    int j = i - nBins;
+    return sqrt(aWeight[j]) * 0.5 * (log(aLevel[j] / aRatio[j]) - log(sqrt(a * aLevel[j] + b)));
+}
+float cost(float la, float lb, float sqrtKappa) {
+    float c = 0.0;
+    for (int i = 0; i < nBins + nAnchors; i++) {
+        float r = residual(i, la, lb, sqrtKappa);
+        c += r * r;
+    }
+    return c;
+}
+
+void main() {
+    uint li = gl_LocalInvocationIndex;
+    uint n = p.t.x;
+    if (li == 0u) sValid = n >= 64u;
+    // 1. tiles without the lens shading (level and sigma of the sensor values)
+    for (uint i = li; i < n; i += 256u) {
+        vec4 t = tiles[i];
+        vec2 centre = (vec2(float((i % p.t.y) * p.t.z), float((i / p.t.y) * p.t.z)) + 0.5) * 32.0;
+        float g = greenGain(centre);
+        work[i] = vec4(t.x / g, t.y / g, t.z, -1.0);
+    }
+    memoryBarrierBuffer();
+    barrier();
+    if (!sValid) return;
+
+    // 2. level range: 2nd and 98th percentiles of the tile levels (ranks lo/hi of each, interpolated like the host quantile)
+    float pos02 = 0.02 * float(n - 1u), pos98 = 0.98 * float(n - 1u);
+    if (li < 4u) {
+        float pos = li < 2u ? pos02 : pos98;
+        uint lo = uint(floor(pos));
+        sRank[li] = (li & 1u) == 0u ? lo : min(lo + 1u, n - 1u);
+        sLo[li] = 0u;
+        sHi[li] = 0xffffffffu;
+    }
+    barrier();
+    for (int round = 0; round < 32; round++) {
+        if (li < 4u) { sMid[li] = sLo[li] + (sHi[li] - sLo[li]) / 2u; sCnt[li] = 0u; }
+        barrier();
+        uint c0 = 0u, c1 = 0u, c2 = 0u, c3 = 0u;
+        for (uint i = li; i < n; i += 256u) {
+            uint k = orderKey(work[i].x);
+            c0 += k <= sMid[0] ? 1u : 0u;
+            c1 += k <= sMid[1] ? 1u : 0u;
+            c2 += k <= sMid[2] ? 1u : 0u;
+            c3 += k <= sMid[3] ? 1u : 0u;
+        }
+        atomicAdd(sCnt[0], c0);
+        atomicAdd(sCnt[1], c1);
+        atomicAdd(sCnt[2], c2);
+        atomicAdd(sCnt[3], c3);
+        barrier();
+        if (li < 4u) {
+            if (sCnt[li] >= sRank[li] + 1u) sHi[li] = sMid[li]; else sLo[li] = sMid[li] + 1u;
+        }
+        barrier();
+    }
+    if (li == 0u) {
+        float q02a = fromKey(sLo[0]), q02b = fromKey(sLo[1]), q98a = fromKey(sLo[2]), q98b = fromKey(sLo[3]);
+        float q02 = q02a + (q02b - q02a) * (pos02 - floor(pos02)), q98 = q98a + (q98b - q98a) * (pos98 - floor(pos98));
+        float lo0 = max(kLowestLevel, q02), hi0 = min(0.5, q98);
+        sValid = hi0 > lo0;
+        for (int k = 0; k <= kBins; k++) sEdge[k] = lo0 * pow(hi0 / lo0, float(k) / float(kBins));
+    }
+    if (li < uint(kBins)) sN[li] = 0u;
+    barrier();
+    if (!sValid) return;
+
+    // 3. level bins (log spaced) and their tile counts
+    for (uint i = li; i < n; i += 256u) {
+        float level = work[i].x;
+        int bin = -1;
+        for (int k = 0; k < kBins; k++)
+            if (level >= sEdge[k] && level < sEdge[k + 1]) bin = k;
+        work[i].w = float(bin);
+        if (bin >= 0) atomicAdd(sN[bin], 1u);
+    }
+    memoryBarrierBuffer();
+    barrier();
+    // 4. per bin: 15th percentile of the tile sigma and median zero fraction (selection 4k + 0/1: sigma ranks, 2/3: zero-fraction ranks)
+    if (li < uint(kMaxSel)) {
+        uint k = li / 4u, j = li % 4u, cnt = max(sN[k], 1u);
+        float pos = (j < 2u ? 0.15 : 0.5) * float(cnt - 1u);
+        uint lo = uint(floor(pos));
+        sRank[li] = (j & 1u) == 0u ? lo : min(lo + 1u, cnt - 1u);
+        sLo[li] = 0u;
+        sHi[li] = 0xffffffffu;
+    }
+    barrier();
+    for (int round = 0; round < 32; round++) {
+        if (li < uint(kMaxSel)) { sMid[li] = sLo[li] + (sHi[li] - sLo[li]) / 2u; sCnt[li] = 0u; }
+        barrier();
+        for (uint i = li; i < n; i += 256u) {
+            vec4 w = work[i];
+            if (w.w < 0.0) continue;
+            uint s = uint(w.w) * 4u;
+            uint ks = orderKey(w.y), kz = orderKey(w.z);
+            if (ks <= sMid[s]) atomicAdd(sCnt[s], 1u);
+            if (ks <= sMid[s + 1u]) atomicAdd(sCnt[s + 1u], 1u);
+            if (kz <= sMid[s + 2u]) atomicAdd(sCnt[s + 2u], 1u);
+            if (kz <= sMid[s + 3u]) atomicAdd(sCnt[s + 3u], 1u);
+        }
+        barrier();
+        if (li < uint(kMaxSel)) {
+            if (sCnt[li] >= sRank[li] + 1u) sHi[li] = sMid[li]; else sLo[li] = sMid[li] + 1u;
+        }
+        barrier();
+    }
+    if (li == 0u) {
+        int nb = 0, na = 0;
+        for (int k = 0; k < kBins; k++) {
+            uint cnt = sN[k];
+            if (cnt < 8u) continue;
+            float ps = 0.15 * float(cnt - 1u), pz = 0.5 * float(cnt - 1u);
+            float s0 = fromKey(sLo[4 * k]), s1 = fromKey(sLo[4 * k + 1]), z0 = fromKey(sLo[4 * k + 2]), z1 = fromKey(sLo[4 * k + 3]);
+            float s = s0 + (s1 - s0) * (ps - floor(ps)), zm = z0 + (z1 - z0) * (pz - floor(pz));
+            float mid = sqrt(sEdge[k] * sEdge[k + 1]);
+            if (s > 0.0) { bLevel[nb] = mid; bSigma[nb] = s; bWeight[nb] = float(cnt); nb++; }
+            if (zm >= 0.03 && zm <= 0.45) { aLevel[na] = mid; aRatio[na] = zeroToRatio(zm); aWeight[na] = float(cnt); na++; }
+        }
+        nBins = nb;
+        nAnchors = na;
+        sValid = nb >= 3;
+    }
+    barrier();
+    if (!sValid) return;
+
+    // 5. Levenberg-Marquardt on (log a, log b) from three starting values of b, one per thread
+    if (li < 3u) {
+        float sqrtKappa = sqrt(p.f.x);
+        float la = log(0.005), lb = log(li == 0u ? 1e-5 : (li == 1u ? 1e-4 : 1e-3)), lambda = 1e-2;
+        float c = cost(la, lb, sqrtKappa);
+        const float h = 1e-3;
+        for (int it = 0; it < 80; it++) {
+            float j00 = 0.0, j01 = 0.0, j11 = 0.0, r0s = 0.0, r1s = 0.0;
+            for (int i = 0; i < nBins + nAnchors; i++) {
+                float r0 = residual(i, la, lb, sqrtKappa);
+                float d0 = (residual(i, la + h, lb, sqrtKappa) - r0) / h, d1 = (residual(i, la, lb + h, sqrtKappa) - r0) / h;
+                j00 += d0 * d0;
+                j01 += d0 * d1;
+                j11 += d1 * d1;
+                r0s += d0 * r0;
+                r1s += d1 * r0;
+            }
+            bool improved = false;
+            for (int tryk = 0; tryk < 8; tryk++) {
+                float a00 = j00 * (1.0 + lambda), a11 = j11 * (1.0 + lambda), det = a00 * a11 - j01 * j01;
+                if (abs(det) < 1e-18) break;
+                float d0 = -(a11 * r0s - j01 * r1s) / det, d1 = -(-j01 * r0s + a00 * r1s) / det;
+                float nla = clamp(la + d0, -12.0, 0.0), nlb = clamp(lb + d1, -20.0, -3.0);
+                float nc = cost(nla, nlb, sqrtKappa);
+                if (nc < c) {
+                    la = nla;
+                    lb = nlb;
+                    c = nc;
+                    lambda = max(lambda * 0.3, 1e-6);
+                    improved = true;
+                    break;
+                }
+                lambda *= 4.0;
+            }
+            if (!improved) break;
+        }
+        rCost[li] = c;
+        rA[li] = la;
+        rB[li] = lb;
+    }
+    barrier();
+    if (li == 0u) {
+        int best = 0;
+        for (int k = 1; k < 3; k++)
+            if (rCost[k] < rCost[best]) best = k;
+        noiseModel = vec4(exp(rA[best]), exp(rB[best]), 1.0, 1.0);
+    }
+}

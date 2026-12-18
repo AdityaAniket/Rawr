@@ -1,0 +1,41 @@
+#version 450
+// Shrinkage of one a-trous detail layer with a locally adaptive Wiener gain: the band noise is known (measured table), so the local signal
+// energy follows from the mean energy of the neighbouring coefficients. Noise is isolated; real colour is clustered, so it keeps its gain.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0, rg16f) readonly uniform image2D detailImg;   // chroma detail layer (U', V')
+layout(set = 0, binding = 1, rgba16f) uniform image2D accumImg;           // xy: kept detail so far; z: noisy half-resolution Y' (kept as is)
+layout(set = 0, binding = 2, rgba16f) readonly uniform image2D coarseImg;
+layout(set = 0, binding = 3, rgba16f) writeonly uniform image2D resultImg; // last scale: the plane this scale's a-trous pass has just read
+#include "chroma_common.glsl"
+void main() {
+    ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 hd = ivec2(p.dim.zw);
+    if (c.x >= hd.x || c.y >= hd.y) return;
+    int s = int(p.ctl.x);
+    int step = max(1, (1 << s) / 2);
+    vec2 sig = vec2(kSigU[s], kSigV[s]);
+    if (p.mrg.x > 0.5) sig *= vec2(kMrgU[s], kMrgV[s]);
+    float kk = p.prm.x * (s >= 2 ? p.lum.y : 1.0);  // coarse bands (>= 8 px at half resolution) get their own, stronger threshold
+    // coarse bands discarded (threshold >= 100 noise units): their gain is zero, nothing to estimate
+    vec2 amt = vec2(0.0);
+    if (!(s >= 2 && p.lum.y >= 100.0)) {
+        vec2 d0 = imageLoad(detailImg, c).xy;
+        float n = 0.0, wsum = 0.0;
+        for (int j = -2; j <= 2; j++)
+            for (int i = -2; i <= 2; i++) {
+                vec2 d = imageLoad(detailImg, clamp(c + ivec2(i, j) * step, ivec2(0), hd - 1)).xy / sig;
+                float w = (abs(i) == 2 || abs(j) == 2) ? 1.0 : ((i == 0 && j == 0) ? 3.0 : 2.0);
+                n += w * 0.5 * dot(d, d);
+                wsum += w;
+            }
+        n /= wsum;  // 1 for pure noise
+        amt = max(0.0, 1.0 - kk * kk / max(n, 1e-6)) * d0;
+    }
+    vec4 acc = imageLoad(accumImg, c);
+    vec2 total = acc.xy + amt;
+    if (p.ctl.y != 0u) {
+        imageStore(resultImg, c, vec4(imageLoad(coarseImg, c).xyz + vec3(total, 0.0), 0.0));  // z: smooth half-resolution Y' (luma bands not denoised)
+    } else {
+        imageStore(accumImg, c, vec4(total, acc.z, 0.0));
+    }
+}

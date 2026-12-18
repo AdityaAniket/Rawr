@@ -1,0 +1,19 @@
+#version 450
+// Fine-detail pass 1: square-root luma of the strip's context rows into a luma plane, four horizontal pixels per
+// texel (pixels past the right edge repeat the last one), so the main pass can read neighbours while it writes the
+// image in place.
+layout(local_size_x = 16, local_size_y = 16) in;
+#include "fd_common.glsl"
+
+float lumaAt(int x, int y) {
+    return sqrt(max(dot(imageLoad(rgbImage, ivec2(min(x, pc.size.x - 1), y)).rgb, pc.lumaWeights.rgb), 1e-6));
+}
+
+void main() {
+    const ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    const int y = t.y + pc.ctx.x;
+    if (t.x * 4 >= pc.size.x || y >= pc.ctx.y) return;
+    const int x = t.x * 4;
+    imageStore(lumaPlane[pc.plane], ivec2(t.x, t.y),
+               vec4(lumaAt(x, y), lumaAt(x + 1, y), lumaAt(x + 2, y), lumaAt(x + 3, y)));
+}

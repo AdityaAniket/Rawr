@@ -1,0 +1,75 @@
+#version 450
+
+// Tiled VST precondition + Y0U0V0 conversion for production stills.
+// Reads the full-frame pre-WB linear source image (clamped global reads give
+// exact tile halos, including DT edge behavior at frame borders) and writes
+// the extended tile buffer. The Y0U0V0 matrix already folds
+// strength/compensate_strength scaling (host-side, like process_wavelets).
+
+#ifndef LOCAL_X
+#define LOCAL_X 16
+#endif
+#ifndef LOCAL_Y
+#define LOCAL_Y 16
+#endif
+
+layout(local_size_x = LOCAL_X, local_size_y = LOCAL_Y) in;
+
+layout(set = 0, binding = 0, rgba16f) readonly uniform image2D srcImage;
+layout(set = 0, binding = 1, rgba16f) writeonly uniform image2D tileImage;
+// Lens-shading gains the source carries (R, G_even, G_odd, B per map cell); read only when lscW >= 2.
+layout(set = 0, binding = 2, std430) readonly buffer Shading { vec4 gains[]; } lsc;
+
+layout(push_constant) uniform Parameters {
+    uint srcW;
+    uint srcH;
+    int originX; // extended-tile origin in source pixels (may be < 0, clamped)
+    int originY;
+    uint tileE; // extended tile extent (square)
+    float a; // a_green * compensate_p
+    float p0;
+    float p1;
+    float p2;
+    float b; // b_green
+    float b2; // Rawr 17U fork: second noise part's b above threshold (0 threshold = off)
+    float threshold;
+    uint lscW; // lens-shading map size, 0: none (the source is divided by its gain: the model holds unshaded)
+    uint lscH;
+    mat3 toYuv; // WB-adaptive, strength-scaled, GLSL column order
+}
+p;
+
+// Lens-shading gain of pixel q (R, mean of the greens, B): bilinear over a map spanning the whole image, the sampling of
+// the multiframe output's prepare_rgb.comp (gainAt), which applied it.
+vec3 shadingGain(ivec2 q, uvec2 img) {
+    vec2 xy = vec2(q) / max(vec2(img) - 1.0, vec2(1.0)) * vec2(p.lscW - 1u, p.lscH - 1u);
+    ivec2 lo = ivec2(floor(xy)), hi = min(lo + 1, ivec2(p.lscW, p.lscH) - 1);
+    vec2 f = fract(xy);
+    vec4 a = mix(lsc.gains[lo.y * int(p.lscW) + lo.x], lsc.gains[lo.y * int(p.lscW) + hi.x], f.x);
+    vec4 b = mix(lsc.gains[hi.y * int(p.lscW) + lo.x], lsc.gains[hi.y * int(p.lscW) + hi.x], f.x);
+    vec4 g = mix(a, b, f.y);
+    return max(vec3(g.r, 0.5 * (g.g + g.b), g.a), vec3(1e-3));
+}
+
+void main() {
+    uint lx = gl_GlobalInvocationID.x;
+    uint ly = gl_GlobalInvocationID.y;
+    if (lx >= p.tileE || ly >= p.tileE) return;
+    ivec2 q = ivec2(p.originX + int(lx), p.originY + int(ly));
+    q.x = clamp(q.x, 0, int(p.srcW) - 1);
+    q.y = clamp(q.y, 0, int(p.srcH) - 1);
+    vec3 rgb = imageLoad(srcImage, q).rgb;
+    if (p.lscW >= 2u) rgb /= shadingGain(q, uvec2(p.srcW, p.srcH));
+    vec3 pv = vec3(p.p0, p.p1, p.p2);
+    vec3 expon = 1.0 - pv * 0.5;
+    vec3 scale = 2.0 / ((2.0 - pv) * sqrt(p.a));
+    vec3 tmp = pow(max(rgb + p.b, vec3(0.0)), expon) * scale;
+    if (p.threshold > 0.0) {
+        // Second noise part from the threshold up, offset so the transform is continuous there.
+        vec3 offset = (pow(vec3(p.threshold + p.b), expon) - pow(vec3(p.threshold + p.b2), expon)) * scale;
+        vec3 high = pow(max(rgb + p.b2, vec3(0.0)), expon) * scale + offset;
+        tmp = mix(tmp, high, step(vec3(p.threshold), rgb));
+    }
+    vec3 yuv = p.toYuv * tmp;
+    imageStore(tileImage, ivec2(lx, ly), vec4(yuv, 0.0));
+}

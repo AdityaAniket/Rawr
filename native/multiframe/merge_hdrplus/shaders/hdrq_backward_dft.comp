@@ -1,0 +1,45 @@
+#version 450
+// Port of hdr-plus-swift backward_dft (8x8 tiles): inverse transform of the
+// merged spectrum, normalized by frame count * 64 (the sum of N pairwise
+// merges becomes their mean). One 8x8 workgroup per tile.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, rgba16f) readonly uniform image2D ft;
+layout(set = 0, binding = 1, rgba32f) writeonly uniform image2D dst;
+layout(set = 0, binding = 2, rgba16f) readonly uniform image2D refFt;  // the running merge holds the sum less frames x this
+layout(push_constant) uniform P {
+    ivec2 tiles;
+    float frames;
+    float scale;  // storage scale of the spectra (see hdrq_forward_dft.glsl)
+} p;
+
+const float C8[8] = float[8](1.0, 0.70710678118, 0.0, -0.70710678118, -1.0, -0.70710678118, 0.0, 0.70710678118);  // cos 2 pi k / 8
+const float S8[8] = float[8](0.0, 0.70710678118, 1.0, 0.70710678118, 0.0, -0.70710678118, -1.0, -0.70710678118);  // sin 2 pi k / 8
+shared vec4 tmpRe[8][8];  // [dn][dm]
+shared vec4 tmpIm[8][8];
+
+void main() {
+    ivec2 t = ivec2(gl_WorkGroupID.xy);
+    if (any(greaterThanEqual(t, p.tiles))) return;
+    int dm = int(gl_LocalInvocationID.x), dn = int(gl_LocalInvocationID.y);
+    ivec2 t0 = t * 8;
+    // Row-wise (x) transform.
+    vec4 re = vec4(0.0), im = vec4(0.0);
+    for (int dx = 0; dx < 8; ++dx) {
+        float c = C8[(dm * dx) & 7], s = S8[(dm * dx) & 7];
+        ivec2 x = ivec2(2 * (t0.x + dx), t0.y + dn);
+        vec4 dRe = p.frames * imageLoad(refFt, x) + imageLoad(ft, x);
+        vec4 dIm = p.frames * imageLoad(refFt, x + ivec2(1, 0)) + imageLoad(ft, x + ivec2(1, 0));
+        re += c * dRe - s * dIm;
+        im += s * dRe + c * dIm;
+    }
+    tmpRe[dn][dm] = re;
+    tmpIm[dn][dm] = im;
+    barrier();
+    // Column-wise (y) transform, real part only.
+    re = vec4(0.0);
+    for (int dy = 0; dy < 8; ++dy) {
+        float c = C8[(dn * dy) & 7], s = S8[(dn * dy) & 7];
+        re += c * tmpRe[dy][dm] - s * tmpIm[dy][dm];
+    }
+    imageStore(dst, t0 + ivec2(dm, dn), re / (p.frames * 64.0 * p.scale));
+}

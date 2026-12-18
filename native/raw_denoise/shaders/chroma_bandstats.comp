@@ -1,0 +1,47 @@
+#version 450
+// Noise statistics of one a-trous detail band: per 16x16 tile of the half-resolution plane, the robust sigma (MAD x 1.4826) of the U' and V' detail coefficients.
+// Used to measure the noise level of a multiframe merge in the chroma domain. One output pixel per measured tile: (sigmaU, sigmaV). Only every
+// stride-th tile (in x and y) is measured: the level needs a low quantile over a few thousand tiles, not all of them.
+// U' and V' are sorted together (one bitonic network over two shared arrays): half the barriers of two separate sorts.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0, rg16f) readonly uniform image2D detailImg;
+layout(set = 0, binding = 1, std430) writeonly buffer TileOut { vec4 tileOut[]; };
+// v: plane size, tile column offset in the output (band), plane-local row of the first measured tile row;
+// t.x: output tile row of the first measured tile row, t.y: tiles per output row (per band), t.z: tile stride
+layout(push_constant) uniform P { uvec4 v; uvec4 t; } p;
+shared float su[256], sv[256];
+void sortBoth(uint i) {
+    for (uint k = 2u; k <= 256u; k <<= 1u)
+        for (uint j = k >> 1u; j > 0u; j >>= 1u) {
+            uint l = i ^ j;
+            if (l > i) {
+                bool up = (i & k) == 0u;
+                float a = su[i], b = su[l];
+                if ((a > b) == up) { su[i] = b; su[l] = a; }
+                float c = sv[i], d = sv[l];
+                if ((c > d) == up) { sv[i] = d; sv[l] = c; }
+            }
+            barrier();
+        }
+}
+void main() {
+    uint i = gl_LocalInvocationIndex;
+    uint stride = max(p.t.z, 1u);
+    ivec2 tile = ivec2(gl_WorkGroupID.xy) * int(stride);
+    ivec2 q = clamp(tile * 16 + ivec2(0, int(p.v.w)) + ivec2(i % 16u, i / 16u), ivec2(0), ivec2(p.v.xy) - 1);
+    vec2 d = imageLoad(detailImg, q).xy;
+    su[i] = d.x;
+    sv[i] = d.y;
+    barrier();
+    sortBoth(i);
+    vec2 med = vec2(0.5 * (su[127] + su[128]), 0.5 * (sv[127] + sv[128]));
+    barrier();
+    su[i] = abs(d.x - med.x);
+    sv[i] = abs(d.y - med.y);
+    barrier();
+    sortBoth(i);
+    if (i == 0u) {
+        vec2 mad = vec2(0.5 * (su[127] + su[128]), 0.5 * (sv[127] + sv[128]));
+        tileOut[(p.t.x + gl_WorkGroupID.y) * (2u * p.t.y) + gl_WorkGroupID.x + p.v.z] = vec4(1.4826 * mad, 0.0, 0.0);
+    }
+}
