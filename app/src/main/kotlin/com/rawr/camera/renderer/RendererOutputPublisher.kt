@@ -31,6 +31,9 @@ internal class RendererOutputPublisher(private val context: Context) {
             if (takenMillis != null) put(MediaStore.Images.Media.DATE_TAKEN, takenMillis)
             put(MediaStore.Images.Media.IS_PENDING, 0)
         }, null, null) > 0) { "JPEG publication failed" }
+        // Rawr 17U fork: the photo frame on what the Renderer develops (LOFIC photos come this way too). The look is
+        // the Renderer's own and is not known here, so the frame's look line stays empty.
+        com.rawr.camera.frame.PhotoFrames.onPublished(context, uri, 97, "", merged = true)
     }
     fun delete(uri: Uri) { context.contentResolver.delete(uri, null, null) }
 }

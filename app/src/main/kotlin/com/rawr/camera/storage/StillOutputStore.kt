@@ -84,8 +84,7 @@ class StillOutputStore(
     // them). Consulted before any provider open attempt.
     private val quarantinedThisLaunch = mutableSetOf<String>()
     private val orphanNames by lazy { journal.names() }
-    private val lastNameSecond = java.util.concurrent.atomic.AtomicLong(0)
-    private val sameSecondCount = java.util.concurrent.atomic.AtomicInteger(0)
+    private val lastNameTimestamp = java.util.concurrent.atomic.AtomicLong(0)
     private val pending = ConcurrentHashMap<Long, PendingCapture>()
 
     fun prepare(
@@ -100,7 +99,8 @@ class StillOutputStore(
         pngOutput: Boolean = false
     ): PreparedCapture? {
         val base = captureBaseName(wallClockMillis) + CaptureFileNames.takeStillSuffix()  // Rawr 17U fork: PANO / BRACKET tags
-        val destination = CaptureSaveLocation.fromId(saveLocationId)
+        val destination = CaptureFileNames.stillFolder?.let { CaptureSaveLocation(it, hidden = true) }
+            ?: CaptureSaveLocation.fromId(saveLocationId)
         require(dngEnabled || jpegEnabled)
         val multiframe = multiframeFrames >= 2
         val conditional = !dngEnabled && jpegEnabled && filmFallback
@@ -112,8 +112,8 @@ class StillOutputStore(
             PreparedCapture(
                 dng = if ((!multiframe && (dngEnabled || conditional)) || (multiframe && dngEnabled && saveBaseDng))
                     target("${base}${if (multiframe) "_base" else ""}_raw.dng", "image/x-adobe-dng") else null,
-                mergedDng = if (multiframe && (dngEnabled || conditional)) target("${base}_raw.dng", "image/x-adobe-dng") else null,
-                jpeg = if (jpegEnabled) target("$base.${if (pngOutput) "png" else "jpg"}", if (pngOutput) "image/png" else "image/jpeg") else null,
+                mergedDng = if (multiframe && (dngEnabled || conditional)) target("${base}${suffix}_raw.dng", "image/x-adobe-dng") else null,
+                jpeg = if (jpegEnabled) target("$base$suffix.${if (pngOutput) "png" else "jpg"}", if (pngOutput) "image/png" else "image/jpeg") else null,
                 jobName = "$base.dng", multiframe = multiframe, conditionalDng = conditional,
                 capturedAt = wallClockMillis, recipe = recipe
             )
@@ -406,22 +406,27 @@ class StillOutputStore(
     }
 
     private fun captureBaseName(wallClockMillis: Long): String {
-        val sec = wallClockMillis / 1000L
-        val seq = synchronized(this) {
-            if (lastNameSecond.get() == sec) {
-                sameSecondCount.incrementAndGet()
-            } else {
-                lastNameSecond.set(sec)
-                sameSecondCount.set(0)
-                0
-            }
-        }
-        val base = CaptureFileNames.baseName(sec * 1000L)
-        return if (seq == 0) base else "${base}_$seq"
+        val uniqueMillis = lastNameTimestamp.updateAndGet { previous -> maxOf(wallClockMillis, previous + 1) }
+        return CaptureFileNames.baseName(uniqueMillis)
     }
 
     private fun prepareFile(displayName: String, mimeType: String, destination: CaptureSaveLocation): PreparedFile? {
         val resolver = context.contentResolver
+        if (destination.hidden) {
+            // Not an image row: a plain file in Documents, out of every gallery.
+            val values = ContentValues().apply {
+                put(MediaStore.Files.FileColumns.DISPLAY_NAME, displayName)
+                put(MediaStore.Files.FileColumns.MIME_TYPE, "application/octet-stream")
+                put(MediaStore.Files.FileColumns.RELATIVE_PATH, destination.relativePath.trimEnd('/') + "/")
+                put(MediaStore.Files.FileColumns.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Files.getContentUri("external"), values) ?: return null
+            val pfd = resolver.openFileDescriptor(uri, "w") ?: run {
+                deleteUri(uri)
+                return null
+            }
+            return PreparedFile(uri, pfd.detachFd(), displayName)
+        }
         val treeUri = destination.treeUri?.toUri()
         val mediaUri =
             if (destination.relativePath.isEmpty()) {

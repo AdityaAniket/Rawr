@@ -1,0 +1,35 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Reduced-resolution filter (ours): fast guided upsample (He & Sun 2015) of the
+// base-level fit, evaluated at the full-resolution log luminance; the gain
+// 2^(a u + b) is applied to RGB in place.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(binding = 7, rgba16f) uniform image2D target;
+layout(binding = 11, rgba16f) uniform image2D target2;  // LLF_TARGET2
+#include "llf_common.glsl"
+
+void main() {
+    LlfLevel s = lv[pc.base];
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (q.x >= int(pc.width) || q.y >= int(pc.height)) return;
+    // Base-level texel centres sit at full-res (x + 0.5) * 2^base - 0.5.
+    vec2 f = (vec2(q) + 0.5) / float(1u << pc.base) - 0.5;
+    ivec2 b0 = ivec2(floor(f));
+    vec2 t = f - vec2(b0);
+    ivec2 lim = ivec2(s.w, s.h) - 1;
+    ivec2 p0 = clamp(b0, ivec2(0), lim), p1 = clamp(b0 + 1, ivec2(0), lim);
+    vec2 c00 = C[uint(p0.y) * s.w + uint(p0.x)], c10 = C[uint(p0.y) * s.w + uint(p1.x)];
+    vec2 c01 = C[uint(p1.y) * s.w + uint(p0.x)], c11 = C[uint(p1.y) * s.w + uint(p1.x)];
+    vec2 ab = mix(mix(c00, c10, t.x), mix(c01, c11, t.x), t.y);
+    uint i = uint(q.y) * pc.width + uint(q.x);
+    float gain = exp2(ab.x * G[i] + ab.y);
+    vec4 px = imageLoad(target, q);
+    float tr;
+    imageStore(target, q, vec4(llfPixelT(px.rgb, q, tr) * gain, px.a));
+    if ((pc.flags & LLF_TARGET2) != 0u) {  // same gain; dehazed with the first target's transmission
+        vec4 p2 = imageLoad(target2, q);
+        vec3 rgb = pc.dhzStrength > 0.0 ? dhzRecoverWith(p2.rgb, tr, pc.luma.w, dhz.A.rgb) : p2.rgb;
+        imageStore(target2, q, vec4(rgb * gain, p2.a));
+    }
+    if ((pc.flags & LLF_DEBUG) != 0u) dbg[i] = gain;
+}

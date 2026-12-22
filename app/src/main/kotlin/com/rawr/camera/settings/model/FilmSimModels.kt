@@ -622,16 +622,32 @@ object FilmStocks {
         "Ektar 100", "Portra 160", "Portra 400", "Portra 800", "Portra 800 +1",
         "Portra 800 +2", "Gold 200", "Ultramax 400", "Vision3 50D", "Vision3 250D",
         "Verita 200D", "Vision3 200T", "Vision3 500T", "Pro 400H", "C200", "Xtra 400",
-        "Ektachrome 100", "Kodachrome 64", "Velvia 100", "Provia 100F"
+        "Ektachrome 100", "Kodachrome 64", "Velvia 100", "Provia 100F",
+        // Rawr 17U fork: stocks from FLX Film Lab (Felix Jablonka, CC BY-SA 4.0), built from the makers' data sheets.
+        "Centuria 100", "Centuria 1600", "Impresa 50", "Optima II 100", "Portrait XPS 160",
+        "Kodachrome 25",
+        "Tri-X 400", "Tri-X 400 +2", "T-Max 100", "T-Max P3200", "Double-X 5222",
+        "HP5 Plus 400", "FP4 Plus 125", "Pan F Plus 50", "Delta 100", "Delta 400", "Delta 3200", "Ortho Plus 80",
+        "Acros 100 II", "Neopan 1600", "APX 25", "APX 100", "APX 400",
+        "Polaroid 553", "Polapan Pro 100"
     )
     val papers: List<String> = listOf(
         "Endura Premier", "Ultra Endura", "Ektacolor Edge", "Supra Endura",
-        "Portra Endura", "Crystal Archive II", "2383 Print", "2393 Print"
+        "Portra Endura", "Crystal Archive II", "2383 Print", "2393 Print",
+        // Rawr 17U fork: black-and-white papers and print film from FLX Film Lab.
+        "Multigrade RC", "Multigrade FB", "2302 Print"
     )
     val spectralMethods: List<String> = listOf("Hanatos 2025", "Mallett 2019", "Hanatos 2026")
     // Reversal (positive) stocks: Ektachrome 100, Kodachrome 64, Velvia 100,
     // Provia 100F. Must match profile `type` fields (checked in review).
-    val positiveFilmIndices: Set<Int> = setOf(16, 17, 18, 19)
+    val positiveFilmIndices: Set<Int> = setOf(16, 17, 18, 19, 25, 43, 44)
+    // Rawr 17U fork: black-and-white films (Polaroid 553 and Polapan Pro 100 are instant positives) and
+    // the black-and-white papers they print on (Multigrade RC, Multigrade FB, and 2302 by hand).
+    val bwFilmIndices: Set<Int> = (26..44).toSet()
+    val bwPaperIndices: Set<Int> = setOf(8, 9, 10)
+    const val BW_DEFAULT_PAPER = 8
+    const val PRINT_2302_PAPER = 10
+    const val COLOR_DEFAULT_PAPER = 4
     val processes: List<String> = listOf("Print simulation", "Scan negative")
     val pushPullModes: List<String> = listOf("Standard", "Experimental")
     val filmFormats: List<String> = listOf(
@@ -669,14 +685,21 @@ data class FilmPreset(
  * Null id = Custom (no origin).
  */
 fun SettingsValues.selectedFilmPreset(): FilmPreset? {
-    val id = selectedFilmPresetId ?: return null
+    val id = filmPresetId() ?: return null
     return (FilmFactoryPresets.all + filmPresets).firstOrNull { it.id == id }
 }
 
 fun SettingsValues.isFilmPresetModified(): Boolean {
     val base = selectedFilmPreset() ?: return false
-    return filmSimLook != base.look
+    return filmValues() != base.look
 }
+
+/**
+ * What "unchanged" means for a film control: the selected preset's own value (the look Revert
+ * restores), or the catalog default when no preset is selected (Custom).
+ */
+fun SettingsValues.filmNumericBase(parameter: FilmSimNumericParameter): Float =
+    selectedFilmPreset()?.look?.numericValue(parameter) ?: FilmSimSpecs.forParameter(parameter).defaultValue
 
 fun SettingsValues.isUserFilmPreset(id: String): Boolean =
     filmPresets.any { it.id == id }
@@ -694,7 +717,29 @@ object FilmFactoryPresets {
         FilmPreset(
             "velvia", "Velvia Vivid",
             baseLook.copy(film = 18, filmExposureEv = -0.2f, printGamma = 1.15f, process = 1)
-        )
+        ),
+        // Plain stocks: each stock with its upstream default paper, workflow and DIR coupling
+        // matrix, and nothing else (no grain, halation, diffusion or scanner). Portra 400 on
+        // Portra Endura is the first preset above.
+        FilmPreset("stock_ektar_100", "Ektar 100", baseLook.copy(film = 0, paper = 4)),
+        FilmPreset("stock_portra_160", "Portra 160", baseLook.copy(film = 1, paper = 4)),
+        FilmPreset("stock_portra_800", "Portra 800", baseLook.copy(film = 3, paper = 4)),
+        FilmPreset("stock_portra_800_1", "Portra 800 +1", baseLook.copy(film = 4, paper = 4)),
+        FilmPreset("stock_portra_800_2", "Portra 800 +2", baseLook.copy(film = 5, paper = 4)),
+        FilmPreset("stock_gold_200", "Gold 200", baseLook.copy(film = 6, paper = 4)),
+        FilmPreset("stock_ultramax_400", "Ultramax 400", baseLook.copy(film = 7, paper = 4)),
+        FilmPreset("stock_vision3_50d", "Vision3 50D", baseLook.copy(film = 8, paper = 6)),
+        FilmPreset("stock_vision3_250d", "Vision3 250D", baseLook.copy(film = 9, paper = 6)),
+        FilmPreset("stock_verita_200d", "Verita 200D", baseLook.copy(film = 10, paper = 6)),
+        FilmPreset("stock_vision3_200t", "Vision3 200T", baseLook.copy(film = 11, paper = 6)),
+        FilmPreset("stock_vision3_500t", "Vision3 500T", baseLook.copy(film = 12, paper = 6)),
+        FilmPreset("stock_pro_400h", "Pro 400H", baseLook.copy(film = 13, paper = 5)),
+        FilmPreset("stock_c200", "C200", baseLook.copy(film = 14, paper = 5)),
+        FilmPreset("stock_xtra_400", "Xtra 400", baseLook.copy(film = 15, paper = 5)),
+        FilmPreset("stock_ektachrome_100", "Ektachrome 100", baseLook.copy(film = 16, paper = 3, process = 1, dirCouplersGammaSameLayerR = 0.12f, dirCouplersGammaSameLayerG = 0.08f, dirCouplersGammaSameLayerB = 0.06f, dirCouplersGammaRToG = 0.12f, dirCouplersGammaRToB = 0.06f, dirCouplersGammaGToR = 0.08f, dirCouplersGammaGToB = 0.06f, dirCouplersGammaBToR = 0.06f, dirCouplersGammaBToG = 0.06f)),
+        FilmPreset("stock_kodachrome_64", "Kodachrome 64", baseLook.copy(film = 17, paper = 3, process = 1, dirCouplersGammaSameLayerR = 0.12f, dirCouplersGammaSameLayerG = 0.08f, dirCouplersGammaSameLayerB = 0.06f, dirCouplersGammaRToG = 0.12f, dirCouplersGammaRToB = 0.06f, dirCouplersGammaGToR = 0.08f, dirCouplersGammaGToB = 0.06f, dirCouplersGammaBToR = 0.06f, dirCouplersGammaBToG = 0.06f)),
+        FilmPreset("stock_velvia_100", "Velvia 100", baseLook.copy(film = 18, paper = 3, process = 1, dirCouplersGammaSameLayerR = 0.108f, dirCouplersGammaSameLayerG = 0.072f, dirCouplersGammaSameLayerB = 0.054f, dirCouplersGammaRToG = 0.108f, dirCouplersGammaRToB = 0.054f, dirCouplersGammaGToR = 0.072f, dirCouplersGammaGToB = 0.054f, dirCouplersGammaBToR = 0.054f, dirCouplersGammaBToG = 0.054f)),
+        FilmPreset("stock_provia_100f", "Provia 100F", baseLook.copy(film = 19, paper = 3, process = 1, dirCouplersGammaSameLayerR = 0.156f, dirCouplersGammaSameLayerG = 0.104f, dirCouplersGammaSameLayerB = 0.078f, dirCouplersGammaRToG = 0.156f, dirCouplersGammaRToB = 0.078f, dirCouplersGammaGToR = 0.104f, dirCouplersGammaGToB = 0.078f, dirCouplersGammaBToR = 0.078f, dirCouplersGammaBToG = 0.078f)),
     )
 }
 

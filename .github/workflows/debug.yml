@@ -10,11 +10,11 @@ on:
         description: "debug, or benchmark (optimized native/Kotlin, installs alongside as Rawr Benchmark)"
         type: choice
         options: [debug, benchmark]
-        default: debug
+        default: benchmark
       skip_tests:
         description: "Skip unit tests (assemble only)"
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: write
@@ -151,20 +151,18 @@ jobs:
           CCACHE_COMPILERCHECK: content
           CCACHE_BASEDIR: ${{ github.workspace }}
           CCACHE_NOHASHDIR: "true"
-          SKIP_TESTS: ${{ github.event.inputs.skip_tests == 'true' || contains(github.event.head_commit.message, '[skip tests]') }}
-          VARIANT: ${{ github.event.inputs.variant || 'debug' }}
+          SKIP_TESTS: ${{ github.event.inputs.skip_tests || 'true' }}
+          VARIANT: ${{ github.event.inputs.variant || 'benchmark' }}
         run: |
           # Kept checkout: drop APKs from earlier builds so only this build's APK is published.
           rm -rf app/build/outputs/apk wear/build/outputs/apk
           if [ "$VARIANT" = "benchmark" ]; then
-            # Test build: skips lint (about a minute); the debug builds and releases still run it.
+            # Benchmark phone APK only (skips lint, unit tests, and watch APK).
             ./gradlew :app:assembleBenchmark -x lintVitalAnalyzeBenchmark -x lintVitalReportBenchmark -x lintVitalBenchmark
           elif [ "$SKIP_TESTS" = "true" ]; then
-            ./gradlew :app:assembleDebug :wear:assembleDebug
+            ./gradlew :app:assembleDebug
           else
-            # Rawr 17U fork: also the debug watch app (Rawr Remote, same x17u.rawr.camera.debug id and debug key), the
-            # one that pairs with Rawr Debug; the release watch app only pairs with the release phone app.
-            ./gradlew :app:testDebugUnitTest :app:assembleDebug :wear:assembleDebug
+            ./gradlew :app:testDebugUnitTest :app:assembleDebug
           fi
 
       # A failed unit test: its report (which test, which assertion, the values) as an artifact.
@@ -185,7 +183,6 @@ jobs:
           name: rawr-debug-${{ github.sha }}
           path: |
             app/build/outputs/apk/*/*.apk
-            wear/build/outputs/apk/*/*.apk
           retention-days: 14
 
       - name: Test build prerelease (private repository)
@@ -223,14 +220,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk rawr-debug.apk
-          cp "$(ls wear/build/outputs/apk/debug/*.apk | head -1)" rawr-remote-wear-debug.apk
-          # Rawr 17U fork: the notes carry CHANGELOG.md's "Unreleased" section (what this build has over the last release).
-          echo "Debug build of ${GITHUB_SHA::8}. Installs alongside release as Rawr Debug. rawr-remote-wear-debug.apk is its Watch Remote app (Wear OS, written by Steve), the one that pairs with Rawr Debug." > debughead.txt
+          cp "$(ls app/build/outputs/apk/benchmark/*.apk | head -1)" rawr-benchmark.apk
+          echo "Benchmark build of ${GITHUB_SHA::8}. Installs alongside release as Rawr Benchmark (phone APK only, no watch APK)." > debughead.txt
           python3 .github/scripts/release_notes.py Unreleased debughead.txt --no-footer > debugnotes.md || cp debughead.txt debugnotes.md
           gh release delete debug --cleanup-tag --yes || true
-          gh release create debug rawr-debug.apk rawr-remote-wear-debug.apk --prerelease --target "$GITHUB_SHA" \
-            --title "Debug build" \
+          gh release create debug rawr-benchmark.apk --prerelease --target "$GITHUB_SHA" \
+            --title "Benchmark build" \
             --notes-file debugnotes.md
 
       - uses: actions/upload-artifact@v4

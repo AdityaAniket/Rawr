@@ -26,6 +26,12 @@ internal fun LookHubSettings(state: SettingsUiState, dispatch: SettingsDispatch)
     val v = state.values
     SettingsPageContainer(testTag = SettingsTestTags.sectionRoot("LookHub")) {
         SettingsGroup {
+            // Rawr 17U fork: the look engine (rextone, #230) lives in the Image page upstream; the fork navigates by
+            // hubs, so its Looks library is surfaced here when the engine is on.
+            if (v.lookEngineEnabled) {
+                HubRow("Looks", "Build and manage your looks on the capture screen", SettingsSection.Looks, dispatch)
+                SettingDivider()
+            }
             HubRow("Tone & Color", "Tone mapping, look and tone controls", SettingsSection.ImageTone, dispatch)
             SettingDivider()
             ToggleSubmenuRow(

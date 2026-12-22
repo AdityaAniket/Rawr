@@ -114,6 +114,23 @@ inline std::vector<unsigned char> resizePlanes(const unsigned char* src, std::ui
     auto work = [&](std::uint32_t p, std::uint32_t y0, std::uint32_t y1) {
         const unsigned char* plane = src + p * srcRow * srcH;
         unsigned char* dst = out.data() + p * dstRow * dstH;
+        if (p >= 1) {
+            // The gain map's second plane packs the HDR tap's chromaticity as 16-bit values over two bytes (r = c0 |
+            // c1 << 8, g = c2 | c3 << 8). Blending it byte by byte mixes low and high bytes, and restoreHighlightColor
+            // then reads false colour in clipped highlights (digital zoom with Ultra HDR). Nearest texel keeps every
+            // value whole. After apos-fandango's fix of the same fault in his Rawr X14U (aeb2322, Dec 17).
+            for (std::uint32_t y = y0; y < y1; ++y) {
+                const std::uint32_t sy =
+                    std::min<std::uint32_t>(srcH - 1u, std::uint32_t((std::uint64_t(y) * 2u + 1u) * srcH / (2u * dstH)));
+                for (std::uint32_t x = 0; x < dstW; ++x) {
+                    const std::uint32_t sx =
+                        std::min<std::uint32_t>(srcW - 1u, std::uint32_t((std::uint64_t(x) * 2u + 1u) * srcW / (2u * dstW)));
+                    std::memcpy(dst + std::size_t(y) * dstRow + std::size_t(x) * 4u,
+                                plane + std::size_t(sy) * srcRow + std::size_t(sx) * 4u, 4u);
+                }
+            }
+            return;
+        }
         // Horizontally scaled source rows, cached by source row index.
         std::vector<float> cache(4 * dstRow);
         int cached[4] = {-1, -1, -1, -1};

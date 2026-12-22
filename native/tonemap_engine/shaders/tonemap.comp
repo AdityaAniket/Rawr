@@ -83,7 +83,7 @@ layout(binding = 1, rgb10_a2) uniform writeonly image2D outputImage;
 layout(binding = 1, rgba8) uniform writeonly image2D outputImage;
 #endif
 
-// exposureSaturation.x/.w, renderConfig.x and reserved0.yzw, reserved1-2 are unused; the
+// exposureSaturation.x/.w, renderConfig.x and reserved0.yzw, reserved1 are unused; the
 // layout is kept to match TonemapEngine's GpuParameters.
 layout(std140, binding = 2) uniform TonemapGpuParams {
     mat4 cameraToWorking;         // upper-left mat3; mat4 avoids mat3 packing ambiguity
@@ -93,9 +93,9 @@ layout(std140, binding = 2) uniform TonemapGpuParams {
     vec4 renderConfig;            // unused, aePostGainEV, ShadowsUI, MidtonesUI
     vec4 toneControls;            // ContrastUI, HighlightsUI, BlacksUI, WhitesUI
     vec4 gradeLuma;               // user LUT input gamut luma weights
+    uvec4 lookConfig;             // look engine: chain stages before the Look LUT, Look LUT on (last stage)
     vec4 reserved0;               // x: HDR+ Bracketed highlight shoulder (the output scale in EV; 0 = off)
     vec4 reserved1;
-    vec4 reserved2;
     uvec4 extent;                // output width/height, input width/height
     uvec4 lutControl;            // enabled,stageCount,inputGamut,inputTransfer
     uvec4 lutOutput;             // outputGamut,outputTransfer,placement,afterAction(0=direct,1=convert sRGB)
@@ -152,6 +152,71 @@ UL;
 #include "color/cst.glsl"
 #include "color/opendrt.glsl"
 #include "lut/lut3d.glsl"
+#if !RAWR_TONEMAP_RAW_INPUT
+// Look engine (TonemapCreateInfo::lookStage): 0 ordinary engine, 1 look engine, 2 look engine with the
+// per-pixel stage (colour limit A + colour equalizer, binding 8) in front of the look table.
+layout(constant_id = 3) const uint LOOK_ENGINE = 0u;
+const bool LOOK_STAGE = LOOK_ENGINE == 2u;
+#define RAWR_LOOK_STAGE_BINDING 8
+#include "look/look_stage.glsl"
+// Scene-linear AP1 -> linear DaVinci Wide Gamut (the look engine's table space) with the engine's cached matrix.
+vec3 rawrLookToDwg(vec3 ap1) { return P.lutControl.z != RAWR_GAMUT_ACESCG_AP1 ? mat3(P.userInputGamut) * ap1 : ap1; }
+// Look engine tonemap run per pixel after the look table (tonemap/look/LookTonemap.h): 0 none (RAWR NTRL, a LUT
+// or AgX), 1 Sigmoid, 2 filmic rgb, 3 Custom curve, 4 Profile curve. Screen fit data at binding 9, the tonemap's
+// own block at binding 10 (the four blocks alias it; TONEMAPPER picks the one in use).
+layout(constant_id = 4) const uint TONEMAPPER = 0u;
+#include "tonemappers/gamut_mapping.glsl"
+#include "tonemappers/screen_fit.glsl"
+#include "tonemappers/sigmoid.glsl"
+#include "tonemappers/filmic.glsl"
+#include "tonemappers/basecurve.glsl"
+#include "tonemappers/profilecurve.glsl"
+layout(std140, binding = 9) readonly buffer RawrScreenFitBuffer { RawrScreenFit fit[2]; } rawrFitData;
+layout(std140, binding = 10) readonly buffer RawrTmSigmoidBuffer { RawrSigmoid p; } rawrTmSigmoid;
+layout(std140, binding = 10) readonly buffer RawrTmFilmicBuffer { RawrFilmic p[2]; } rawrTmFilmic;
+layout(std140, binding = 10) readonly buffer RawrTmCurveBuffer { RawrBaseCurve p; } rawrTmCurve;
+layout(std430, binding = 10) readonly buffer RawrTmProfileBuffer { RawrProfileCurve p; } rawrTmProfile;
+#define RAWR_BASECURVE rawrTmCurve.p
+#include "tonemappers/basecurve.glsl"
+#define RAWR_PROFILECURVE rawrTmProfile.p
+#include "tonemappers/profilecurve.glsl"
+
+// Look table output (DWG / DI) -> the tonemap -> linear output RGB (outIndex 0 sRGB, 1 Display P3 primaries) in [0, 1].
+vec3 rawrLookTonemapRec2020(vec3 rec2020, uint outIndex) {
+    if (TONEMAPPER == 2u) return rawrFilmicRenderOut(rawrTmFilmic.p[outIndex], rec2020);
+    vec3 display = TONEMAPPER == 1u ? rawrSigmoidRender(rawrTmSigmoid.p, rec2020)
+                 : TONEMAPPER == 3u ? rawrBaseCurveRender(rec2020)
+                                    : rawrProfileCurveRender(rec2020);
+    return rawrScreenFit(rawrFitData.fit[outIndex], display);
+}
+vec3 rawrLookTonemap(vec3 di, uint outIndex) {
+    return rawrLookTonemapRec2020(rawrCst(di, RAWR_GAMUT_DWG, RAWR_TF_DAVINCI_INTERMEDIATE, RAWR_GAMUT_REC2020, RAWR_TF_LINEAR), outIndex);
+}
+
+// Table-free look (tonemap/look/LookBake.h tableSkippable: no colour balance, no curves, and the render after the
+// table starts in DWG / DI). The host switches the look table off (LookPixelStage.h kLookStageNoTable), so the
+// colour stays in linear light from the scene to the tonemap: no DaVinci Intermediate encode / decode, no table
+// lookup. Colour limit (A), the equalizer and colour limit (B) run per pixel (look_stage.glsl); the clips the table's
+// DI domain applied stay (negative light to 0, light above DI 1.0 to its linear value).
+layout(constant_id = 5) const bool LOOK_NO_TABLE = false;
+// Leaves the Look LUT (the chain's last stage) out: the picture before it (Ultra HDR gain map measurement).
+layout(constant_id = 6) const bool SKIP_LOOK_LUT = false;
+// The same matrices rawrCst composes (through linear sRGB), folded at compile time.
+const mat3 RAWR_AP1_TO_DWG_M = RAWR_SRGB_TO_DWG * RAWR_AP1_TO_SRGB;
+const mat3 RAWR_DWG_TO_AP1_M = RAWR_SRGB_TO_AP1 * RAWR_DWG_TO_SRGB;
+const mat3 RAWR_DWG_TO_REC2020_M = RAWR_SRGB_TO_REC2020 * RAWR_DWG_TO_SRGB;
+// Scene-linear AP1 -> the look's linear DWG colour (what the table would have returned, as linear light).
+vec3 rawrLookSceneDwg(vec3 ap1) {
+    vec3 dwg = RAWR_AP1_TO_DWG_M * ap1;
+    return LOOK_STAGE && rawrLookStageActive() ? rawrLookStageDwgTableless(dwg) : clamp(dwg, 0.0, RAWR_DI_MAX_LINEAR);
+}
+#else
+const uint LOOK_ENGINE = 0u;  // RAW video engines are never look engines
+const bool LOOK_STAGE = false;
+const bool LOOK_NO_TABLE = false;
+const bool SKIP_LOOK_LUT = false;
+const uint TONEMAPPER = 0u;
+#endif
 
 // Benchmark switch retains the original CST with the same parameter ABI.
 #ifndef RAWR_TONEMAP_COMBINED_CST
@@ -203,6 +268,14 @@ vec3 rawrTonemapCst(vec3 rgb, uint srcGamut, uint srcTf, uint dstGamut, uint dst
 vec3 rawrUserCst(vec3 rgb, uint srcGamut, uint srcTf, uint dstGamut, uint dstTf, mat4 gamut) {
     if (!COMBINE_USER_GAMUT) return rawrCst(rgb, srcGamut, srcTf, dstGamut, dstTf);
     return rawrTonemapCst(rgb, srcGamut, srcTf, dstGamut, dstTf, gamut);
+}
+
+// Look engine: the chain stages in front of the Look LUT (all stages for other engines).
+vec3 rawrEvaluateRenderStages(vec3 v) {
+    if (LOOK_ENGINE == 0u) return rawrEvaluateUserLutChain(v);
+    // A table-free look (LOOK_NO_TABLE) leaves the look table, stage 0, out.
+    for (uint stage = LOOK_NO_TABLE ? 1u : 0u; stage < P.lookConfig.x; ++stage) v = rawrSampleUserLutStage(stage, v);
+    return v;
 }
 
 const vec3 AP1_LUMA = vec3(0.2722287168, 0.6740817658, 0.0536895174);
@@ -281,6 +354,7 @@ vec3 sampleRawrNeutralTechnical(vec3 q) {
 const vec3 DWG_LUMA = vec3(0.27396, 0.87375, -0.14773);
 
 bool gradeActive() {
+    if (LOOK_ENGINE != 0u) return false;  // the host sends a look engine's tone sliders as 0 (TonemapEngine::record)
     return P.toneControls.x != 0.0 || P.toneControls.y != 0.0 || any(notEqual(P.renderConfig.zw, vec2(0.0))) ||
            P.exposureSaturation.z != 0.0 || P.colorControls.x != 0.0;
 }
@@ -356,7 +430,7 @@ vec3 reconstructOpponent(float y, vec2 uv) {
 // One control stage: monotonic blend between identity and its endpoint.
 float toneStage(float y, float weight, float endpoint) { return mix(y, endpoint, weight); }
 
-bool displayTrimsActive() { return P.toneControls.z != 0.0 || P.toneControls.w != 0.0; }
+bool displayTrimsActive() { return LOOK_ENGINE == 0u && (P.toneControls.z != 0.0 || P.toneControls.w != 0.0); }
 
 vec3 applyDisplayTrims(vec3 encodedRgb) {
     float B = clamp(P.toneControls.z, -100.0, 100.0);
@@ -499,8 +573,27 @@ void main() {
         }
     } else if (pathAgx()) {
         // AgX carries its own curve and look: neither the grade nor the display
-        // trims run.
-        vec3 srgbLinear = clamp(agxRender(work * exp2(P.renderConfig.y + P.exposureSaturation.y)), 0.0, 1.0);
+        // trims run. Look engine: the per-pixel stage and the look table run in front of AgX on DWG / DI, back
+        // to scene-linear AP1 after it.
+        vec3 agxIn = work * exp2(P.renderConfig.y + P.exposureSaturation.y);
+#if !RAWR_TONEMAP_RAW_INPUT
+        if (LOOK_ENGINE != 0u && LOOK_NO_TABLE) {
+            agxIn = RAWR_DWG_TO_AP1_M * rawrLookSceneDwg(agxIn);
+        } else if (LOOK_ENGINE != 0u) {
+            uint lutTf = P.lutControl.w;
+            vec3 di;
+            if (LOOK_STAGE && COMBINE_USER_GAMUT && !gradeActive() && lutTf == RAWR_TF_DAVINCI_INTERMEDIATE &&
+                rawrLookStageActive())
+                di = rawrLookStageDwgLinear(rawrLookToDwg(agxIn));
+            else {
+                di = rawrUserCst(agxIn, RAWR_GAMUT_ACESCG_AP1, RAWR_TF_LINEAR, P.lutControl.z, lutTf, P.userInputGamut);
+                if (LOOK_STAGE && rawrLookStageActive()) di = rawrLookStageDi(di);
+            }
+            agxIn = rawrCst(rawrEvaluateRenderStages(di), RAWR_GAMUT_DWG, RAWR_TF_DAVINCI_INTERMEDIATE,
+                            RAWR_GAMUT_ACESCG_AP1, RAWR_TF_LINEAR);
+        }
+#endif
+        vec3 srgbLinear = clamp(agxRender(agxIn), 0.0, 1.0);
         encoded = P.directRender.z == RAWR_TF_REC709 ? rawrEncodeTransfer(srgbLinear, RAWR_TF_REC709)
                                                      : srgbOETF(srgbLinear);
     } else if (pathDirect()) {
@@ -531,6 +624,15 @@ void main() {
         // space, and only the boundary CSTs use the declared spaces; there is
         // never an implicit CST between LUT stages. A post-render LUT starts
         // from Rawr's encoded sRGB result (below).
+#if !RAWR_TONEMAP_RAW_INPUT
+        if (pathRenderLut() && LOOK_NO_TABLE && TONEMAPPER != 0u) {
+            // Table-free scene-linear tonemap: stage in linear DWG, Rec.2020, tonemap, display.
+            vec3 outLinear = rawrLookTonemapRec2020(RAWR_DWG_TO_REC2020_M * rawrLookSceneDwg(renderedLinear),
+                                                    P.directRender.y == RAWR_GAMUT_DISPLAYP3 ? 1u : 0u);
+            encoded = P.directRender.z == RAWR_TF_REC709 ? rawrEncodeTransfer(outLinear, RAWR_TF_REC709)
+                                                         : srgbOETF(outLinear);
+        } else
+#endif
         if (pathRenderLut()) {
             uint lutTf = P.lutControl.w;
             bool logInput = lutTf == RAWR_TF_DAVINCI_INTERMEDIATE || lutTf == RAWR_TF_LOGC3 || lutTf == RAWR_TF_SLOG3 ||
@@ -545,11 +647,47 @@ void main() {
                                       RAWR_TF_DAVINCI_INTERMEDIATE, P.userInputGamut);
                 di = applyGrade(di, P.gradeLuma.xyz, P.gradePivot.y, P.gradePivot.w, RAWR_TF_DAVINCI_INTERMEDIATE, RAWR_GRADE_SET_LUT, renderedLinear);
                 lutIn = rawrEncodeTransfer(rawrDecodeTransfer(di, RAWR_TF_DAVINCI_INTERMEDIATE), lutTf);
-            } else {
-                lutIn = rawrUserCst(renderedLinear, RAWR_GAMUT_ACESCG_AP1, RAWR_TF_LINEAR, P.lutControl.z, lutTf, P.userInputGamut);
-                lutIn = applyGrade(lutIn, P.gradeLuma.xyz, P.gradePivot.y, P.gradePivot.w, lutTf, RAWR_GRADE_SET_LUT, renderedLinear);
             }
-            vec3 lutOut = rawrEvaluateUserLutChain(lutIn);
+#if !RAWR_TONEMAP_RAW_INPUT
+            else if (LOOK_NO_TABLE) {
+                // Table-free look in front of RAWR NTRL / a DWG-DI Technical LUT: one DI encode, no look table.
+                lutIn = rawrEncodeTransfer(rawrLookSceneDwg(renderedLinear), RAWR_TF_DAVINCI_INTERMEDIATE);
+            }
+            else if (LOOK_STAGE && COMBINE_USER_GAMUT && !gradeActive() && lutTf == RAWR_TF_DAVINCI_INTERMEDIATE &&
+                     rawrLookStageActive()) {
+                // Look engine (no grade sliders): the per-pixel stage takes the linear DWG colour directly, so the
+                // DaVinci Intermediate encode / decode pair in front of it is left out.
+                lutIn = rawrLookStageDwgLinear(rawrLookToDwg(renderedLinear));
+            }
+#endif
+            else {
+#if !RAWR_TONEMAP_RAW_INPUT
+                if (LOOK_ENGINE != 0u && lutTf == RAWR_TF_DAVINCI_INTERMEDIATE) {
+                    // The look table's input is DWG / DI and the look engine sends the grade sliders as 0: the
+                    // cached AP1 -> DWG matrix and one encode, without the generic CST and the grade.
+                    lutIn = rawrEncodeTransfer(rawrLookToDwg(renderedLinear), RAWR_TF_DAVINCI_INTERMEDIATE);
+                } else
+#endif
+                {
+                    lutIn = rawrUserCst(renderedLinear, RAWR_GAMUT_ACESCG_AP1, RAWR_TF_LINEAR, P.lutControl.z, lutTf, P.userInputGamut);
+                    // The look engine sends the sliders as 0 (no grade).
+                    lutIn = applyGrade(lutIn, P.gradeLuma.xyz, P.gradePivot.y, P.gradePivot.w, lutTf, RAWR_GRADE_SET_LUT, renderedLinear);
+                }
+#if !RAWR_TONEMAP_RAW_INPUT
+                // Look engine: the stage runs on the look table's DWG / DI input (tonemap/look/LookPixelStage.h).
+                if (LOOK_STAGE && lutTf == RAWR_TF_DAVINCI_INTERMEDIATE && rawrLookStageActive()) lutIn = rawrLookStageDi(lutIn);
+#endif
+            }
+            vec3 lutOut = rawrEvaluateRenderStages(lutIn);
+#if !RAWR_TONEMAP_RAW_INPUT
+            if (TONEMAPPER != 0u) {
+                // Look engine tonemap: the look table's DWG / DI output through the tonemap and screen fit
+                // straight into the output primaries (so the P3 step below is skipped).
+                vec3 outLinear = rawrLookTonemap(lutOut, P.directRender.y == RAWR_GAMUT_DISPLAYP3 ? 1u : 0u);
+                encoded = P.directRender.z == RAWR_TF_REC709 ? rawrEncodeTransfer(outLinear, RAWR_TF_REC709)
+                                                             : srgbOETF(outLinear);
+            } else
+#endif
             encoded = P.lutOutput.w == 0u
                           ? lutOut
                           : rawrUserCst(lutOut, P.lutOutput.x, P.lutOutput.y, RAWR_GAMUT_SRGB_REC709, RAWR_TF_SRGB, P.userOutputGamut);
@@ -561,8 +699,8 @@ void main() {
         }
 
         // The NTRL LUT and "use directly" user LUTs can overshoot [0,1] slightly;
-        // any active control clamps, while neutral stays an exact bypass.
-        if (gradeActive() || displayTrimsActive()) encoded = clamp(encoded, 0.0, 1.0);
+        // any active control clamps, while neutral stays an exact bypass. The look engine always clamps.
+        if (gradeActive() || displayTrimsActive() || LOOK_ENGINE != 0u) encoded = clamp(encoded, 0.0, 1.0);
         encoded = applyDisplayTrims(encoded);
 
         if (pathPostLut()) {
@@ -578,8 +716,29 @@ void main() {
 
     // Display P3 output: NTRL, direct and LUT renders finish as sRGB-encoded values, so re-express them in P3
     // primaries last. (AgX already produced P3 linear above; log renders carry their own gamut.)
-    if (notPathLog() && !pathAgx() && P.directRender.y == RAWR_GAMUT_DISPLAYP3 && P.directRender.z == RAWR_TF_SRGB)
+    if (notPathLog() && !pathAgx() && TONEMAPPER == 0u && P.directRender.y == RAWR_GAMUT_DISPLAYP3 &&
+        P.directRender.z == RAWR_TF_SRGB)
         encoded = clamp(srgbOETF(rawrFromSrgbLinear(srgbEOTF(clamp(encoded, 0.0, 1.0)), RAWR_GAMUT_DISPLAYP3)), 0.0, 1.0);
+
+#if !RAWR_TONEMAP_RAW_INPUT
+    // Look engine Look LUT (screen in, screen out, strength folded in): the chain's last stage, sRGB-encoded in /
+    // out, so Display P3 and Rec.709 outputs go through sRGB around it.
+    if (LOOK_ENGINE != 0u && !SKIP_LOOK_LUT && P.lookConfig.y != 0u && notPathLog()) {
+        bool p3 = P.directRender.y == RAWR_GAMUT_DISPLAYP3;
+        uint tf = P.directRender.z == RAWR_TF_REC709 ? RAWR_TF_REC709 : RAWR_TF_SRGB;
+        vec3 s = clamp(encoded, 0.0, 1.0);
+        if (p3 || tf != RAWR_TF_SRGB) {
+            vec3 lin = rawrDecodeTransfer(s, tf);
+            s = srgbOETF(p3 ? rawrToSrgbLinear(lin, RAWR_GAMUT_DISPLAYP3) : lin);
+        }
+        s = rawrSampleUserLutStage(P.lookConfig.x, s);
+        if (p3 || tf != RAWR_TF_SRGB) {
+            vec3 lin = srgbEOTF(s);
+            s = rawrEncodeTransfer(clamp(p3 ? rawrFromSrgbLinear(lin, RAWR_GAMUT_DISPLAYP3) : lin, 0.0, 1.0), tf);
+        }
+        encoded = clamp(s, 0.0, 1.0);
+    }
+#endif
 
     // The high-precision recording variant leaves quantization and dither to
     // the final GPU RGB-to-10-bit-YCbCr stage. Preview retains its 8-bit dither.

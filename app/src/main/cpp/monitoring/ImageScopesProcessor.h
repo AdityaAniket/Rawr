@@ -58,6 +58,11 @@ class ImageScopesProcessor final {
     [[nodiscard]] float sceneClipLuma(uint32_t frameSlot) const noexcept {
         return frameSlot < sceneClipLuma_.size() ? sceneClipLuma_[frameSlot] : 0.0f;
     }
+    // Scale factor between the binned image (normalized merged LOFIC white = 1) and Long units (1.0 when unmerged).
+    [[nodiscard]] float sceneMeterScale(uint32_t frameSlot) const noexcept {
+        return frameSlot < sceneMeterScale_.size() && sceneMeterScale_[frameSlot] > 1.0f ? sceneMeterScale_[frameSlot]
+                                                                                          : 1.0f;
+    }
     void retireFrameSlot(uint32_t frameSlot);
     [[nodiscard]] std::optional<RenderedExposureFeedback> consumeExposureFeedback(uint32_t frameSlot);
     void discardFrameSlot(uint32_t frameSlot) noexcept;
@@ -100,6 +105,7 @@ class ImageScopesProcessor final {
     std::array<ExposureStatsReadback, rawrcam::imaging::kRealtimeFramesInFlight> exposureStatsReadback_{};
     std::array<ExposureStatsReadback, rawrcam::imaging::kRealtimeFramesInFlight> sceneStatsReadback_{};
     std::array<float, rawrcam::imaging::kRealtimeFramesInFlight> sceneClipLuma_{};
+    std::array<float, rawrcam::imaging::kRealtimeFramesInFlight> sceneMeterScale_{};
     void createReadback(ExposureStatsReadback& rb, VkDeviceSize bytes);
     void destroyReadback(ExposureStatsReadback& rb) noexcept;
     bool readReadback(ExposureStatsReadback& rb, void* out, size_t bytes);

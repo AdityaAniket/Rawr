@@ -74,6 +74,7 @@ target_link_libraries(renderer_dng_source_test PRIVATE rawr_tinydng)
 rawr_test(color_calibration_test
   "${RAWR_ROOT}/tests/native/color_calibration_test.cpp"
   "${APP}/color/ColorCalibration.cpp"
+  "${APP}/color/WbDisplayEstimate.cpp"
   "${APP}/color/DcpProfile.cpp"
   "${APP}/color/ColorMath.cpp")
 rawr_test(renderer_resample_test
@@ -86,6 +87,9 @@ rawr_test(auto_key_exposure_test
   "${RAWR_ROOT}/tests/native/auto_key_exposure_test.cpp")
 rawr_test(rawr_auto_exposure_test
   "${RAWR_ROOT}/tests/native/rawr_auto_exposure_test.cpp")
+# Rawr 17U fork: the video stabiliser's engine and solver (mikebilly's PR #18), and Level horizon in every hold.
+rawr_test(stabilizer_test
+  "${RAWR_ROOT}/tests/native/stabilizer_test.cpp")
 rawr_test(camera_focus_controls_test
   "${RAWR_ROOT}/tests/native/camera_focus_controls_test.cpp"
   "${RAWR_ROOT}/app/src/main/cpp/camera/CameraFocusControls.cpp"
@@ -225,11 +229,15 @@ rawr_test(dng_capture_test native/dng_capture_test.cpp
   "${APP}/encoding/dng/DngGainMapOpcode.cpp"
   "${APP}/geometry/LensDistortion.cpp"
   "${APP}/encoding/dng/DngMetadataAdapter.cpp"
+  "${APP}/encoding/dng/DngNoiseMeasure.cpp"
   "${APP}/encoding/dng/DngPixelPayload.cpp"
   "${APP}/encoding/dng/DngProvenance.cpp"
   "${APP}/color/DcpProfile.cpp"
   "${APP}/color/ColorMath.cpp")
 target_link_libraries(dng_capture_test PRIVATE rawr_tinydng)
+rawr_test(dng_noise_measure_test
+  "${RAWR_ROOT}/tests/native/dng_noise_measure_test.cpp"
+  "${APP}/encoding/dng/DngNoiseMeasure.cpp")
 add_executable(hevc_metadata_helper native/hevc_log_metadata_test.cpp "${APP}/video/HevcLogMetadata.cpp")
 add_executable(mp4_metadata_helper native/mp4_metadata_patcher_test.cpp "${APP}/video/Mp4MetadataPatcher.cpp" "${APP}/video/HevcLogMetadata.cpp")
 add_executable(hevc_frame_type_helper native/hevc_frame_type_test.cpp)
@@ -399,3 +407,15 @@ rawr_test(video_encoder_prewarm_policy_test
 # LOFIC guided merge core and multi-frame stack alignment/merging (portable C++17).
 rawr_test(lofic_merge_test
   "${RAWR_ROOT}/tests/native/lofic_merge_test.cpp")
+
+# LOFIC scene-key shutter reference, exposure transitions and meter tables.
+rawr_test(lofic_exposure_reference_test
+  "${RAWR_ROOT}/tests/native/lofic_exposure_reference_test.cpp")
+
+# LOFIC auto-exposure & shutter-priority perceptual ETTR solver (portable C++17).
+rawr_test(lofic_auto_exposure_test
+  "${RAWR_ROOT}/tests/native/lofic_auto_exposure_test.cpp"
+  "${APP}/imaging/LoficGrab.cpp")
+target_include_directories(lofic_auto_exposure_test BEFORE PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/native/reader_stubs"
+  "${CMAKE_CURRENT_SOURCE_DIR}/native/lofic_stubs")

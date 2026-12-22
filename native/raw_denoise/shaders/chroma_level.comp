@@ -1,7 +1,11 @@
 #version 450
 // Multiframe merges: noise level multiplier m from the first two chroma detail bands of the image itself (tile sigmas of chroma_bandstats.comp)
 // against the fixed band table: m = mean over U/V and bands 1-2 of (15th percentile of the tile sigmas) / (table sigma x merge factor), clamped
-// to 0.6-1.6. Applied on the GPU to the measured model in the LensShading header (a and b times m^2), so a merge needs no host round trip.
+// to 1.0-1.6, and a reading below 1 is mirrored (m -> min(1 / m, 1.5)) instead of used, fading in between 0.8 (floor 1.0) and 0.67 (full mirror). A merge whose noise is spatially correlated (quad remosaic,
+// kernel-regression merges: 3, 15 and 18 frames on a 50 MP quad sensor all read 0.6-0.67) has its fine chroma bands smoothed to 0.6x of the table while
+// the noise sits in the coarse bands and as outlier specks, which needs MORE denoise than the table level (1.5x left the foliage clean, 1.0x left
+// blotches and sparse specks, 0.667 left most of it). Bursts reading 1.04-1.2 (V2562, Xiaomi, Nexus) are unchanged.
+// Applied on the GPU to the measured model in the LensShading header (a and b times m^2), so a merge needs no host round trip.
 // One workgroup; the quantiles are exact order statistics (bisection on the order-preserving bit patterns, as chroma_fit.comp).
 layout(local_size_x = 256) in;
 layout(std430, set = 0, binding = 0) readonly buffer Probe { vec4 probe[]; };  // per tile row: band 0 tiles, then band 1 tiles; (sigma U', sigma V')
@@ -73,7 +77,9 @@ void main() {
         float q0 = mix(fromKey(sLo[0]), fromKey(sLo[1]), f), q1 = mix(fromKey(sLo[2]), fromKey(sLo[3]), f);
         float q2 = mix(fromKey(sLo[4]), fromKey(sLo[5]), f), q3 = mix(fromKey(sLo[6]), fromKey(sLo[7]), f);
         float sum = q0 / kSigU0 + q1 / kSigV0 + q2 / kSigU1 + q3 / kSigV1;
-        float m = clamp(sum / 4.0, 0.6, 1.6);
+        float mRaw = sum / 4.0;
+        float wMirror = clamp((0.8 - mRaw) / 0.13, 0.0, 1.0);  // full mirror at 0.67 and below, none from 0.8 up
+        float m = mRaw < 1.0 ? mix(1.0, min(1.0 / max(mRaw, 0.01), 1.5), wMirror) : min(mRaw, 1.6);
         if (noiseModel.w > 0.5) noiseModel = vec4(noiseModel.xy * (m * m), m, noiseModel.w);  // only a measured model is rescaled
     }
 }

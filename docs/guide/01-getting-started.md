@@ -39,7 +39,7 @@ The first time the app opens (and once after updating from a version without it)
 - The dots pick the screen's colour.
 - **Use this** keeps both.
 
-You can change it any time in **Settings > Viewfinder & controls > Layout**. In Studio and Minimal, **Fn > EDIT**
+You can change it any time in **Settings > Display & Control > Layout**. In Studio and Minimal, **Fn > EDIT**
 arranges the buttons. Part 2 describes each screen.
 
 ## Your first photo

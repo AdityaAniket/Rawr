@@ -87,6 +87,14 @@ FilmRenderOutcome renderFilmOrTone(RenderResources& resources, RenderCommandSess
     }
     if (tri.params.renderTransform != tonemap::RenderTransform::Existing)
         tri.input.view = resources.postDemosaic().outputView();
+    // Ultra HDR with a Look LUT: record the picture before the Look LUT now, the final one after the gain map.
+    const bool deferLookLut = rendered.ultraHdrEnabled && resources.lookEngine() && resources.tone().lookLutActive();
+    const auto recordTone = [&] {
+        tonemap::TonemapRecordInfo info = tri;
+        info.skipLookLut = deferLookLut;
+        resources.tone().record(info);
+        if (deferLookLut) outcome.deferredLookLut = tri;
+    };
     bool filmOk = false;
     // A memory rejection is a distinct terminal render outcome. Capture
     // persistence replaces the JPEG with RAW; record faults below keep
@@ -235,14 +243,14 @@ FilmRenderOutcome renderFilmOrTone(RenderResources& resources, RenderCommandSess
             __android_log_print(ANDROID_LOG_ERROR, "RawrCamNative", "STILL_FILM_FALLBACK_RECORD error=%s", e.what());
             if (commands.timingPool())
                 vkCmdWriteTimestamp(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, commands.timingPool(), 6);
-            resources.tone().record(tri);
+            recordTone();
             if (commands.timingPool())
                 vkCmdWriteTimestamp(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, commands.timingPool(), 7);
         }
     } else {
         if (commands.timingPool())
             vkCmdWriteTimestamp(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, commands.timingPool(), 6);
-        resources.tone().record(tri);
+        recordTone();
         if (commands.timingPool())
             vkCmdWriteTimestamp(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, commands.timingPool(), 7);
     }

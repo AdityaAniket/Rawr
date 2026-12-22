@@ -85,6 +85,7 @@ void AndroidBurstCoordinator::destroyHostBuffers() noexcept {
     destroyHostBuffer(noiseStats_);
     destroyHostBuffer(hotPixels_);
     destroyHostBuffer(hotList_);
+    destroyHostBuffer(hotSum_);
     destroyHostBuffer(effectiveFrames_);
     destroyHostBuffer(externalFlow_);
 }
@@ -568,6 +569,7 @@ void AndroidBurstCoordinator::concealHotPixels(const std::vector<BurstFrame>& fr
         float alpha, beta, ratio, sigmas;
         std::int32_t leak;
         std::int32_t single;
+        std::int32_t frames;
     } dpc{};
     const auto& n0 = frames.front().parameters.normalization;
     for (int i = 0; i < 4; ++i) dpc.black[i] = n0.blackByPhase[std::size_t(i)];
@@ -605,6 +607,50 @@ void AndroidBurstCoordinator::concealHotPixels(const std::vector<BurstFrame>& fr
         vkCmdPipelineBarrier(command_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, dstStage, 0, 1, &b, 0, nullptr, 0,
                              nullptr);
     };
+    // Rawr 17U fork (Dec 17): warm pixels, a few steps over black: one frame's noise hides them, but the merge averages
+    // the noise away and leaves them as coloured dots (Tom's 3.2x report; on the 17U, 3.2x Normal, 1/4 s ISO 800: ~38 red
+    // dots left in Rexture). The frames as the sensor gave them are summed (not aligned: a defect stays on its site while
+    // the scene moves with the hand) and the single-frame rule runs on their mean with a lower floor. Up to 25 MP (the
+    // sum is 4 bytes a pixel, freed after). debug.rawr.hot.mean 0 turns it off (A/B).
+    bool meanPass = frames.size() >= 3u && std::uint64_t(width_) * height_ <= 25'000'000ull;
+#if defined(__ANDROID__)
+    {
+        char value[PROP_VALUE_MAX] = {0};
+        if (__system_property_get("debug.rawr.hot.mean", value) > 0 && std::atoi(value) == 0) meanPass = false;
+    }
+#endif
+    // The detect shader binds the sum buffer in every mode; outside the mean pass a small one stands in.
+    ensureHostBuffer(hotSum_, meanPass ? VkDeviceSize(width_) * height_ * sizeof(std::uint32_t) : VkDeviceSize(16));
+    std::uint32_t meanFound = 0;
+    double meanMs = 0.0;
+    if (meanPass) {
+        const auto meanBegin = std::chrono::steady_clock::now();
+        executeChunk(9u, ref, 1u, [&] {
+            dpc.single = 2;
+            for (std::uint32_t i = 0; i < frames.size(); ++i) {
+                dpc.frames = std::int32_t(i);
+                executor_.record(command_, ShaderId::RxHotDetect,
+                                 {{{0u, frames[i].raw.view, VK_IMAGE_LAYOUT_GENERAL},
+                                   {1u, frames[i].raw.view, VK_IMAGE_LAYOUT_GENERAL}},
+                                  {BufferBinding{2u, hotList_.buffer}, BufferBinding{3u, hotSum_.buffer}}},
+                                 &dpc, sizeof(dpc), groups(width_, 16u), groups(height_, 16u));
+                computeBarrier(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            }
+            dpc.single = 3;
+            dpc.frames = std::int32_t(frames.size());
+            executor_.record(command_, ShaderId::RxHotDetect,
+                             {{{0u, frames[ref].raw.view, VK_IMAGE_LAYOUT_GENERAL},
+                               {1u, frames[ref].raw.view, VK_IMAGE_LAYOUT_GENERAL}},
+                              {BufferBinding{2u, hotList_.buffer}, BufferBinding{3u, hotSum_.buffer}}},
+                             &dpc, sizeof(dpc), groups(width_, 16u), groups(height_, 16u));
+            computeBarrier(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT,
+                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_HOST_BIT);
+            dpc.single = 0;
+            dpc.frames = 0;
+        });
+        meanFound = std::min(*static_cast<const std::uint32_t*>(hotList_.mapped), kMaxHot);
+        meanMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - meanBegin).count();
+    }
     executeChunk(9u, ref, 1u, [&] {
         // Rawr 17U fork (Dec 10): first and last frame, and with three frames or more also the middle one against each:
         // a site that stands out in any two of the three is hot, so defects that flicker are found too (hot10).
@@ -612,7 +658,7 @@ void AndroidBurstCoordinator::concealHotPixels(const std::vector<BurstFrame>& fr
         const auto detect = [&](const BurstFrame& a, const BurstFrame& b) {
             executor_.record(command_, ShaderId::RxHotDetect,
                              {{{0u, a.raw.view, VK_IMAGE_LAYOUT_GENERAL}, {1u, b.raw.view, VK_IMAGE_LAYOUT_GENERAL}},
-                              {BufferBinding{2u, hotList_.buffer}}},
+                              {BufferBinding{2u, hotList_.buffer}, BufferBinding{3u, hotSum_.buffer}}},
                              &dpc, sizeof(dpc), groups(width_, 16u), groups(height_, 16u));
         };
         detect(frames.front(), frames.back());
@@ -644,6 +690,9 @@ void AndroidBurstCoordinator::concealHotPixels(const std::vector<BurstFrame>& fr
     std::sort(unique.begin(), unique.end());
     unique.erase(std::unique(unique.begin(), unique.end()), unique.end());
     lastHotPixels_ = std::uint32_t(unique.size());
+    lastHotMeanFound_ = meanFound;
+    lastHotMeanMs_ = meanMs;
+    destroyHostBuffer(hotSum_);
     lastHotSites_.clear();
     lastHotSites_.reserve(unique.size() * 2u);
     for (const auto site : unique) {
@@ -673,6 +722,8 @@ BurstRunResult AndroidBurstCoordinator::runRexture(const std::vector<BurstFrame>
     // Rawr 17U fork: hot pixels of a long-exposure burst (NIGHT, long exposures), repaired before anything reads the
     // frames (concealHotPixels). Resident frames only (a journal-backed burst loads one frame at a time).
     lastHotPixels_ = 0;
+    lastHotMeanFound_ = 0;
+    lastHotMeanMs_ = 0.0;
     lastHotSites_.clear();
     if (hotPixelConceal_ && !frameLoad && frames.size() >= 2u) concealHotPixels(frames, ref);
     const bool noiseFitted = estimateNoiseFromBurst(frames, ref, frameLoad, timings);
@@ -1003,6 +1054,8 @@ BurstRunResult AndroidBurstCoordinator::runHdrPlusFrequency(const std::vector<Bu
         frameLoad ? std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - loadsBegin).count() : 0.0;
     // Rawr 17U fork (Dec 10): hot pixels repaired as for Rexture, now that every frame is resident.
     lastHotPixels_ = 0;
+    lastHotMeanFound_ = 0;
+    lastHotMeanMs_ = 0.0;
     lastHotSites_.clear();
     if (hotPixelConceal_ && frames.size() >= 2u) concealHotPixels(frames, ref);
     // Four half-tile-shifted passes. Companions are aligned in pass 0 only

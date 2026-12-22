@@ -22,6 +22,8 @@ enum class SettingsSection(val title: String) {
     Ois("OIS"),
     Image("Image"),
     ImageTone("Tone & Color"),
+    Looks("Looks"),
+    Rextone("Rextone"),
     DynamicRange("Dynamic Range"),
     LutProfile("LUT Profile"),
     Demosaic("Demosaic"),
@@ -42,7 +44,7 @@ enum class SettingsSection(val title: String) {
     ZeroCopy("Zero Copy"),
     Multiframe("Multiframe"),
     PhotographyKit("Photography Kit"),
-    Backup("Backup & restore"),
+    Backup("Backup"),
     FilmSim("Film Simulation"),
     Debug("Debug"),
     About("About"),
@@ -311,7 +313,12 @@ enum class RawrMetering(val label: String, val nativeId: Int) {
     Matrix("Matrix", 0),
     CenterWeighted("Centre", 1),
     Average("Average", 2),
-    Highlight("Highlight", 3)
+    Highlight("Highlight", 3),
+    /**
+     * Rawr 17U fork, from apos-fandango's Rawr X14U (b061d563, Dec 19): meters a small spot where a tap focuses (the
+     * AE circle follows each tap), in A; Matrix until the first tap, which starts at the focus point.
+     */
+    Spot("Spot", 0)
 }
 
 /** rawr auto exposure: Auto/S/I solved in the app with Camera2 AE off. On by default. */
@@ -847,6 +854,8 @@ data class SettingsValues(
     val lensVariants: Map<String, String> = emptyMap(),
     /** What the user placed in each capture-screen slot and drawer. */
     val controlArrangement: com.rawr.camera.model.ControlArrangement = com.rawr.camera.model.ControlArrangement.Default,
+    /** The saved MEM places, in order; empty (or shorter than the five places) means the rest are empty. */
+    val memSlots: List<com.rawr.camera.mem.MemSlot?> = emptyList(),
     val antiFlicker: AntiFlicker = AntiFlicker.Auto,
     val exposureStep: ExposureStep = ExposureStep.Third,
     val highlightProtection: HighlightProtection = HighlightProtection.High,
@@ -916,6 +925,8 @@ data class SettingsValues(
     val agxValues: Map<AgxPreset, AgxValues> = emptyMap(),
     /** User-saved AgX looks; applying one writes its values into its base look. */
     val agxLooks: List<AgxLook> = emptyList(),
+    /** Unsaved AgX edits of the looks that are not active, by [agxLookKey]; the active look's live in [agxValues]. */
+    val agxDrafts: Map<String, AgxValues> = emptyMap(),
     val videoColorRenderProfile: ColorRenderProfile = ColorRenderProfile.RawrBase,
     val videoUserLutProfileId: String? = null,
     val videoLogEnabled: Boolean = false,
@@ -929,10 +940,22 @@ data class SettingsValues(
     val experimentalMultiframeEnabled: Boolean = false,
     val saveBaseDng: Boolean = true,
     val persistentEngineEnabled: Boolean = true,
+    /** Experimental: render through the look engine (one baked LUT per look). Off = the current renderer. */
+    val lookEngineEnabled: Boolean = false,
+    /** The look engine's look, shared by photo and video; null until first edited (see [effectiveLook]). */
+    val look: LookSettings? = null,
+    /** The user's looks (the two built-ins and their own), in list order; see [LookLibrary]. */
+    val lookLibrary: LookLibrary = LookLibrary(),
+    /** The library look [look] was taken from; [look] differing from it is a tweak ([isLookModified]). */
+    val activeLookId: String? = null,
+    /** Rextone's reference pictures, the same for every look (local to this phone, see [LookReference]). */
+    val rextoneReferences: List<LookReference> = emptyList(),
     val filmSimEnabled: Boolean = false,
     val filmSimLook: FilmSimLook = FilmFactoryPresets.baseLook,
     val selectedFilmPresetId: String? = null,
     val filmPresets: List<FilmPreset> = emptyList(),
+    /** Unsaved edits of the film presets that are not selected, by preset id; the selected one's live in [filmSimLook]. */
+    val filmDrafts: Map<String, FilmSimLook> = emptyMap(),
     val multiframeBaseFrameMode: MultiframeBaseFrameMode = MultiframeBaseFrameMode.Sharpest,
     // Rexture only: render the JPEG from the merged RGB (no re-mosaic, no demosaic setting). The DNG is unaffected. Off by
     // default (the Demosaic setting renders the JPEG); on, it is as clean and sharp as re-mosaic + AMaZE and ~210 ms faster
@@ -952,6 +975,8 @@ data class SettingsValues(
     // the other lenses' looks and the shared one while a lens with its own look is active.
     val lookByLens: Map<String, LensLook> = emptyMap(),
     val sharedLook: LensLook? = null,
+    /** Distinguishes explicitly sharing a look from the first selection after upgrading. */
+    val loficSharedLook: Boolean = false,
     val customGpuDriverEnabled: Boolean = false,
     val customGpuDriverName: String? = null,
     val persistZslRingEnabled: Boolean = false,
@@ -972,6 +997,9 @@ data class SettingsValues(
     // Photo capture sharpening (render only: JPEG and Renderer, never the DNG).
     val photoCaptureSharpeningEnabled: Boolean = true,
     val photoCaptureSharpeningLevel: CaptureSharpeningLevel = CaptureSharpeningLevel.Low,
+    // Experimental: capture sharpening runs the fine-detail stage (noise-gated fine-band boost) instead of
+    // Richardson-Lucy, at the strength of the level above (Low 0.5, Medium 0.75, Sharp 1.0, Sharpest 1.3).
+    val photoCaptureSharpeningFineDetail: Boolean = false,
     // Photo-pipeline denoise, single source of truth (see DenoiseConfig).
     // Off by default; Wavelet is profiled (sensor noise model).
     val photoDenoise: DenoiseConfig = DenoiseConfig.Off(),
@@ -1009,6 +1037,9 @@ data class SettingsValues(
     val shutterSoundFollowSystem: Boolean = true,
     // Take a photo by saying "Cheese" or "Capture" (offline speech recognizer, integration/VoiceShutter.kt). Off by default.
     val voiceShutter: Boolean = false,
+    // Rawr 17U fork: AUTO TRIGGER, the shutter fires when the scene moves or flashes (capture/single/AutoTrigger.cpp):
+    // 0 off, 1-3 motion low/medium/high, 4-6 lightning low/medium/high (model/AutoTriggerSetting.kt). Off by default.
+    val autoTrigger: Int = 0,
     // Stream the viewfinder to the Rawr app on a paired Wear OS watch and take photos from it (integration/WatchRemote.kt).
     val watchRemote: Boolean = false,
     /** Rawr 17U fork: how the TELE cell's optical zoom control looks - "bar", "wheel", "dial" or "rocker". */
@@ -1033,14 +1064,71 @@ data class SettingsValues(
 ) {
     val isVideo: Boolean get() = captureModeId == "video"
     val isLogActive: Boolean get() = isVideo && videoLogEnabled
-    fun regularRenderProfile(): ColorRenderProfile = if (isVideo) videoColorRenderProfile else colorRenderProfile
-    fun regularLutProfileId(): String? = if (isVideo) videoUserLutProfileId else selectedUserLutProfileId
+    /** The look engine's look: the stored one, or today's rendering migrated (LookSettings.migrate). */
+    fun effectiveLook(): LookSettings = look ?: LookSettings.migrate(this)
+    /** What renders in the current mode: in video a tool whose "Use in video" is off does not run. */
+    fun effectiveLookForMode(): LookSettings = effectiveLookForMode(effectiveLook())
+    /** [look] as it renders in the current mode. */
+    fun effectiveLookForMode(look: LookSettings): LookSettings =
+        if (isVideo) look.copy(localToneOn = look.localToneOn && look.localToneInVideo, dehazeOn = look.dehazeOn && look.dehazeInVideo) else look
+    // With the look engine on, the look's tonemap picks the render profile (RAWR NTRL, AgX or a Technical LUT).
+    fun regularRenderProfile(): ColorRenderProfile = when {
+        // A Technical LUT that was deleted renders as RAWR NTRL, not as a LUT that is not there.
+        lookEngineEnabled -> effectiveLook().let {
+            if (it.tonemap == LookTonemap.TechnicalLut && it.missingLutIds(userLutProfiles.map { p -> p.id }).isNotEmpty())
+                ColorRenderProfile.RawrBase else it.renderProfile
+        }
+        isVideo -> videoColorRenderProfile
+        else -> colorRenderProfile
+    }
+    fun regularLutProfileId(): String? = when {
+        lookEngineEnabled -> effectiveLook().let {
+            if (it.tonemap == LookTonemap.TechnicalLut && it.missingLutIds(userLutProfiles.map { p -> p.id }).isEmpty()) it.technicalLutId else null
+        }
+        isVideo -> videoUserLutProfileId
+        else -> selectedUserLutProfileId
+    }
+
+    /**
+     * For a capture: with the look engine on, the photo and video profile fields set from the look, so code that
+     * reads them directly (recipe, asset freezing, native capture arguments) renders the look.
+     */
+    fun lookResolved(): SettingsValues {
+        if (!lookEngineEnabled) return this
+        val l = effectiveLookForMode()
+        val profile = l.renderProfile
+        val lutId = l.technicalLutId.takeIf { l.tonemap == LookTonemap.TechnicalLut }
+        return copy(look = l, colorRenderProfile = profile, selectedUserLutProfileId = lutId,
+            videoColorRenderProfile = profile, videoUserLutProfileId = lutId,
+            filmSimEnabled = l.filmOn, filmSimLook = l.film, selectedFilmPresetId = l.filmPresetId)
+    }
+
+    // Film simulation: with the look engine on it belongs to the look; the global fields are the pre-engine setting.
+    // Everything that renders or shows film reads these, and film edits go through [withFilmEdit].
+    fun filmOn(): Boolean = if (lookEngineEnabled) effectiveLook().filmOn else filmSimEnabled
+    fun filmValues(): FilmSimLook = if (lookEngineEnabled) effectiveLook().film else filmSimLook
+    fun filmPresetId(): String? = if (lookEngineEnabled) effectiveLook().filmPresetId else selectedFilmPresetId
+    /** These values with the film fields set from the look in use, so film code that reads them directly sees its film. */
+    fun filmResolved(): SettingsValues = if (!lookEngineEnabled) this else
+        effectiveLook().let { copy(filmSimEnabled = it.filmOn, filmSimLook = it.film, selectedFilmPresetId = it.filmPresetId) }
+    /** Applies [edit] to the film fields (see [filmResolved]) and keeps the result in the look when the engine is on. */
+    fun withFilmEdit(edit: (SettingsValues) -> SettingsValues): SettingsValues {
+        if (!lookEngineEnabled) return edit(this)
+        val r = edit(filmResolved())
+        return r.copy(
+            look = effectiveLook().copy(filmOn = r.filmSimEnabled, film = r.filmSimLook, filmPresetId = r.selectedFilmPresetId),
+            filmSimEnabled = filmSimEnabled, filmSimLook = filmSimLook, selectedFilmPresetId = selectedFilmPresetId
+        )
+    }
+    fun withFilmOn(on: Boolean): SettingsValues = withFilmEdit { it.copy(filmSimEnabled = on) }
     fun effectiveVideoBitDepth(): Int = if (videoLogEnabled) 10 else videoEncoder.sanitized().bitDepth
     fun effectiveRenderProfileId(): Int =
         if (isLogActive) videoLogProfile.nativeId else regularRenderProfile().nativeIdFor(isVideo)
-    fun regularAgxPreset(): AgxPreset = if (isVideo) videoAgxPreset else agxPreset
+    /** The AgX preset and values a look carries (it then does not use the app's own AgX settings). */
+    private fun lookAgx(): AgxLookData? = if (lookEngineEnabled) effectiveLook().agx else null
+    fun regularAgxPreset(): AgxPreset = lookAgx()?.preset ?: if (isVideo) videoAgxPreset else agxPreset
     fun agxValuesFor(preset: AgxPreset): AgxValues = agxValues[preset] ?: preset.defaults
-    fun activeAgxValues(): AgxValues = agxValuesFor(regularAgxPreset())
+    fun activeAgxValues(): AgxValues = lookAgx()?.values ?: agxValuesFor(regularAgxPreset())
     fun isAgxActive(): Boolean = !isLogActive && regularRenderProfile() == ColorRenderProfile.AgX
 
     fun captureRendererDisplayName(): String = activeProfileLabel()
@@ -1379,13 +1467,27 @@ val SettingsValues.activeLensHasOwnLook: Boolean
  * look becomes the active one. Lenses without their own look all use the shared look.
  */
 fun SettingsValues.withLensSelected(lensId: String?): SettingsValues {
-    if (lensId == lastLensId) return this
+    if (lensId == lastLensId) return withDefaultLoficLook()
     val current = currentLook
     val previous = lastLensId
     val stored = if (previous != null && previous in lookByLens) copy(lookByLens = lookByLens + (previous to current))
     else copy(sharedLook = current)
     val target = lensId?.let { stored.lookByLens[it] } ?: stored.sharedLook ?: current
-    return stored.withLook(target).copy(lastLensId = lensId)
+    return stored.withLook(target).copy(lastLensId = lensId).withDefaultLoficLook()
+}
+
+internal const val LOFIC_LENS_ID = "1x LOFIC"
+
+/** Built-in LOFIC uses its own photo look. A custom lens must actually request the LOFIC layout. */
+internal fun SettingsValues.isLoficLens(id: String): Boolean =
+    lensProfiles?.firstOrNull { it.name == id }?.session?.lofic ?: (id == LOFIC_LENS_ID)
+
+internal fun SettingsValues.withDefaultLoficLook(): SettingsValues {
+    val lens = lastLensId ?: return this
+    if (loficSharedLook || lens in lookByLens || !isLoficLens(lens)) return this
+    val initial = currentLook.copy(colorRenderProfile = ColorRenderProfile.AgX, agxPreset = AgxPreset.BlenderBase,
+        selectedUserLutProfileId = null, selectedAgxLookId = null, agxTone = ProfileTone.Neutral, filmSimEnabled = false)
+    return copy(sharedLook = currentLook, lookByLens = lookByLens + (lens to initial)).withLook(initial)
 }
 
 /** "Own look for <active lens>": on starts from the current look; off returns the lens to the shared look. */
@@ -1393,9 +1495,11 @@ fun SettingsValues.withOwnLookForActiveLens(own: Boolean): SettingsValues {
     val lens = lastLensId ?: return this
     val current = currentLook
     return if (own) {
-        if (lens in lookByLens) this else copy(lookByLens = lookByLens + (lens to current), sharedLook = current)
+        if (lens in lookByLens) this else copy(lookByLens = lookByLens + (lens to current), sharedLook = current,
+            loficSharedLook = loficSharedLook && !isLoficLens(lens))
     } else {
-        if (lens !in lookByLens) this else copy(lookByLens = lookByLens - lens).withLook(sharedLook ?: current)
+        if (lens !in lookByLens) this else copy(lookByLens = lookByLens - lens,
+            loficSharedLook = loficSharedLook || isLoficLens(lens)).withLook(sharedLook ?: current)
     }
 }
 

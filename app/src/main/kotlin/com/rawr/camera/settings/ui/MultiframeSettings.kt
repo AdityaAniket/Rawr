@@ -2,13 +2,7 @@ package com.rawr.camera.settings.ui
 
 import com.rawr.camera.i18n.tr
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.dp
-import java.util.Locale
 import androidx.compose.ui.Modifier
 import com.rawr.camera.settings.architecture.*
 import com.rawr.camera.settings.model.*
@@ -77,16 +71,6 @@ internal fun MultiframeSettings(state: SettingsUiState, dispatch: SettingsDispat
             // Maximum Frames first (Ed's #188); HDR+ Bracketed sets its own frame counts in its group below.
             if (!bracketed) {
                 MultiframeSlider(spec(MultiframeNumericParameter.MaxFrames), tuning, enabled, dispatch)
-                MultiframeFramePresetsRow(tuning.maxFrames, lensFrameLimit, enabled, dispatch)
-                if (tuning.maxFrames > 30) {
-                    val burstLabel = String.format(Locale.US, "%.1f", tuning.maxFrames / 30f)
-                    Text(
-                        "~$burstLabel s ZSL burst window at 30 fps — hold steady or use OIS/tripod for best alignment.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = SettingsRowHorizontalPadding, vertical = 4.dp)
-                    )
-                }
                 if (lensFrameLimit in 1 until tuning.maxFrames) {
                     androidx.compose.material3.Text(
                         if (lensFrameLimit == 1) "Limited to 1 frame by this lens profile (single photo)."
@@ -246,33 +230,4 @@ private fun MultiframeSlider(
                 null
             }
     ) { dispatch.invoke(SetMultiframeNumericValue(spec.parameter, it)) }
-}
-
-
-@Composable
-private fun MultiframeFramePresetsRow(
-    currentFrames: Int,
-    lensFrameLimit: Int,
-    enabled: Boolean,
-    dispatch: SettingsDispatch
-) {
-    val presets = listOf(6, 17, 30, 60, 90)
-    val effectiveMax = if (lensFrameLimit > 0) lensFrameLimit else MAX_BURST_FRAMES
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = SettingsRowHorizontalPadding, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        presets.forEach { preset ->
-            val chipEnabled = enabled && preset <= effectiveMax
-            FilterChip(
-                selected = currentFrames == preset,
-                onClick = { dispatch.invoke(SetMultiframeNumericValue(MultiframeNumericParameter.MaxFrames, preset.toFloat())) },
-                enabled = chipEnabled,
-                label = { Text("${preset}f") },
-                modifier = Modifier.testTag(SettingsTestTags.row("Multiframe", "preset_$preset"))
-            )
-        }
-    }
 }

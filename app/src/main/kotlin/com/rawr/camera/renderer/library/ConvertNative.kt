@@ -10,6 +10,12 @@ internal object ConvertNative {
     /** [width, height, argb...] unrotated, or null. */
     external fun thumbnail(path: String, maxSide: Int): IntArray?
 
+    /** 72 counts of scene luminance in quarter-stop bins from -10 to +8 stops around mid-grey, or null. */
+    external fun sceneHistogram(path: String, maxSide: Int): IntArray?
+
+    /** The tone curve ((x, y) pairs in [0, 1]) of the camera profile embedded in the DNG, or null when it has none. */
+    external fun dcpToneCurve(path: String): FloatArray?
+
     external fun newJob(): Long
     external fun releaseJob(job: Long)
     /** Current file progress in permille. */

@@ -17,7 +17,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 
 /**
- * Rawr 17U fork: the "dock" capture layout (Settings > Viewfinder & controls > New capture layout, in testing; mock-ups
+ * Rawr 17U fork: the "dock" capture layout (Settings > Display & Control > New capture layout, in testing; mock-ups
  * of Dec 6). Every control is the same cell: a small label over a value, hairlines between cells, no fills; what is
  * selected or being set is white with a dot, the rest grey; the theme colour is left to recording and warnings.
  * Phase 1: the look of the lens line and the value cells, and the top bar as a row of option cells under the values

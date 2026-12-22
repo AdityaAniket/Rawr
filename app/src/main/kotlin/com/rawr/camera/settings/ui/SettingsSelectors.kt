@@ -131,7 +131,7 @@ private fun selectorModel(state: SettingsUiState, kind: ChoiceSelectorKind): Sel
             supported.mapIndexed { position, index ->
                 ChoiceCandidate(id = index.toString(), label = options[position])
             },
-            state.values.filmSimLook.outputColorSpace.toString()
+            state.values.filmValues().outputColorSpace.toString()
         )
     }
 }

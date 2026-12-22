@@ -19,6 +19,7 @@
 #include "tonemap/lut/Lut3D.h"
 #include "tonemap/lut/LutChain.h"
 #include "tonemap/DirectRender.h"
+#include "tonemap/look/LookPixelStage.h"
 
 namespace {
 using tonemap::TonemapConfig;
@@ -616,6 +617,8 @@ struct Args {
     std::array<float, 9> cameraMatrix{{CAM[0], CAM[1], CAM[2], CAM[3], CAM[4], CAM[5], CAM[6], CAM[7], CAM[8]}};
     uint32_t outputBits = 8, renderTransform = 0, outputGamut = 0, outputTransfer = 1;
     bool neutralTexture = false, userTexture = false, videoMonitor = false, specialize = false;
+    bool updatableLut = false, lookStage = false;  // look engine setup (TonemapCreateInfo)
+    uint32_t frames = 1;
     float highlightCompression = 0, highlightGain = 1, exposureEV = 0;
     // Blacks, Shadows, Contrast, Midtones, Highlights, Whites, Saturation, Vibrance (UI -100..+100).
     std::array<float, 8> tone{};
@@ -681,6 +684,9 @@ Args args(int ac, char** av) {
         else if (k == "--user-texture") { a.userTexture = true; a.neutralTexture = true; }
         else if (k == "--neutral-texture") a.neutralTexture = true;
         else if (k == "--specialize") a.specialize = true;
+        else if (k == "--updatable-lut") a.updatableLut = true;
+        else if (k == "--look-stage") a.lookStage = true;
+        else if (k == "--frames") a.frames = std::stoul(val());
         else if (k == "--video-monitor") a.videoMonitor = true;
         else if (k == "--highlight-compression") a.highlightCompression = std::stof(val());
         else if (k == "--highlight-gain") a.highlightGain = std::stof(val());
@@ -833,8 +839,11 @@ int main(int argc, char** argv) {
         ci.shaderSpirvBytes = spv.size() * 4;
         ci.workgroupSizeX = a.lx;
         ci.workgroupSizeY = a.ly;
-        ci.maxFramesInFlight = 1;
+        ci.maxFramesInFlight = a.frames;
         ci.outputFormat = outputFormat;
+        const auto lookStage = tonemap::look::packPixelStage(tonemap::look::LookParams{});
+        ci.updatableUserLut = a.updatableLut;
+        if (a.lookStage) ci.lookStage = &lookStage;
         ci.neutralLutTexture = a.neutralTexture;
         ci.specializeRenderPath = a.specialize;
         ci.userLutTexture = a.userTexture;

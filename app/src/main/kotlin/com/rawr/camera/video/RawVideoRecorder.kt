@@ -180,13 +180,45 @@ class RawVideoRecorder(private val context: Context, private val preview: RawPre
         record.startRecording()
         audioThread = Thread({
             val buffer = ByteArray(CHUNK_BYTES)
-            val chunkNs = CHUNK_BYTES / 4 * 1_000_000_000L / AUDIO_RATE
+            // Rawr 17U fork: a chunk is stamped with the time its first sample was recorded, counted in samples from
+            // the first one (boot time, as the sensor's). It was stamped with the time it was handed over, which comes
+            // in fits and starts (a 30 Nov .rraw: 123 chunks of 20 ms up to ~50 ms out of place, none lost), and a
+            // reader that places chunks by their stamps (Klipp 0.23's 8 ms rule) cut and padded the sound. Chunks are
+            // moved later only when sound was really lost: the hand-over falling LOST_NS further behind than it began.
+            val stamp = android.media.AudioTimestamp()
+            var frames = 0L
+            var startNs = 0L
+            var firstLagNs = 0L
+            var recorderClock = false
+            var worstLagNs = 0L
+            var losses = 0
             while (audioOn) {
                 val n = record.read(buffer, 0, buffer.size)
                 if (n <= 0) continue
-                // The chunk ended about now: its first sample is one chunk earlier (boot time, as the sensor's).
-                RawVideoNative.nativeAudio(buffer, n, SystemClock.elapsedRealtimeNanos() - chunkNs * n / CHUNK_BYTES)
+                val read = n / 4
+                val arrivedNs = SystemClock.elapsedRealtimeNanos() - read * 1_000_000_000L / AUDIO_RATE
+                if (startNs == 0L) {
+                    val known = runCatching {
+                        record.getTimestamp(stamp, android.media.AudioTimestamp.TIMEBASE_BOOTTIME) == AudioRecord.SUCCESS
+                    }.getOrDefault(false) && stamp.nanoTime > 0L
+                    val recordedNs = if (known) stamp.nanoTime - stamp.framePosition * 1_000_000_000L / AUDIO_RATE else 0L
+                    // The recorder's own clock when it is believable (within half a second of the hand-over).
+                    recorderClock = known && kotlin.math.abs(arrivedNs - recordedNs) < 500_000_000L
+                    startNs = if (recorderClock) recordedNs else arrivedNs
+                    firstLagNs = arrivedNs - startNs
+                }
+                var atNs = startNs + frames * 1_000_000_000L / AUDIO_RATE
+                val lostNs = arrivedNs - atNs - firstLagNs
+                if (lostNs > LOST_NS) {
+                    startNs += lostNs
+                    atNs += lostNs
+                    losses++
+                } else if (lostNs > worstLagNs) worstLagNs = lostNs
+                RawVideoNative.nativeAudio(buffer, n, atNs)
+                frames += read
             }
+            android.util.Log.i("RawVideo", "RAW_AUDIO_STAMPS frames=$frames clock=${if (recorderClock) "recorder" else "arrival"} " +
+                "firstLagMs=${firstLagNs / 1_000_000} worstLateMs=${worstLagNs / 1_000_000} losses=$losses")
         }, "RawVideoAudio").apply { start() }
     }
 
@@ -266,6 +298,8 @@ class RawVideoRecorder(private val context: Context, private val preview: RawPre
 
     private companion object {
         const val AUDIO_RATE = 48_000
+        /** Sound counted as lost once its hand-over is this much later than its place by the sample count. */
+        const val LOST_NS = 200_000_000L
         const val CHUNK_BYTES = 48_000 / 50 * 4  // 20 ms of stereo 16-bit
     }
 }

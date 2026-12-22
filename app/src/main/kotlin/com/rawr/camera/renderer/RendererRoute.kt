@@ -50,7 +50,8 @@ import kotlinx.coroutines.launch
 internal fun RendererRoute(viewModel: RendererViewModel, onExit: () -> Unit) {
     val store = viewModel.store
     val snackbar = remember { SnackbarHostState() }
-    val jobs by store.jobs.collectAsStateWithLifecycle()
+    val allJobs by store.jobs.collectAsStateWithLifecycle()
+    val jobs = remember(allJobs) { allJobs.filterNot { it.isReference } }
     val busy by store.busy.collectAsStateWithLifecycle()
     val bulk by store.bulk.collectAsStateWithLifecycle()
     val progress by store.progress.collectAsStateWithLifecycle()

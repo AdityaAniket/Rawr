@@ -5,7 +5,10 @@ import com.rawr.camera.settings.model.AgxLook
 import com.rawr.camera.settings.model.AgxPreset
 import com.rawr.camera.settings.model.AgxValues
 import com.rawr.camera.settings.model.FilmPreset
+import com.rawr.camera.settings.model.AgxLookData
 import com.rawr.camera.settings.model.FilmSimLook
+import com.rawr.camera.settings.model.LookSettings
+import com.rawr.camera.settings.model.LookTonemap
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -14,6 +17,18 @@ internal sealed interface ImportedLook {
     val name: String
     data class Film(override val name: String, val look: FilmSimLook) : ImportedLook
     data class Agx(override val name: String, val base: AgxPreset, val values: AgxValues) : ImportedLook
+    /** A look file of the look engine (version 2): the whole look. */
+    data class Look(override val name: String, val look: LookSettings) : ImportedLook
+    /** The same from a zip that carried its LUTs: [profiles] are the ones to add, the look already names the right ids. */
+    data class WithLuts(override val name: String, val look: LookSettings, val profiles: List<com.rawr.camera.settings.model.ImportedLutProfile>) : ImportedLook
+
+    /** The look an imported file becomes in the library; null for a kind with no look equivalent yet. */
+    fun toLookSettings(): LookSettings? = when (this) {
+        is Look -> look
+        is WithLuts -> look
+        is Agx -> LookSettings(tonemap = LookTonemap.AgX, agx = AgxLookData(base, values))
+        is Film -> null
+    }
 }
 
 /**
@@ -23,7 +38,8 @@ internal sealed interface ImportedLook {
  */
 internal object LookFileCodec {
     private const val FORMAT = "rawr-look"
-    private const val VERSION = 1
+    /** Version 1: film and agx files. Version 2 adds kind "look" (the look engine's whole look). */
+    private const val VERSION = 2
     const val MIME = "application/json"
 
     fun encodeAgxLooks(looks: List<AgxLook>): String = JSONArray().apply {
@@ -42,12 +58,17 @@ internal object LookFileCodec {
     }
 
     fun exportFilm(preset: FilmPreset): String = JSONObject()
-        .put("format", FORMAT).put("version", VERSION).put("kind", "film")
+        .put("format", FORMAT).put("version", 1).put("kind", "film")
         .put("name", preset.name).put("look", FilmSimCodec.encodeLook(preset.look))
         .toString(2)
 
+    fun exportLook(name: String, look: LookSettings): String = JSONObject()
+        .put("format", FORMAT).put("version", VERSION).put("kind", "look")
+        .put("name", name).put("look", look.toJson())
+        .toString(2)
+
     fun exportAgx(look: AgxLook): String = agxJson(look.name, look.base, look.values)
-        .put("format", FORMAT).put("version", VERSION).put("kind", "agx")
+        .put("format", FORMAT).put("version", 1).put("kind", "agx")
         .toString(2)
 
     fun import(text: String): ImportedLook {
@@ -60,6 +81,9 @@ internal object LookFileCodec {
                 "Film look is damaged"
             })
             "agx" -> requireNotNull(decodeAgx(j)) { "AgX look is damaged" }
+            "look" -> ImportedLook.Look(name, LookSettings.fromJson(requireNotNull(j.optJSONObject("look")) {
+                "Look is damaged"
+            }))
             else -> throw IllegalArgumentException("Unknown look kind")
         }
     }

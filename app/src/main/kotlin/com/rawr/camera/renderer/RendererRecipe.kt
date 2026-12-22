@@ -1,6 +1,7 @@
 package com.rawr.camera.renderer
 
 import com.rawr.camera.integration.CaptureRecipe
+import com.rawr.camera.lofic.LoficToneSettings
 import com.rawr.camera.model.TonemapCatalog
 import com.rawr.camera.model.valueFor
 import com.rawr.camera.model.withValue
@@ -45,7 +46,7 @@ internal object RendererRecipe {
 
     /** Capture metadata every draft carries from its source, whatever the editor settings. */
     private val sourceKeys =
-        listOf("aePostGain", "adaptiveTone", "localTone", "capturedAutoKeyExposure", "timestampNs", "resolvedFrame",
+        listOf("aePostGain", "adaptiveTone", "localTone", "capturedAutoKeyExposure", "timestampNs", "resolvedFrame", "loficAgxRange",
             "meterSceneKey", "meterSceneKeyNight", "meterSceneKeyEv")  // Rawr 17U fork: a multi-lens DNG's gain is metered by the Renderer
 
     /** Capture-time adaptive shadow lift in a draft or source recipe; null when it carries none. */
@@ -116,7 +117,28 @@ internal object RendererRecipe {
         return withSourceCfa(draft.toString(), sourceCfa(previousDraft))
     }
 
-    fun startingDraft(source: String, library: SettingsValues, captured: Boolean): String {
+    /** A LOFIC merge carries exposure but no measured adaptive curve. JNI meters Global on the merged DNG. */
+    fun loficOriginal(library: SettingsValues, range: LoficAgxRange? = null): String {
+        val photo = LoficToneSettings(library).applyTo(neutral(library))
+        val values = if (range == null) photo else photo.copy(agxValues = AgxPreset.entries.associateWith { preset ->
+            val controls = photo.agxValuesFor(preset)
+            if (preset == photo.agxPreset && photo.selectedAgxLook() != null) controls
+            else range.apply(preset, photo.agxDrafts[agxLookKey(preset, null)] ?: controls)
+        })
+        return JSONObject(encode(values)).apply {
+            if (range != null) put("loficAgxRange", JSONObject().put("white", range.white).put("black", range.black))
+            if (values.photoToneMapping == PhotoToneMapping.Local) {
+                put("localTone", JSONObject().put("version", 2)
+                    .put("shadowsEv", LocalToneLimits.shadowsEv(values.localToneShadowsEv).toDouble()))
+            } else {
+                put("adaptiveToneMode", values.autoKeyExposure.name)
+            }
+        }.toString()
+    }
+
+    fun startingDraft(source: String, library: SettingsValues, captured: Boolean, lofic: Boolean = false): String {
+        // The queued original already has the per-shot look and the range of this merged DNG.
+        if (lofic) return source
         val snapshot = if (captured) decode(source, library) else library.copy(captureModeId = "photo")
         return JSONObject(encode(snapshot)).apply {
             val metadata = JSONObject(source)
@@ -125,7 +147,7 @@ internal object RendererRecipe {
     }
 
     fun encode(v: SettingsValues): String = JSONObject(CaptureRecipe.encode(v)).apply {
-        put("editorFilmPresetId", v.selectedFilmPresetId)
+        put("editorFilmPresetId", v.filmPresetId())
         put("editorProfiles", LutProfileCodec.encode(v.userLutProfiles))
         put("editorTones", JSONObject().apply {
             put("rawr", LutProfileCodec.encodeTone(v.rawrBaseTone))
@@ -332,6 +354,15 @@ internal object RendererRecipe {
             if (a.has("lookId")) library.agxLooks.firstOrNull { it.id == a.optString("lookId") && it.base == preset }
             else library.agxLooks.firstOrNull { it.base == preset && it.values == values }
         }
+        // withAgxLook restores inactive choices from drafts. Keep these local to the Renderer job.
+        val drafts = j.optJSONObject("loficAgxRange")?.let { bounds ->
+            val range = LoficAgxRange(bounds.getDouble("white").toFloat(), bounds.getDouble("black").toFloat())
+            AgxPreset.entries.associate { preset ->
+                val controls = if (preset == agx?.first && agxLook != null) range.apply(preset, preset.defaults)
+                    else d.agxValuesFor(preset)
+                agxLookKey(preset, null) to controls
+            }
+        } ?: d.agxDrafts
         val profile = when {
             j.optString("colorRenderProfile") == ColorRenderProfile.SRgb.name -> ColorRenderProfile.SRgb
             j.optString("colorRenderProfile") == ColorRenderProfile.Rec709.name -> ColorRenderProfile.Rec709
@@ -344,7 +375,7 @@ internal object RendererRecipe {
             local.optDouble("sigma", 5.0).toFloat(), local.optInt("coarsestMip", 6),
             local.optBoolean("boostLocalContrast", false),
             local.optDouble("shadowDetail", LocalToneLimits.DEFAULT_SHADOW_DETAIL.toDouble()).toFloat()).sanitized()
-        return d.copy(imageTone = tone, localToneTuning = tuning,
+        val decoded = d.copy(imageTone = tone, localToneTuning = tuning,
             colorRenderProfile = profile,
             srgbTone = if (profile == ColorRenderProfile.SRgb) profileTone else d.srgbTone,
             rec709Tone = if (profile == ColorRenderProfile.Rec709) profileTone else d.rec709Tone,
@@ -352,6 +383,7 @@ internal object RendererRecipe {
             agxPreset = agx?.first ?: d.agxPreset,
             selectedAgxLookId = agxLook?.id,
             agxValues = agx?.let { d.agxValues + it } ?: d.agxValues,
+            agxDrafts = drafts,
             rawrBaseTone = if (profile == ColorRenderProfile.RawrBase) profileTone else d.rawrBaseTone,
             filmSimEnabled = j.optBoolean("filmSimEnabled"), filmSimLook = film,
             // The preset library is shared with Settings: a draft's frozen copy
@@ -380,6 +412,14 @@ internal object RendererRecipe {
             photoCaptureSharpeningEnabled = j.optBoolean("captureSharpeningEnabled", false),
             photoCaptureSharpeningLevel = CaptureSharpeningLevel.entries
                 .firstOrNull { it.name == j.optString("captureSharpeningLevel") } ?: CaptureSharpeningLevel.Low,
+            // Older DNGs carry no method: Richardson-Lucy.
+            photoCaptureSharpeningFineDetail = j.optString("captureSharpeningMethod") == "FineDetail",
+            // DNGs captured before the look engine carry no key: the current renderer.
+            lookEngineEnabled = j.optBoolean("lookEngine", false),
+            look = if (j.optBoolean("lookEngine", false))
+                com.rawr.camera.settings.model.LookSettings.fromRecipe(
+                    j.optString("lookControls"), j.optString("lookLut"), profile, selected)
+            else null,
             photoDenoise = DenoiseConfig.fromLegacy(
                 enabled = j.optBoolean("denoiseEnabled", false),
                 waveletStrength = j.optDouble("denoiseStrength", 1.0).toFloat(),
@@ -387,6 +427,9 @@ internal object RendererRecipe {
                 waveletLuma = j.optDouble("denoiseLuma", 0.25).toFloat(),
                 waveletScales = j.optInt("denoiseScales", 7)
             ))
+        // The recipe stores film as plain fields; with the look engine on the editor reads it from the look.
+        return if (decoded.lookEngineEnabled) decoded.copy(look = decoded.look?.copy(
+            filmOn = decoded.filmSimEnabled, film = decoded.filmSimLook, filmPresetId = decoded.selectedFilmPresetId)) else decoded
     }
     fun neutral(library: SettingsValues): SettingsValues = SettingsCatalog.initialState().values.copy(
         userLutProfiles = library.userLutProfiles, filmPresets = library.filmPresets, agxLooks = library.agxLooks,

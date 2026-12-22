@@ -14,6 +14,7 @@
 #include "encoding/LensMetadata.h"
 #include "encoding/dng/DngExif.h"
 #include "encoding/dng/DngGainMapOpcode.h"
+#include "encoding/dng/DngNoiseMeasure.h"
 #include "encoding/dng/DngProvenance.h"
 #include "geometry/CfaPattern.h"
 
@@ -288,7 +289,7 @@ std::optional<TinyDngWriteParams> makeTinyDngWriteParams(const rawrcam::imaging:
 
     // --- CFA ---
     if (!isLinear16) {
-        p.cfa.present = 1;
+    p.cfa.present = 1;
     p.cfa.pattern_dim[0] = 2;
     p.cfa.pattern_dim[1] = 2;
     const auto bytes = rawrcam::geometry::cfaColorIndices(activePattern);
@@ -297,8 +298,8 @@ std::optional<TinyDngWriteParams> makeTinyDngWriteParams(const rawrcam::imaging:
     p.cfa.plane_color[0] = 0;
     p.cfa.plane_color[1] = 1;
     p.cfa.plane_color[2] = 2;
-        p.cfa.plane_color_count = 3;
-        p.cfa.layout = 1;
+    p.cfa.plane_color_count = 3;
+    p.cfa.layout = 1;
     }
 
     // --- RAW core ---
@@ -306,6 +307,7 @@ std::optional<TinyDngWriteParams> makeTinyDngWriteParams(const rawrcam::imaging:
     raw.has_dng_version = 1;
     raw.dng_version[0] = 1;
     raw.dng_version[1] = 7;
+
     raw.has_dng_backward_version = 1;
     raw.dng_backward_version[0] = 1;
     raw.dng_backward_version[1] = 1;
@@ -318,20 +320,14 @@ std::optional<TinyDngWriteParams> makeTinyDngWriteParams(const rawrcam::imaging:
         raw.black_level[0] = 0;
         raw.black_level[1] = 0;
         raw.black_level[2] = 0;
+        raw.black_level[3] = 0;
         raw.white_level_present = 1;
         raw.white_level[0] = 65535;
-        raw.has_active_area = 1;
-        raw.active_area[0] = 0;
-        raw.active_area[1] = 0;
-        raw.active_area[2] = captureContext.linearHeight;
-        raw.active_area[3] = captureContext.linearWidth;
-        raw.has_crop = 1;
-        raw.crop_origin[0] = 0;
-        raw.crop_origin[1] = 0;
-        raw.crop_size[0] = double(captureContext.linearWidth);
-        raw.crop_size[1] = double(captureContext.linearHeight);
+        raw.white_level[1] = 65535;
+        raw.white_level[2] = 65535;
+        raw.white_level[3] = 65535;
     } else {
-        raw.has_black_level_exact = 1;
+    raw.has_black_level_exact = 1;
     const auto black = rawrcam::geometry::reorderRggbByCode(frame.metadata.blackLevelPhysicalRggb, activePattern);
     for (int i = 0; i < 4; ++i) raw.black_level_exact[i] = black[size_t(i)];
     raw.black_level_present = 1;
@@ -340,6 +336,7 @@ std::optional<TinyDngWriteParams> makeTinyDngWriteParams(const rawrcam::imaging:
     raw.black_level_repeat[1] = 2;
     raw.white_level_present = 1;
     raw.white_level[0] = std::max(1, int(std::round(frame.metadata.effectiveWhiteLevel)));
+    }
     raw.has_active_area = 1;
     raw.active_area[0] = gm->activeTop;
     raw.active_area[1] = gm->activeLeft;
@@ -349,8 +346,7 @@ std::optional<TinyDngWriteParams> makeTinyDngWriteParams(const rawrcam::imaging:
     raw.crop_origin[0] = 0;
     raw.crop_origin[1] = 0;
     raw.crop_size[0] = double(gm->activeRight - gm->activeLeft);
-        raw.crop_size[1] = double(gm->activeBottom - gm->activeTop);
-    }
+    raw.crop_size[1] = double(gm->activeBottom - gm->activeTop);
     raw.has_default_scale = 1;
     raw.default_scale[0] = 1.0;
     raw.default_scale[1] = 1.0;
@@ -428,7 +424,26 @@ std::optional<TinyDngWriteParams> makeTinyDngWriteParams(const rawrcam::imaging:
         raw.has_lens_info = 1;
     }
 
-    if (!isLinear16 && frame.metadata.sensorNoiseProfile.size() >= 8) {
+    bool noiseMeasured = false;
+    if (captureContext.measureNoiseProfile && gm->activeRight > gm->activeLeft &&
+        gm->activeBottom > gm->activeTop && frame.packedRowStrideBytes >= frame.width * 2u &&
+        frame.raw16.size() >= size_t(frame.packedRowStrideBytes) * frame.height) {
+        CfaNoiseInput input;
+        input.data = frame.raw16.data() + size_t(gm->activeTop) * frame.packedRowStrideBytes +
+                     size_t(gm->activeLeft) * 2u;
+        input.width = gm->activeRight - gm->activeLeft;
+        input.height = gm->activeBottom - gm->activeTop;
+        input.rowStrideBytes = frame.packedRowStrideBytes;
+        input.colors = rawrcam::geometry::cfaColorIndices(activePattern);
+        input.black = rawrcam::geometry::reorderRggbByCode(frame.metadata.blackLevelPhysicalRggb, activePattern);
+        input.white = frame.metadata.effectiveWhiteLevel;
+        if (const auto measured = measureCfaNoiseProfile(input)) {
+            for (size_t i = 0; i < 6; ++i) raw.noise_profile[i] = (*measured)[i];
+            raw.noise_profile_count = 6;
+            noiseMeasured = true;
+        }
+    }
+    if (!noiseMeasured && frame.metadata.sensorNoiseProfile.size() >= 8) {
         const auto& n = frame.metadata.sensorNoiseProfile;
         std::array<std::array<double, 2>, 4> physical{};
         const auto assign = [&](int p0, int p1, int p2, int p3) {

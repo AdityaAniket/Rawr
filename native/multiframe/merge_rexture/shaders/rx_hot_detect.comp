@@ -11,6 +11,10 @@ layout(set = 0, binding = 2, std430) buffer HotList {
     uint pad0, pad1, pad2;
     ivec2 sites[];
 } hot;
+// Rawr 17U fork (Dec 17): the burst's per-pixel sum, for warm pixels (single = 2 adds rawA, single = 3 reads the mean).
+layout(set = 0, binding = 3, std430) buffer HotSum {
+    uint sum[];
+} acc;
 layout(push_constant) uniform P {
     vec4 black;      // per raster phase (y & 1) * 2 + (x & 1)
     float white;
@@ -23,6 +27,11 @@ layout(push_constant) uniform P {
                         // side by side (same colour) are both found; 0 = the brightest (as before)
     int single;         // Rawr 17U fork (hot12): 1 = rawA alone with the single-frame rule (findIsolatedHotPixels): defects
                         // that light up only in the reference frame (hot12 HDR+ B: 44 visible dots, ~22 steps over black)
+                        // Rawr 17U fork (Dec 17): 2 = add rawA to the sum (frames = this frame's index, 0 starts it);
+                        // 3 = the single-frame rule on the mean of the sum (frames = how many were added), with a lower
+                        // floor: warm pixels, a few steps over black, hidden by one frame's noise but left as coloured dots
+                        // once the burst averages the noise away (Tom's 3.2x report: ~38 red dots in Rexture at 1/4 s)
+    int frames;
 }
 p;
 
@@ -52,12 +61,18 @@ void append(ivec2 q) {
     if (i < uint(p.maxCount)) hot.sites[i] = q;
 }
 
-// One pixel of one colour 20 or more 10-bit steps over black, 3x every same-colour neighbour (distance 2) and every
-// touching pixel; one touching pixel of another colour may be as bright as v (a pair), and is then listed too.
-void singleFrame(ivec2 q) {
+float sampleAt(ivec2 n, bool mean) {
+    if (!mean) return norm(imageLoad(rawA, n).x, n);
+    return norm(uint(float(acc.sum[n.y * p.w + n.x]) / float(max(p.frames, 1)) + 0.5), n);
+}
+
+// One pixel of one colour 20 or more 10-bit steps over black (6 on the burst's mean), 3x every same-colour neighbour
+// (distance 2) and every touching pixel; one touching pixel of another colour may be as bright as v (a pair), and is then
+// listed too.
+void singleFrame(ivec2 q, bool mean) {
     const float unit = 1.0 / 959.0;
-    float v = norm(imageLoad(rawA, q).x, q);
-    if (v <= 20.0 * unit) return;
+    float v = sampleAt(q, mean);
+    if (v <= (mean ? 6.0 : 20.0) * unit) return;
     float limit = v / 3.0, pairLimit = v, floorLevel = 2.0 * unit;
     int partners = 0;
     ivec2 partner = q;
@@ -68,7 +83,7 @@ void singleFrame(ivec2 q) {
             bool near = abs(dx) <= 1 && abs(dy) <= 1;
             if (!same && !near) continue;
             ivec2 n = q + ivec2(dx, dy);
-            float u = max(norm(imageLoad(rawA, n).x, n), floorLevel);
+            float u = max(sampleAt(n, mean), floorLevel);
             if (u < limit) continue;
             if (!same && u <= pairLimit && partners == 0) {
                 partners = 1;
@@ -83,9 +98,16 @@ void singleFrame(ivec2 q) {
 
 void main() {
     ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (p.single == 2) {
+        if (q.x >= p.w || q.y >= p.h) return;
+        uint i = uint(q.y * p.w + q.x);
+        uint v = imageLoad(rawA, q).x;
+        acc.sum[i] = p.frames == 0 ? v : acc.sum[i] + v;
+        return;
+    }
     if (q.x < 2 || q.y < 2 || q.x >= p.w - 2 || q.y >= p.h - 2) return;
     if (p.single != 0) {
-        singleFrame(q);
+        singleFrame(q, p.single == 3);
         return;
     }
     if (!impulse(q, false) || !impulse(q, true)) return;

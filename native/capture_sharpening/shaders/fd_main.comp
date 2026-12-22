@@ -1,0 +1,182 @@
+#version 450
+// Fine-detail pass 2: per-size noise-gated detail boost of the square-root luma, applied to RGB as a ratio.
+//
+//   L = sqrt(Y);  bands b0 = L - G(0.5) L,  b1 = G(0.5) L - G(0.7) L   (G(s): Gaussian, sigma s px)
+//   per band: E = G(1.5) b^2 (local energy), n = noise variance of the band (white-noise share of the
+//   sqrt-luma variance (g a Y + g^2 b) / 4Y, g = green lens-shading gain), w = max(E - n, 0) / (max(E - n, 0) + n)
+//   (Wiener-like signal share)
+//   L' = L + strength * sum (gain_k - 1) w_k b_k;  RGB *= clamp(L'^2 / Y, 0.6, 1.8)
+//
+// The two gains are a least-squares fit of the band responses to a target luma frequency response (about
+// x1.35 at 0.2, x2.1 at 0.4 and x2.4 at 0.5 cycles/px); coarser bands fitted to gain ~1 and are left out.
+// Flat and noisy areas get w ~ 0 (no change); textured areas get the full curve.
+//
+// Layout: four horizontal pixels per invocation (one texel of the luma plane), a 16x16 workgroup covers 64 x 16
+// output pixels and reads a 7 px apron (3 for the band blurs, 4 for the energy blur); it writes only its own
+// pixels of the image, so the in-place write never feeds another tile. Intermediates live in shared memory as
+// vectors (fp16 pairs for the blurred luma, bands and energies) so each blur tap is one vector read: scalar
+// shared-memory taps made this pass several times slower on Adreno. The blurred luma is stored relative to the
+// tile's centre luma, so fp16 keeps its precision relative to the local contrast.
+layout(local_size_x = 16, local_size_y = 16) in;
+#include "fd_common.glsl"
+
+// Gaussian kernels (sigma 0.5 and 0.7 truncated at 4 sigma; sigma 1.5 at radius 4, renormalised), centre first.
+#define K5_0 0.786570726
+#define K5_1 0.106450772
+#define K5_2 0.000263865
+#define K7_0 0.569845784
+#define K7_1 0.205399653
+#define K7_2 0.009618931
+#define K7_3 0.000058525
+#define KE_0 0.266559975
+#define KE_1 0.213444542
+#define KE_2 0.109586082
+#define KE_3 0.03607497
+#define KE_4 0.007614419
+// White-noise variance share of each band (sum of the squared 2D band kernel).
+const float FRAC0 = 0.1739520, FRAC1 = 0.0948078;
+const float GAIN0 = 2.5656244, GAIN1 = 2.0293136;
+const float QSCALE = 16384.0;  // energies stored x QSCALE so noise-level values stay normal fp16
+
+const int TX = 16, TY = 16;           // output tile: texels x rows
+const int LR = TY + 14, LC = TX + 4;  // luma tile: 30 rows (7 apron), 20 texels (2 apron)
+const int BR = TY + 8, BC = TX + 2;   // band tile: 24 rows (4 apron), 18 texels (1 apron)
+shared vec4 sL[LR * LC];              // luma, 4 px per entry
+shared uvec4 sH[LR * BC];             // horizontal G(0.5), G(0.7) minus the centre luma: 4 x (h5, h7) fp16
+shared uvec4 sB[BR * BC];             // bands: 4 x (b0, b1) fp16; energies reuse sH as 4 x (q0, q1)
+shared float sRef;
+
+uvec4 pack2(vec4 a, vec4 b) {
+    return uvec4(packHalf2x16(vec2(a.x, b.x)), packHalf2x16(vec2(a.y, b.y)), packHalf2x16(vec2(a.z, b.z)),
+                 packHalf2x16(vec2(a.w, b.w)));
+}
+void unpack2(uvec4 v, out vec4 a, out vec4 b) {
+    const vec2 p0 = unpackHalf2x16(v.x), p1 = unpackHalf2x16(v.y), p2 = unpackHalf2x16(v.z), p3 = unpackHalf2x16(v.w);
+    a = vec4(p0.x, p1.x, p2.x, p3.x);
+    b = vec4(p0.y, p1.y, p2.y, p3.y);
+}
+
+// Horizontal blurs of the 4 centre pixels of the 12-pixel window l | c | r.
+vec4 hblur5(vec4 l, vec4 c, vec4 r) {
+    return vec4(K5_0 * c.x + K5_1 * (l.w + c.y) + K5_2 * (l.z + c.z),
+                K5_0 * c.y + K5_1 * (c.x + c.z) + K5_2 * (l.w + c.w),
+                K5_0 * c.z + K5_1 * (c.y + c.w) + K5_2 * (c.x + r.x),
+                K5_0 * c.w + K5_1 * (c.z + r.x) + K5_2 * (c.y + r.y));
+}
+vec4 hblur7(vec4 l, vec4 c, vec4 r) {
+    return vec4(K7_0 * c.x + K7_1 * (l.w + c.y) + K7_2 * (l.z + c.z) + K7_3 * (l.y + c.w),
+                K7_0 * c.y + K7_1 * (c.x + c.z) + K7_2 * (l.w + c.w) + K7_3 * (l.z + r.x),
+                K7_0 * c.z + K7_1 * (c.y + c.w) + K7_2 * (c.x + r.x) + K7_3 * (l.w + r.y),
+                K7_0 * c.w + K7_1 * (c.z + r.x) + K7_2 * (c.y + r.y) + K7_3 * (c.x + r.z));
+}
+vec4 hblurE(vec4 l, vec4 c, vec4 r) {
+    return vec4(KE_0 * c.x + KE_1 * (l.w + c.y) + KE_2 * (l.z + c.z) + KE_3 * (l.y + c.w) + KE_4 * (l.x + r.x),
+                KE_0 * c.y + KE_1 * (c.x + c.z) + KE_2 * (l.w + c.w) + KE_3 * (l.z + r.x) + KE_4 * (l.y + r.y),
+                KE_0 * c.z + KE_1 * (c.y + c.w) + KE_2 * (c.x + r.x) + KE_3 * (l.w + r.y) + KE_4 * (l.z + r.z),
+                KE_0 * c.w + KE_1 * (c.z + r.x) + KE_2 * (c.y + r.y) + KE_3 * (c.x + r.z) + KE_4 * (l.w + r.w));
+}
+
+void outputPixel(ivec2 p, float l, float b0, float b1, float e0, float e1, float a, float nb) {
+    if (p.x >= pc.size.x) return;
+    const float y = l * l;  // the stored luma, so a zero boost is an exact ratio of 1
+    // Lens shading: value y = g s with sensor variance a s + b gives g a y + g^2 b.
+    const float g = greenShading(p);
+    const float nvar = max(g * a * y + g * g * nb, 0.0) / (4.0 * y);
+    const float n0 = nvar * FRAC0, n1 = nvar * FRAC1;
+    const float s0 = max(e0 - n0, 0.0), s1 = max(e1 - n1, 0.0);
+    const float w0 = s0 / (s0 + n0 + 1e-30), w1 = s1 / (s1 + n1 + 1e-30);
+    const float lp = l + pc.strength * ((GAIN0 - 1.0) * w0 * b0 + (GAIN1 - 1.0) * w1 * b1);
+    const float ratio = clamp(max(lp, 0.0) * max(lp, 0.0) / y, 0.6, 1.8);
+    vec4 rgb = imageLoad(rgbImage, p);
+    rgb.rgb *= ratio;
+    imageStore(rgbImage, p, rgb);
+}
+
+void main() {
+    const int lid = int(gl_LocalInvocationIndex);
+    const ivec2 origin = ivec2(gl_WorkGroupID.xy) * ivec2(TX, TY) + ivec2(0, pc.core.x);  // texel x, image row
+    const int texels = (pc.size.x + 3) / 4;
+    // 1. Luma tile (texels and rows edge-clamped).
+    for (int i = lid; i < LR * LC; i += 256) {
+        const int r = i / LC, c = i % LC;
+        const int y = clamp(origin.y - 7 + r, 0, pc.size.y - 1), x = clamp(origin.x - 2 + c, 0, texels - 1);
+        sL[i] = imageLoad(lumaPlane[pc.plane], ivec2(x, y - pc.ctx.x));
+    }
+    barrier();
+    if (lid == 0) sRef = sL[(TY / 2 + 7) * LC + TX / 2 + 2].x;
+    barrier();
+    const float ref = sRef;
+    // 2. Horizontal sigma 0.5 / 0.7 blurs at the band texels (luma texel c + 1).
+    for (int i = lid; i < LR * BC; i += 256) {
+        const int r = i / BC, c = i % BC, b = r * LC + c;
+        const vec4 l = sL[b] - ref, m = sL[b + 1] - ref, rr = sL[b + 2] - ref;
+        sH[i] = pack2(hblur5(l, m, rr), hblur7(l, m, rr));
+    }
+    barrier();
+    // 3. Vertical blurs -> the two bands (band row r = luma row r + 3).
+    for (int i = lid; i < BR * BC; i += 256) {
+        const int r = i / BC, c = i % BC, h = (r + 3) * BC + c;
+        vec4 g5, g7, a5, a7, b5, b7;
+        unpack2(sH[h], g5, g7);
+        unpack2(sH[h - BC], a5, a7);
+        unpack2(sH[h + BC], b5, b7);
+        g5 = K5_0 * g5 + K5_1 * (a5 + b5);
+        g7 = K7_0 * g7 + K7_1 * (a7 + b7);
+        unpack2(sH[h - 2 * BC], a5, a7);
+        unpack2(sH[h + 2 * BC], b5, b7);
+        g5 += K5_2 * (a5 + b5);
+        g7 += K7_2 * (a7 + b7);
+        unpack2(sH[h - 3 * BC], a5, a7);
+        unpack2(sH[h + 3 * BC], b5, b7);
+        g7 += K7_3 * (a7 + b7);
+        const vec4 l = sL[(r + 3) * LC + c + 1] - ref;  // band row r = luma row r + 3
+        sB[i] = pack2(l - g5, g5 - g7);
+    }
+    barrier();
+    // 4. Horizontal energy blur of the squared bands at the output texels (band texel c + 1); stored in sH.
+    for (int i = lid; i < BR * TX; i += 256) {
+        const int r = i / TX, c = i % TX, b = r * BC + c;
+        vec4 l0, l1, m0, m1, r0, r1;
+        unpack2(sB[b], l0, l1);
+        unpack2(sB[b + 1], m0, m1);
+        unpack2(sB[b + 2], r0, r1);
+        sH[i] = pack2(hblurE(l0 * l0, m0 * m0, r0 * r0) * QSCALE, hblurE(l1 * l1, m1 * m1, r1 * r1) * QSCALE);
+    }
+    barrier();
+    // 5. Vertical energy blur, gate, recombine, write 4 pixels.
+    const ivec2 t = ivec2(gl_LocalInvocationID.xy);
+    const int px = (origin.x + t.x) * 4, py = origin.y + t.y;
+    if (px >= pc.size.x || py >= pc.core.y) return;
+    vec4 e0, e1, u0, u1, v0, v1;
+    const int q = (t.y + 4) * TX + t.x;
+    unpack2(sH[q], e0, e1);
+    e0 *= KE_0;
+    e1 *= KE_0;
+    unpack2(sH[q - TX], u0, u1);
+    unpack2(sH[q + TX], v0, v1);
+    e0 += KE_1 * (u0 + v0);
+    e1 += KE_1 * (u1 + v1);
+    unpack2(sH[q - 2 * TX], u0, u1);
+    unpack2(sH[q + 2 * TX], v0, v1);
+    e0 += KE_2 * (u0 + v0);
+    e1 += KE_2 * (u1 + v1);
+    unpack2(sH[q - 3 * TX], u0, u1);
+    unpack2(sH[q + 3 * TX], v0, v1);
+    e0 += KE_3 * (u0 + v0);
+    e1 += KE_3 * (u1 + v1);
+    unpack2(sH[q - 4 * TX], u0, u1);
+    unpack2(sH[q + 4 * TX], v0, v1);
+    e0 += KE_4 * (u0 + v0);
+    e1 += KE_4 * (u1 + v1);
+    e0 *= 1.0 / QSCALE;
+    e1 *= 1.0 / QSCALE;
+    vec4 b0, b1;
+    unpack2(sB[(t.y + 4) * BC + t.x + 1], b0, b1);
+    const vec4 l = sL[(t.y + 7) * LC + t.x + 2];
+    const float a = noiseModel[pc.noiseIndex], nb = noiseModel[pc.noiseIndex + 1];
+    // Constant k per call (no runtime-indexed vectors, see the Adreno notes).
+    outputPixel(ivec2(px, py), l.x, b0.x, b1.x, e0.x, e1.x, a, nb);
+    outputPixel(ivec2(px + 1, py), l.y, b0.y, b1.y, e0.y, e1.y, a, nb);
+    outputPixel(ivec2(px + 2, py), l.z, b0.z, b1.z, e0.z, e1.z, a, nb);
+    outputPixel(ivec2(px + 3, py), l.w, b0.w, b1.w, e0.w, e1.w, a, nb);
+}

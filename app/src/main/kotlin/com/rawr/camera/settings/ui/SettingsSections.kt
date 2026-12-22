@@ -47,6 +47,14 @@ internal fun SettingsSectionContent(
             ImageToneSettings(state, dispatch, onImportLut)
         }
 
+        SettingsSection.Looks -> {
+            LooksSettings(state, dispatch)
+        }
+
+        SettingsSection.Rextone -> {
+            RextoneSettings(state, dispatch, onImportLut)
+        }
+
         SettingsSection.LutProfile -> {
             LutProfileSettings(state, dispatch, onImportLut)
         }

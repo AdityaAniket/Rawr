@@ -22,6 +22,9 @@ DngInfo probeDng(const std::string& path);
 // sRGB thumbnail of the RAW, longest side maxSide, unrotated (apply
 // DngInfo::orientation). Returns RGB bytes; width/height receive the size.
 // Empty on failure.
-std::vector<uint8_t> thumbnailDng(const std::string& path, uint32_t maxSide, uint32_t* width, uint32_t* height);
+// [sceneLuma], when given, receives the linear luminance (Rec. 709 weights, auto-exposed to a mean of 0.18 like the
+// thumbnail) of every output pixel, for the scene histogram.
+std::vector<uint8_t> thumbnailDng(const std::string& path, uint32_t maxSide, uint32_t* width, uint32_t* height,
+                                  std::vector<float>* sceneLuma = nullptr);
 
 }  // namespace rawrcam::convert

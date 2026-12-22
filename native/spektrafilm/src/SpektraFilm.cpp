@@ -3476,6 +3476,45 @@ void SpektraFilm::Impl::recordTiledMemory(const SpektraFilmRecordInfo& ri,
         }
     }
 
+    // Working-tile overlap actually needed by this record. The estimator
+    // above adds a flat 256 px per active spatial effect; the region chain
+    // below only ever reads the centre grown by the summed reaches (grain
+    // <- DIR <- halation <- camera diffusion), so a tighter overlap gives
+    // identical centres on a much smaller working tile. Print diffusion,
+    // the scanner and ProcessNegative read the whole working tile, so they
+    // keep the estimator's overlap.
+    uint32_t workOv = ov;
+    if (!processNegative && !finalNeedsFullTile) {
+        uint32_t reach = 0u;
+        if (productionGrain) {
+            reach += grainReach.density +
+                     std::max(grainReach.layer, grainReach.micro);
+        }
+        if (dirBlurPath) {
+            reach += dirTailReachMax + dirBaseReach;
+        }
+        reach += halBounceReachMax + halScatterReachMax;
+        if (cameraDiffusionPath) {
+            uint32_t diffReach = 0u;
+            for (const diffusion::Component& comp : camSolve.components) {
+                const uint32_t scale =
+                    diffusion::downsampleScaleForSigma(comp.sigmaPx);
+                // scale 1: full-resolution blur reach. Reduced domain: the
+                // upsample taps (2 texels), the blur reach and the box
+                // downsample footprint plus grid alignment, in full pixels.
+                const uint32_t r =
+                    scale <= 1u
+                        ? blurReach256(comp.sigmaPx)
+                        : scale * (blurReach256(comp.sigmaPx /
+                                                static_cast<float>(scale)) +
+                                   4u);
+                diffReach = std::max(diffReach, r);
+            }
+            reach += diffReach;
+        }
+        workOv = std::min(ov, reach + 8u);
+    }
+
     CorePush push{};
     push.filmExposureEv = ri.look.filmExposureEv;
     std::copy(ri.adaptiveTone.begin(), ri.adaptiveTone.end(), push.adaptiveTone);
@@ -3787,10 +3826,10 @@ void SpektraFilm::Impl::recordTiledMemory(const SpektraFilmRecordInfo& ri,
         const uint32_t cw = grid[(size_t)gi].cw;
         const uint32_t ch = grid[(size_t)gi].ch;
         {
-            const uint32_t wx0 = cx > ov ? cx - ov : 0u;
-            const uint32_t wy0 = cy > ov ? cy - ov : 0u;
-            const uint32_t wx1 = std::min(cx + cw + ov, w);
-            const uint32_t wy1 = std::min(cy + ch + ov, h);
+            const uint32_t wx0 = cx > workOv ? cx - workOv : 0u;
+            const uint32_t wy0 = cy > workOv ? cy - workOv : 0u;
+            const uint32_t wx1 = std::min(cx + cw + workOv, w);
+            const uint32_t wy1 = std::min(cy + ch + workOv, h);
             const uint32_t ww = wx1 - wx0;
             const uint32_t wh = wy1 - wy0;
             const uint32_t ax = cx - wx0;

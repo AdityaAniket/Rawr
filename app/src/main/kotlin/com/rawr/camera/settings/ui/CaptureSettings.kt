@@ -167,16 +167,21 @@ internal fun CaptureSettings(state: SettingsUiState, dispatch: SettingsDispatch)
             // Rawr 17U fork (asked for by iG0Lka): one tap between ISO priority and shutter priority, each with its value.
             val priorityStyle = com.rawr.camera.model.PriorityToggleStyle.fromId(state.values.priorityToggleStyle)
             val presets = com.rawr.camera.model.PriorityTogglePresets
-            SettingsRow(
+            // Rawr 17U fork (Dec 19): picked from its list, not stepped.
+            DropdownChoiceRow(
                 title = "S/I Toggle",
-                value = priorityStyle.label + if (priorityStyle != com.rawr.camera.model.PriorityToggleStyle.OFF &&
-                    !state.values.rawrAe.enabled) " - shows only where the camera has S/I priority itself (else: Auto Exposure Rawr)" else "",
-                supportingText = "One tap switches between ISO priority (static scenes) and shutter priority (motion), each " +
+                selected = priorityStyle,
+                values = com.rawr.camera.model.PriorityToggleStyle.entries,
+                label = { it.label },
+                // The note and the text are translated apart (the row translates the whole only when it is one text).
+                supportingText = (if (priorityStyle != com.rawr.camera.model.PriorityToggleStyle.OFF &&
+                    !state.values.rawrAe.enabled) tr("Shows only where the camera has S/I priority itself (else: Auto Exposure Rawr).") + " " else "") +
+                    tr("One tap switches between ISO priority (static scenes) and shutter priority (motion), each " +
                     "with the value below. Top bar: a button next to the timer (long press: back to Auto). Exposure cell: " +
                     "an S or I tab on the fixed cell. Photo mode only. On phones whose camera has no shutter or ISO " +
-                    "priority of its own (the 14 Ultra) it needs Auto Exposure: Rawr.",
+                    "priority of its own (the 14 Ultra) it needs Auto Exposure: Rawr."),
                 testTag = SettingsTestTags.row("Capture", "priority_toggle_style"),
-                onClick = { dispatch.invoke(SetPriorityToggleStyle(priorityStyle.next().id)) }
+                onSelect = { dispatch.invoke(SetPriorityToggleStyle(it.id)) }
             )
             if (priorityStyle != com.rawr.camera.model.PriorityToggleStyle.OFF) {
                 SettingDivider()
@@ -263,6 +268,7 @@ internal fun ExposureSettings(state: SettingsUiState, dispatch: SettingsDispatch
                                 "Average weighted to the centre. Bright areas pull it darker; no highlight protection"
                             RawrMetering.Average ->
                                 "Whole-frame average. Bright areas pull it darker; no highlight protection"
+                            RawrMetering.Spot -> "Meters a small spot where you tap to focus (in A). Drag the AE circle to meter elsewhere"
                             RawrMetering.Highlight -> "Keeps the brightest areas just below white; the rest may go dark"
                         }
                     }
@@ -395,6 +401,17 @@ internal fun JpegSettings(state: SettingsUiState, dispatch: SettingsDispatch) {
                 title = "Ultra HDR",
                 checked = state.values.ultraHdrEnabled,
                 onCheckedChange = { dispatch.invoke(SetUltraHdrEnabled(it)) }
+            )
+        }
+        // Rawr 17U fork: photo frames (frame/PhotoFrame.kt); the row opens the Frames screen.
+        SettingsGroup {
+            val frameContext = androidx.compose.ui.platform.LocalContext.current
+            val frameRevision = com.rawr.camera.frame.FrameStore.revision.intValue
+            val frame = androidx.compose.runtime.remember(frameRevision) { com.rawr.camera.frame.FrameStore.load(frameContext) }
+            SettingsRow(
+                title = "Photo frame",
+                value = if (frame.enabled) frame.style.label else "Off",
+                onClick = { frameContext.startActivity(com.rawr.camera.frame.FrameActivity.openIntent(frameContext)) }
             )
         }
     }

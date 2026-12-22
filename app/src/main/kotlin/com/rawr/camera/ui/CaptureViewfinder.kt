@@ -70,6 +70,8 @@ internal fun CaptureViewfinder(
     onQuickEvent: (CaptureQuickEvent) -> Unit = {}
 ) {
     val haptics = LocalCaptureHaptics.current
+    val spotMeter = SpotMeterFollowsFocus(state, quick, dispatch)
+    val latestSpotMeter by androidx.compose.runtime.rememberUpdatedState(spotMeter)
     Box(
         modifier
             .background(Color(0xFF1E1E1E))
@@ -240,6 +242,10 @@ internal fun CaptureViewfinder(
                         }.pointerInput(state.orientation, state.exposureControl.mode, state.whiteBalancePickArmed) {
                             detectTapGestures(
                                 onTap = { offset ->
+                                    // Rawr 17U fork (Dec 19, vlook2: a Spot tap that did not move the AE circle): each
+                                    // tap logged, so a test round shows what it did.
+                                    android.util.Log.i("RawrTap", "VIEWFINDER_TAP x=${offset.x.toInt()} y=${offset.y.toInt()} " +
+                                        "panelOpen=$quickPanelOpen spot=$latestSpotMeter wbPick=${state.whiteBalancePickArmed}")
                                     if (quickPanelOpen) {
                                         quickPanelOpen = false  // a tap outside the panel only closes it
                                         return@detectTapGestures
@@ -248,6 +254,7 @@ internal fun CaptureViewfinder(
                                         haptics.selection()
                                         val point = offset.toNormalized(viewfinderSize).unzoomed(latestZoom)
                                         dispatch(if (state.whiteBalancePickArmed) PickWhiteBalanceAt(point) else FocusAt(point))
+                                        if (!state.whiteBalancePickArmed && latestSpotMeter) dispatch(ActivateSpotAe(point))
                                     }
                                 },
                                 onLongPress = { offset ->
@@ -285,6 +292,12 @@ internal fun CaptureViewfinder(
                 (if (DockLayout.rowActive && DockTray.spec != null) DockTray.Height else 0.dp)
             else (viewfinderSize.height.toDp() - frameHeight).coerceAtLeast(0.dp) + bottomStackPx.toDp() + 6.dp
         }
+        // NIGHT STAR TRAILS (from apos-fandango's Rawr X14U): the trails so far over the picture during a run.
+        NightTrailsLayer(Modifier.align(Alignment.TopCenter)
+            .then(if (slotFrame != null) Modifier.size(slotFrame) else Modifier.matchParentSize()))
+        // Rawr 17U fork: DRIVE on DOUBLE / DIPTYCH - the first photo's ghost, or the half frame's bounds.
+        CombineLayer(state, Modifier.align(Alignment.TopCenter)
+            .then(if (slotFrame != null) Modifier.size(slotFrame) else Modifier.matchParentSize()))
         ScopeLayer(state, dispatch, preview, scopeTopInset, scopeBottomInset)
         // Rawr 17U fork: NIGHT's plan, TIME and run (from apos-fandango's rawr-xiaomi14u).
         // Dock layout: the VIEW sheet opens over the picture's foot too (above the Fn row); NIGHT's row sits above it.
@@ -332,6 +345,9 @@ internal fun CaptureViewfinder(
                 AfTarget(state, dispatch)
                 SpotAeTarget(state, dispatch)
             }
+            // Rawr 17U fork: above the tap layer, so their keys take taps (the rest passes through).
+            AutoTriggerBadge(Modifier.matchParentSize())  // AUTO TRIGGER armed (a tap turns it off)
+            RackFocusBar(state, dispatch, Modifier.matchParentSize())  // RACK FOCUS (video, MF)
         }
 
         // Wrapper stays a direct child so the focus-only zIndex still lifts the

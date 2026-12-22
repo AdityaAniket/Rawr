@@ -2,6 +2,8 @@ package com.rawr.camera.lofic
 
 import android.util.Rational
 import java.io.ByteArrayOutputStream
+import java.io.BufferedOutputStream
+import java.io.FileOutputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -11,7 +13,7 @@ import java.nio.ByteOrder
  * BGGR, BaselineExposure so the Long clip renders as white (Anton Tretiakov's (@designation_zero) X17U LOFIC RAW
  * specification), lens shading baked into the values.
  *
- * Uses whole-number BlackLevel ([PEDESTAL] = 8) and WhiteLevel ([WHITE] = 64000, below half-float max 65504), with
+ * Uses whole-number BlackLevel ([PEDESTAL] = 8) and full scale ([WHITE] = 64000, below half-float max 65504), with
  * `value = merged * (WHITE - PEDESTAL) + PEDESTAL` clamped to `[0, WHITE]`:
  * - Whole-number BlackLevel/WhiteLevel are read reliably by Lightroom, darktable, RapidRAW and Rawr's Renderer
  *   (avoiding the fractional BlackLevel drop that caused magenta shadows).
@@ -64,12 +66,6 @@ internal class LoficDngWriter(
     private val white = if (floatSamples) WHITE else INT_WHITE
     /** Units per merged unit. */
     private val scale = if (floatSamples) SCALE else INT_WHITE - INT_PEDESTAL - INT_MARGIN
-
-    /**
-     * One merged unit as a fraction of the white level above black: BaselineExposure and NoiseProfile follow it (1 for
-     * the float samples, 63711 / 64511 for Ed's integers).
-     */
-    private val k = scale / (white - black)
 
     private fun le(size: Int): ByteBuffer = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN)
 
@@ -182,7 +178,9 @@ internal class LoficDngWriter(
     /** Exposure time in microseconds, exact for the HAL's nanosecond values to the microsecond. */
     private fun exposureRational(): Rational = Rational(maxOf(1L, exposureNs / 1000L).toInt(), 1_000_000)
 
-    private fun buildEntries(dataOffset: Long) {
+    private fun buildEntries(dataOffset: Long, declaredWhite: Double) {
+        // Express the same signal and noise in units of the declared range.
+        val k = scale / (declaredWhite - black)
         entries.clear()
         long(254, 0)
         long(256, width.toLong())
@@ -208,7 +206,7 @@ internal class LoficDngWriter(
         bytes(50707, 1, 4, 0, 0)
         ascii(50708, uniqueModel)
         short(50714, black.toInt())
-        long(50717, white.toLong())
+        long(50717, declaredWhite.toLong())
         colorMatrix1?.let { rational(50721, true, it) }
         colorMatrix2?.let { rational(50722, true, it) }
         calibration1?.let { rational(50723, true, it) }
@@ -228,13 +226,13 @@ internal class LoficDngWriter(
     }
 
     /** The header (TIFF header, IFD0 and its out-of-line values); the pixel data follows it directly. */
-    private fun header(): ByteArray {
+    private fun header(declaredWhite: Double): ByteArray {
         // Two passes: the data offset depends on the header size, which does not depend on the offset's value.
-        buildEntries(0)
+        buildEntries(0, declaredWhite)
         val ifdSize = 2 + entries.size * 12 + 4
         val extra = entries.sumOf { if (it.data.size > 4) (it.data.size + 1) and 1.inv() else 0 }
         val dataOffset = 8L + ifdSize + extra
-        buildEntries(dataOffset)
+        buildEntries(dataOffset, declaredWhite)
         val out = ByteArrayOutputStream(dataOffset.toInt())
         val head = le(8)
         head.put('I'.code.toByte()).put('I'.code.toByte()).putShort(42).putInt(8)
@@ -264,8 +262,17 @@ internal class LoficDngWriter(
     }
 
     /** Writes the DNG; [row] fills one merged row (width values, 1.0 = k x 959) for each row index in turn. */
-    fun write(out: OutputStream, row: (Int, FloatArray) -> Unit) {
-        out.write(header())
+    fun write(raw: OutputStream, row: (Int, FloatArray) -> Unit): Int {
+        // Lightroom Mobile can posterize very dim merges with a large BaselineExposure.
+        // Only reclaim unused stops. Start with a complete full-scale header so non-seekable
+        // destinations work too. MediaStore files can be updated before clearing IS_PENDING.
+        val channel = (raw as? FileOutputStream)?.channel?.takeIf {
+            floatSamples && baselineExposure > 6 && runCatching { it.position() == 0L }.getOrDefault(false)
+        }
+        val out = BufferedOutputStream(raw, 1 shl 20)
+        val initial = header(white)
+        out.write(initial)
+        var peakHalf = 0
         val values = FloatArray(width)
         val gainRow = FloatArray(width)
         val bytes = ByteArray(width * 2)
@@ -283,6 +290,8 @@ internal class LoficDngWriter(
                 val v = values[x] * sc + ped
                 val h = if (floatSamples) floatToHalf(if (v.isNaN()) ped else v.coerceIn(0f, maxV))
                     else if (v.isNaN()) ped.toInt() else Math.round(v).coerceIn(0, maxV.toInt())
+                // Non-negative binary16 codes are ordered. Include shading and rounding in the peak.
+                peakHalf = maxOf(peakHalf, h)
                 bytes[o] = h.toByte()
                 bytes[o + 1] = (h ushr 8).toByte()
                 o += 2
@@ -290,6 +299,19 @@ internal class LoficDngWriter(
             out.write(bytes)
         }
         out.flush()
+        if (channel != null) {
+            // 63992 is divisible by 8. Keep integral levels and strictly more than the brightest sample.
+            for (shift in kotlin.math.ceil(baselineExposure - 6).toInt().coerceAtMost(3) downTo 1) {
+                val level = black + scale / (1 shl shift)
+                if (peakHalf >= floatToHalf(level.toFloat())) continue
+                val updated = header(level)
+                check(updated.size == initial.size)
+                val buffer = ByteBuffer.wrap(updated)
+                while (buffer.hasRemaining()) check(channel.write(buffer, buffer.position().toLong()) > 0)
+                return level.toInt()
+            }
+        }
+        return white.toInt()
     }
 
     internal companion object {

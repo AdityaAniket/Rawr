@@ -37,6 +37,8 @@ layout(set = 0, binding = 3, r16ui) uniform readonly uimage2D clipImage;
 // the caller has no glow map; the load is pinned to a 1.0 fallback texel.
 layout(set = 0, binding = 4, rgba16f) uniform readonly image2D glowImage;
 
+// Flags: bit 0 full-res map, 1 HDR chromaticity plane, 2 AgX tap, 3 grade tap, 4 look tap, 5 tonemap tap, 6 tonemap tap
+// in Display P3.
 // AgX tap (flags bit 2): tonemap::AgxGpuBlock for the display headroom; its
 // input matrix maps the HDR input to linear Rec2020 and lookLuma.w is the
 // headroom the result is scaled by. Always bound; read only when flagged.
@@ -59,6 +61,49 @@ layout(std140, set = 0, binding = 5) uniform AgxTap {
 } P;
 #include "../../tonemap_engine/shaders/agx.glsl"
 
+// Look tap (flags bit 4): the look engine's look (GainmapParams::lookTapData / lookStageData). Always bound.
+#define RAWR_LOOK_TAP_BINDING 6
+#define RAWR_LOOK_STAGE_BINDING 7
+#include "../../tonemap_engine/shaders/look/look_tap.glsl"
+
+// Tonemap tap (flags bit 5, GAINMAP_TONEMAP builds only): the look engine's tonemap rendered for the display headroom
+// (tonemap/look/LookTonemap.h packTonemapperHdr). Binding 8: the two RawrScreenFit blocks (sRGB, Display P3; white =
+// headroom; config.y = curve knee, 0 = no stretch; config.z = headroom; config.w = tonemap kind 1 Sigmoid, 2 filmic
+// rgb, 3 Custom curve, 4 Profile curve), binding 9: the tonemap's own block (the four alias it, as in tonemap.comp).
+#ifndef GAINMAP_TONEMAP
+#define GAINMAP_TONEMAP 0
+#endif
+#if GAINMAP_TONEMAP
+#include "../../tonemap_engine/shaders/tonemappers/gamut_mapping.glsl"
+#include "../../tonemap_engine/shaders/tonemappers/screen_fit.glsl"
+#include "../../tonemap_engine/shaders/tonemappers/sigmoid.glsl"
+#include "../../tonemap_engine/shaders/tonemappers/filmic.glsl"
+#include "../../tonemap_engine/shaders/tonemappers/basecurve.glsl"
+#include "../../tonemap_engine/shaders/tonemappers/profilecurve.glsl"
+layout(std140, binding = 8) readonly buffer RawrScreenFitBuffer { RawrScreenFit fit[2]; } rawrFitData;
+layout(std140, binding = 9) readonly buffer RawrTmSigmoidBuffer { RawrSigmoid p; } rawrTmSigmoid;
+layout(std140, binding = 9) readonly buffer RawrTmFilmicBuffer { RawrFilmic p[2]; } rawrTmFilmic;
+layout(std140, binding = 9) readonly buffer RawrTmCurveBuffer { RawrBaseCurve p; } rawrTmCurve;
+layout(std430, binding = 9) readonly buffer RawrTmProfileBuffer { RawrProfileCurve p; } rawrTmProfile;
+#define RAWR_BASECURVE rawrTmCurve.p
+#include "../../tonemap_engine/shaders/tonemappers/basecurve.glsl"
+#define RAWR_PROFILECURVE rawrTmProfile.p
+#include "../../tonemap_engine/shaders/tonemappers/profilecurve.glsl"
+#include "../../tonemap_engine/shaders/tonemappers/hdr_stretch.glsl"
+
+// Look table output (linear DWG) -> the tonemap rendered for the headroom -> linear output RGB in [0, headroom].
+vec3 rawrHdrTonemap(vec3 dwg, uint outIndex) {
+    vec3 rec2020 = (RAWR_SRGB_TO_REC2020 * (RAWR_DWG_TO_SRGB * dwg));
+    uint kind = uint(rawrFitData.fit[outIndex].config.w + 0.5);
+    if (kind == 2u) return rawrFilmicRenderOut(rawrTmFilmic.p[outIndex], rec2020);
+    vec3 display = kind == 1u ? rawrSigmoidRender(rawrTmSigmoid.p, rec2020)
+                 : kind == 3u ? rawrBaseCurveRender(rec2020)
+                              : rawrProfileCurveRender(rec2020);
+    display = rawrHdrStretch(rawrFitData.fit[outIndex], display);
+    return rawrScreenFit(rawrFitData.fit[outIndex], display);
+}
+#endif
+
 layout(push_constant) uniform Push {
     uint mapWidth;
     uint mapHeight;
@@ -80,7 +125,7 @@ layout(push_constant) uniform Push {
     float glowStrength;
     float glowMax;
     float hdrToLinearSrgb[9];
-    uint flags;  // bit 0 full-res map, bit 1 write HDR chromaticity plane, bit 2 AgX tap, bit 3 grade tap
+    uint flags;  // bit 0 full-res map, bit 1 write HDR chromaticity plane, bit 2 AgX tap, bit 3 grade tap, bit 4 look tap
     // SDR adaptive tone curve (lift, key, highlight EV), pre-shifted into the
     // exposed HDR tap's log2 AP1 luminance. Keeps the block at 128 bytes.
     float adaptiveTone[3];
@@ -269,10 +314,22 @@ void main() {
     // AgX profile: render the exposed tap through AgX for the display
     // headroom so the quotient carries AgX's own highlight color (less
     // desaturated with more headroom) rather than raw scene color.
-    if ((pc.flags & 4u) != 0u) hdrLin = agxRender(hdrWork) * P.agxLookLuma.w;
+    // With the look tap on, AgX runs after the look (below), as in the SDR render.
+    if ((pc.flags & 4u) != 0u && (pc.flags & 16u) == 0u) hdrLin = agxRender(hdrWork) * P.agxLookLuma.w;
     if (gradeChroma != 1.0) {
         float hdrY = dot(vec3(0.21532597, 0.71600819, 0.06866589), hdrLin);
         hdrLin = vec3(hdrY) + (hdrLin - vec3(hdrY)) * gradeChroma;
+    }
+    // Look engine: the SDR's look runs after its grade and before the tonemap; the tap gets the same look.
+    if ((pc.flags & 16u) != 0u) {
+#if GAINMAP_TONEMAP
+        if ((pc.flags & 32u) != 0u)
+            hdrLin = rawrHdrTonemap(rawrLookTapDwg(hdrLin), (pc.flags & 64u) != 0u ? 1u : 0u);
+        else
+#endif
+            hdrLin = rawrLookTap(hdrLin);
+        // AgX behind the look: its input matrix then takes the tap's linear space (not camera RGB) to its base.
+        if ((pc.flags & 4u) != 0u) hdrLin = agxRender(hdrLin) * P.agxLookLuma.w;
     }
     hdrLin = max(hdrLin, vec3(0.0));
 

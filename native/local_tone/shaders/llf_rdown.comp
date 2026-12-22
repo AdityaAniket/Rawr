@@ -1,0 +1,25 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+// Remapped pyramid of this batch, level pc.level + 1 from pc.level (normalised [1 3 3 1] / 8 decimation).
+layout(local_size_x = 16, local_size_y = 8) in;
+#include "llf_common.glsl"
+
+void main() {
+    LlfLevel s = lv[pc.level], d = lv[pc.level + 1u];
+    ivec2 o = ivec2(gl_GlobalInvocationID.xy);
+    if (o.x >= int(d.w) || o.y >= int(d.h)) return;
+    vec4 sum = vec4(0.0);
+    [[unroll]] for (int j = 0; j < 4; ++j) {
+        int yy = 2 * o.y - 1 + j;
+        if (yy < 0 || yy >= int(s.h)) continue;
+        vec4 row = vec4(0.0);
+        [[unroll]] for (int i = 0; i < 4; ++i) {
+            int xx = 2 * o.x - 1 + i;
+            if (xx < 0 || xx >= int(s.w)) continue;
+            row += (llfK4(i) * M[s.mx + uint(xx)]) * loadR(llfR(pc.level) + uint(yy) * s.w + uint(xx));
+        }
+        sum += (llfK4(j) * M[s.my + uint(yy)]) * row;
+    }
+    storeR(d.r + uint(o.y) * d.w + uint(o.x), sum / (M[d.mx + uint(o.x)] * M[d.my + uint(o.y)]));
+}

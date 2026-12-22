@@ -35,12 +35,69 @@ float deltaUvFromPlanckian(const Xy& xy, float cctKelvin);
 Xy xyFromCctDuv(float cctKelvin, float duv);
 
 // Android/DNG reference-illuminant values follow TIFF/EXIF LightSource IDs.
-// Returns a nominal CCT only for illuminants with a well-defined useful CCT.
+// Temperatures are those of Adobe's public DNG SDK (dng_camera_profile), so
+// dual-illuminant weighting matches DNG readers. Unknown illuminants return nullopt.
 std::optional<float> referenceIlluminantCctKelvin(int32_t illuminant);
 
 // DNG-style reciprocal-temperature interpolation. Returns the weight for
 // endpoint 1 and is valid regardless of endpoint ordering.
 float reciprocalTemperatureWeight1(float temperatureKelvin, float temperature1Kelvin, float temperature2Kelvin);
+
+// ---- DNG colour spec: DNG 1.6 spec chapter 6, as in Adobe's public DNG SDK ----
+
+// Colour temperature of [xy] by Robertson's method (A. R. Robertson, JOSA 58,
+// 1968; table in Wyszecki & Stiles, Color Science), as the DNG SDK computes it.
+// 0 when degenerate.
+float dngTemperatureKelvin(const Xy& xy);
+
+// DNG SDK NormalizeForwardMatrix: rows rescaled so camera (1, 1, 1) maps to
+// exactly D50. Returns the input unchanged when a row sum is unusable.
+Matrix3 normalizeForwardMatrix(const Matrix3& forward);
+
+// True for the sRGB-primaries placeholder some HALs publish as ForwardMatrix
+// (sRGB -> XYZ D50, quantised to 1/64): no real calibration.
+bool isSrgbPlaceholderForwardMatrix(const Matrix3& forward);
+
+// One camera's DNG colour data. Absent tags stay std::nullopt; the solve
+// applies the DNG defaults (identity calibration, single illuminant, colour
+// matrix path when forward matrices are missing).
+struct DngColorSpecInput {
+    std::optional<Matrix3> colorMatrix1, colorMatrix2;              // XYZ -> reference camera
+    std::optional<Matrix3> cameraCalibration1, cameraCalibration2;  // reference -> individual camera
+    std::optional<Matrix3> forwardMatrix1, forwardMatrix2;          // balanced reference camera -> XYZ D50
+    Vec3 analogBalance{1, 1, 1};
+    int32_t illuminant1 = -1, illuminant2 = -1;  // EXIF LightSource codes
+};
+
+struct DngColorSpecResult {
+    Xy white{};
+    float temperatureKelvin = 0.0f;
+    float weight1 = 1.0f;  // 1 => calibration set 1
+    bool dualIlluminant = false;
+    bool forwardMatrixPath = false;
+    // Unbalanced individual-camera RGB -> XYZ(D50). Scaled so the given
+    // camera neutral lands at Y = 1 (exposure is not this solve's job).
+    Matrix3 cameraToXyzD50{};
+};
+
+// The DNG SDK's dng_color_spec: neutral -> white xy (iterated from D50),
+// temperature-weighted calibration, then the forward-matrix or colour-matrix
+// camera -> PCS transform.
+std::optional<DngColorSpecResult> solveDngColorSpec(const DngColorSpecInput& input, const Vec3& cameraNeutral);
+
+// The camera neutral (G = 1) under [white], from the colour matrices the same
+// way SetWhiteXY finds the camera white. nullopt when the data cannot say.
+std::optional<Vec3> dngCameraNeutralForWhite(const DngColorSpecInput& in, const Xy& white);
+
+// dng_temperature: xy <-> (temperature, tint). Tint is in the DNG unit
+// (uv distance along the isotherm x -3000); positive means the white lies
+// above the Planckian locus (a greenish light, corrected towards magenta).
+struct DngTemperatureTint {
+    float temperatureKelvin = 0.0f;
+    float tint = 0.0f;
+};
+std::optional<DngTemperatureTint> dngTemperatureTint(const Xy& xy);
+Xy xyFromDngTemperatureTint(float temperatureKelvin, float tint);
 
 constexpr Matrix3 kLinearSrgbToAcesAp1 = {0.613097f, 0.339523f, 0.047380f, 0.070194f, 0.916354f,
                                           0.013452f, 0.020616f, 0.109570f, 0.869815f};

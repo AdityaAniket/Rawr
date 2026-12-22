@@ -261,6 +261,8 @@ size_t td_reals_from_buf(const uint8_t* p, uint16_t type, int big_endian,
 #define TD_TAG_BLACK_LEVEL_REPEAT_DIM 50713u
 #define TD_TAG_DEFAULT_BLACK_RENDER 51110u
 #define TD_TAG_BLACK_LEVEL 50714u
+#define TD_TAG_BLACK_LEVEL_DELTA_H 50715u
+#define TD_TAG_BLACK_LEVEL_DELTA_V 50716u
 #define TD_TAG_WHITE_LEVEL 50717u
 #define TD_TAG_COLOR_MATRIX1 50721u
 #define TD_TAG_COLOR_MATRIX2 50722u

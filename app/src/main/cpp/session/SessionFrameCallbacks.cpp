@@ -4,22 +4,48 @@
 #include <sys/system_properties.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
+#include <ctime>
 
 #include "capture/multiframe/BracketExposure.h"
 #include "color/AePostGainCurve.h"
 #include "camera/NativeCameraController.h"
 #include "color/AutoKeyExposure.h"
 #include "image_scopes/types.h"
+#include "imaging/LoficGrab.h"
+#include "imaging/LoficExposureReference.h"
 #include "session/SessionEngine.h"
 #include "tonemap/TonemapMath.h"
+#include "geometry/StabilizerTuning.h"
 
 namespace rawrcam::session {
 
 SessionFrameCallbacks::SessionFrameCallbacks(SessionEngine* engine) : engine_(engine) {}
 
 void SessionFrameCallbacks::postDiagnostic(const std::string& line) { engine_->appendDiagnostic(line); }
+
+std::string SessionFrameCallbacks::nightProbe() const {
+    NightProbe p;
+    {
+        std::lock_guard<std::mutex> lock(probeMutex_);
+        p = probe_;
+    }
+    if (!p.valid) return "{\"valid\":false}";
+    timespec now{};
+    clock_gettime(CLOCK_BOOTTIME, &now);
+    const double nowNs = double(now.tv_sec) * 1e9 + double(now.tv_nsec);
+    const double ageMs = std::max(0.0, (nowNs - double(p.timestampNs)) / 1e6);
+    char buf[256];
+    std::snprintf(buf, sizeof buf,
+                  "{\"valid\":true,\"ageMs\":%.0f,\"shutterNs\":%.0f,\"iso\":%.1f,\"keyEv\":%.4f,\"p90Ev\":%.4f,"
+                  "\"clipEv\":%.4f}",
+                  ageMs, p.shutterNs, p.iso, double(p.keyEv), double(p.p90Ev), double(p.clipEv));
+    return buf;
+}
 void SessionFrameCallbacks::observePreviewBlackFloor(const metadata::FrameMetadataSnapshot& frame,
                                                        const std::optional<std::array<float, 4>>& floor) {
     if (auto* controller = engine_->cameraControls_.controller()) controller->observePreviewBlackFloor(frame, floor);
@@ -75,31 +101,78 @@ static float rawrAeFocusShare() {
     return share;
 }
 
+static int loficFramesSetting() {
+    static std::atomic<uint32_t> calls{0};
+    static std::atomic<int> cached{4};
+    if ((calls.fetch_add(1, std::memory_order_relaxed) % 60u) == 0u) {
+        char value[PROP_VALUE_MAX]{};
+        int frames = 4;
+        if (__system_property_get("debug.rawr.lofic_frames", value) > 0) frames = std::atoi(value);
+        cached.store(std::clamp(frames, 1, 8), std::memory_order_relaxed);
+    }
+    return cached.load(std::memory_order_relaxed);
+}
+
+static bool loficGuidedSetting() {
+    static std::atomic<uint32_t> calls{0};
+    static std::atomic<bool> cached{true};
+    if ((calls.fetch_add(1, std::memory_order_relaxed) % 60u) == 0u) {
+        char value[PROP_VALUE_MAX]{};
+        cached.store(!(__system_property_get("debug.rawr.lofic_guided", value) > 0 && value[0] == '0'),
+                     std::memory_order_relaxed);
+    }
+    return cached.load(std::memory_order_relaxed);
+}
+
+static int64_t steadyClockNowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
 bool SessionFrameCallbacks::rawrAeEngaged() const {
     const auto* controller = engine_->cameraControls_.controller();
     return controller && controller->rawrAeContext().engaged;
 }
 
 void SessionFrameCallbacks::updateRawrAe(const image_scopes::SceneExposureStatsData* stats, float clipLuma,
-                                         const rawrcam::metadata::FrameMetadataSnapshot& metadata,
+                                         float meterScale, const rawrcam::metadata::FrameMetadataSnapshot& metadata,
                                          std::uint64_t timestampNs) {
     namespace ae = rawrcam::color::rawr_ae;
+    namespace lae = rawrcam::imaging::lofic_ae;
     auto* controller = engine_->cameraControls_.controller();
     if (!controller) return;
     const auto context = controller->rawrAeContext();
+    // Night Astro's probe (Dec 9): every viewfinder frame's brightness, also when rawr AE isn't running (Night sets
+    // a manual exposure; the viewfinder runs it at 1/5 s with the ISO raised for the rest).
+    if (stats && clipLuma > 0.0f && !(metadata.optimizedStillRequestId && *metadata.optimizedStillRequestId != 0)) {
+        if (const auto e = rawrFrameExposure(metadata, context.reportedPerRequest)) {
+            const auto key = rawrcam::color::sceneKeyEv(stats->weightedBins);
+            const auto p90 = rawrcam::color::scenePercentileEv(stats->weightedBins, 0.9f);
+            if (key && p90) {
+                std::lock_guard<std::mutex> probeLock(probeMutex_);
+                probe_ = NightProbe{timestampNs, e->shutterNs, e->iso, *key, *p90, std::log2(clipLuma), true};
+            }
+        }
+    }
     std::lock_guard<std::mutex> lock(rawrAeMutex_);
     // A different camera (lens switch, session rebuild) starts over from its first frame.
     const std::uint64_t generation = metadata.cameraContext ? metadata.cameraContext->cameraContextGeneration : 0;
     if (!context.engaged || generation != rawrAeCameraGeneration_) {
         if (rawrAe_.primed()) rawrAe_.reset();
+        if (loficAe_.primed()) loficAe_.reset();
+        loficPreviewIso_.reset();
+        loficNormal_.reset();
         rawrAeCameraGeneration_ = generation;
         if (!context.engaged) return;
     }
     // One-shot bracket/probe exposures say nothing about the repeating scene.
-    if (!stats || !(clipLuma > 0.0f) || (metadata.optimizedStillRequestId && *metadata.optimizedStillRequestId != 0))
+    if (!stats || !(clipLuma > 0.0f) || metadata.loficExposureTransient ||
+        (metadata.optimizedStillRequestId && *metadata.optimizedStillRequestId != 0))
         return;
     const auto exposure = rawrFrameExposure(metadata, context.reportedPerRequest);
     if (!exposure) return;
+    const bool loficActive = rawrcam::imaging::LoficGrab::instance().active();
+    const bool loficPhoto = loficActive && !context.video;
     ae::Settings settings;
     settings.enabled = true;
     settings.mode = ae::Mode(std::clamp(context.mode, 0, 2));
@@ -136,6 +209,7 @@ void SessionFrameCallbacks::updateRawrAe(const image_scopes::SceneExposureStatsD
                            exposure->iso, metadata.aperture.value_or(0.0f), timestampNs};
     static_assert(image_scopes::kSceneChannelClip == ae::kChannelClip);
     f.channelBins = stats->channelBins;
+    const float scaleEv = lae::applyMergedMeterScale(f, loficActive ? meterScale : 1.0f);
     // A spot's bins cover the tapped area only; the night look judges the frame.
     if (context.spotActive) f.frameLogMeanEv = image_scopes::sceneFrameLogMeanEv(*stats);
     // Matrix leans its key toward the focus area (empty bins when there is none).
@@ -144,9 +218,96 @@ void SessionFrameCallbacks::updateRawrAe(const image_scopes::SceneExposureStatsD
         f.focusShare = rawrAeFocusShare();
     }
     // A tapped spot meters with the default highlight handling.
-    const auto meterPolicy = context.spotActive ? ae::MeterPolicy{} : ae::meterPolicyFor(context.config.metering);
-    if (const auto step = rawrAe_.update(f, settings, context.userEv, meterPolicy, ae::filterPolicyForSpeed(context.video ? 0 : context.config.speed)))
-        controller->setRawrAeRequest(step->request.shutterNs, step->request.iso);
+    auto meterPolicy = context.spotActive ? ae::MeterPolicy{} : ae::meterPolicyFor(context.config.metering);
+    lae::adjustLoficMeterPolicy(meterPolicy, settings, scaleEv, loficPhoto && !context.spotActive);
+    // A still grab or shutter override is temporary. Pause before reading the live meter so frames
+    // during a multi-frame capture never reset loficAe_, drive the filter, or overwrite the repeating request.
+    if (loficPhoto && (rawrcam::imaging::LoficGrab::instance().captureExposure().first > 0 ||
+                       rawrcam::imaging::LoficGrab::instance().wanted()))
+        return;
+    const bool live = loficPhoto && !context.spotActive &&
+                      rawrcam::imaging::LoficGrab::instance().exposureIntent().liveMeterEnabled;
+    const int64_t monoNow = loficPhoto ? steadyClockNowNs() : 0;
+    auto meter = live ? rawrcam::imaging::LoficGrab::instance().latestMeterSample(monoNow) : std::nullopt;
+    // Without the root module the 2304-row mode has no usable Short. Use one
+    // freshness window for both targets, allowing for delayed results.
+    if (meter && (meter->rows < 3072u || std::abs(meter->timestampNs - int64_t(timestampNs)) > 500'000'000LL))
+        meter.reset();
+    const double reportedPerRequest = context.reportedPerRequest > 0.0 ? context.reportedPerRequest : 1.0;
+    // Fallback only when GPU viewfinder merge is off (scaleEv == 0) and Highlight clips at Long white.
+    if (meter && scaleEv <= 0.0f && meterPolicy.highlightPriority && ae::binsPopulated(f.channelBins)) {
+        meterPolicy.clippedOverEv = lae::highlightExcessEv(*meter, f.shutterNs, f.iso, ae::kChannelClip,
+                                                          meterPolicy.clippedOverEv, reportedPerRequest);
+    }
+    if (!meter && loficAe_.primed()) loficAe_.reset();
+    // Video upstream: the Slow filter. Rawr 17U fork, responsive video AE (Stabilisation lab, debug.rawr.video_ae_fast):
+    // the user's speed, and the sensor leads a darkening so highlights do not clip during the fade.
+    const bool responsiveVideo = context.video && rawrcam::geometry::stabilizerTuning().videoAeResponsive;
+    auto filterPolicy = ae::filterPolicyForSpeed(context.video && !responsiveVideo ? 0 : context.config.speed);
+    filterPolicy.sensorLeadsDarkening = responsiveVideo;
+    if (const auto step = rawrAe_.update(f, settings, context.userEv, meterPolicy, filterPolicy)) {
+        int64_t normalNs = 0;
+        if (loficPhoto && !context.spotActive && settings.mode != ae::Mode::ShutterPriority) {
+            normalNs = lae::normalShutter(step->metered, settings, loficNormal_, timestampNs, filterPolicy);
+            rawrcam::imaging::LoficGrab::instance().noteNormalShutterNs(normalNs, monoNow);
+        } else if (loficNormal_.primed()) {
+            loficNormal_.reset();
+        }
+        if (meter) {
+            // Live samples carry Camera2 result ISO. The solver requests use request ISO while sensor physics
+            // convert back via reportedPerRequest.
+            meter->iso = std::max(1, int(std::lround(meter->iso / reportedPerRequest)));
+            const auto [isoMinReq, isoMaxReq] =
+                lae::clampRequestIsoRange(context.isoMin, context.isoAnalogMax, reportedPerRequest);
+            lae::SolveConfig lcfg;
+            lcfg.mode = lae::Mode(std::clamp(context.mode, 0, 2));
+            lcfg.shutterMinNs = std::max<int64_t>(20'000, context.shutterMinNs);
+            // Auto/I use the configured ceiling. S uses the user's locked shutter up to the viewfinder limit.
+            lcfg.shutterMaxNs = shutterMax;
+            lcfg.normalShutterNs = normalNs;
+            lcfg.maxShutterDropEv = lae::maxShutterDropEvForMetering(context.config.metering);
+            lcfg.reportedPerRequest = reportedPerRequest;
+            lcfg.lockedShutterNs = context.lockedShutterNs;
+            lcfg.lockedIso = context.lockedIso;
+            lcfg.isoMin = isoMinReq;
+            lcfg.isoMax = isoMaxReq;
+            lcfg.flickerPeriodNs = context.flickerPeriodNs;
+            lcfg.frames = loficFramesSetting();
+            lcfg.guidedMerge = loficGuidedSetting();
+            const auto lsol = loficAe_.update(*meter, lcfg, timestampNs);
+            // The active Rawr AE metering mode sets the displayed target; the LOFIC repeating request
+            // uses paired Long+Short metering to pick the optimal physical shutter and analog ISO.
+            controller->setRawrAeRequest(lsol.shutterNs, lsol.iso);
+            if ((loficAeLogCounter_++ % 60u) == 0u) {
+                __android_log_print(
+                    ANDROID_LOG_INFO, "RawrLofic",
+                    "LOFIC_LIVE_AE meter=%d mode=%d t=%lldus iso=%d shortHeadroomEv=%.2f clipped=%d cost=%.3fdB "
+                    "(base50=%.3fdB) vfTargetLogE=%.2f normalNs=%lld floorNs=%lld scaleEv=%.2f",
+                    context.config.metering, int(lcfg.mode), (long long)(lsol.shutterNs / 1000), lsol.iso,
+                    double(lsol.shortHeadroomEv), lsol.shortWasClipped ? 1 : 0, double(lsol.bestCostDb),
+                    double(lsol.baseIsoCostDb), step->targetLogExposure, (long long)normalNs,
+                    (long long)lae::shutterFloorNs(lcfg), double(scaleEv));
+            }
+            return;
+        }
+        int32_t iso = step->request.iso;
+        if (loficPhoto && !live && settings.mode != ae::Mode::IsoPriority && metadata.aeMode == 0 &&
+            context.isoMin == lae::kIsoBase && context.isoAnalogMax >= lae::PreviewIso::kFirstUpperIso) {
+            iso = loficPreviewIso_.resolve(iso, metadata.requestedSensitivity.value_or(0), metadata.sensitivity,
+                                           reportedPerRequest);
+#ifndef NDEBUG
+            if ((loficAeLogCounter_++ % 12u) == 0u)
+                __android_log_print(ANDROID_LOG_INFO, "RawrLofic",
+                                    "LOFIC_PREVIEW_AE meter=%d t=%lld req=%d got=%d ratio=%.3f wanted=%d send=%d",
+                                    context.config.metering, (long long)step->request.shutterNs,
+                                    metadata.requestedSensitivity.value_or(0), metadata.sensitivity, reportedPerRequest,
+                                    step->request.iso, iso);
+#endif
+        } else {
+            loficPreviewIso_.reset();
+        }
+        controller->setRawrAeRequest(step->request.shutterNs, iso);
+    }
 }
 
 float SessionFrameCallbacks::postGainFor(const rawrcam::metadata::FrameMetadataSnapshot& metadata) {
@@ -159,7 +320,8 @@ float SessionFrameCallbacks::postGainFor(const rawrcam::metadata::FrameMetadataS
     // own exposure for the merge.
     if (rawrAeEngaged()) {
         const auto* controller = engine_->cameraControls_.controller();
-        const auto exposure = rawrFrameExposure(metadata, controller->rawrAeContext().reportedPerRequest);
+        const auto context = controller->rawrAeContext();
+        const auto exposure = rawrFrameExposure(metadata, context.reportedPerRequest);
         const bool tagged = metadata.optimizedStillRequestId && *metadata.optimizedStillRequestId != 0;
         std::lock_guard<std::mutex> lock(rawrAeMutex_);
         // The request in effect when the frame was taken: a burst is asked for its gain only once it
@@ -173,6 +335,18 @@ float SessionFrameCallbacks::postGainFor(const rawrcam::metadata::FrameMetadataS
                                                                      double(last->request.iso))
                                                          : 0.0)) < 0.15);
         if (exposure && atRepeating) {
+            // Extra attenuation is local to the paired LOFIC preview across all 4 metering modes.
+            // Ordinary lenses, recording and tagged stills retain the upstream gain limits.
+            if (!tagged && loficAe_.primed() && !context.video && !context.spotActive &&
+                rawrcam::imaging::LoficGrab::instance().active()) {
+                const auto target = rawrAe_.targetAt(metadata.timestampNs);
+                const std::optional<double> effectiveTarget =
+                    target ? target : (last ? std::optional<double>(last->targetLogExposure) : std::nullopt);
+                if (effectiveTarget) {
+                    const float ev = std::clamp(float(*effectiveTarget - exposure->logExposure()), -7.0f, 4.0f);
+                    return std::min(std::exp2(ev), tonemap::kMaxAePostGain);
+                }
+            }
             if (const auto residual = rawrAe_.residualEvFor(metadata.timestampNs, exposure->logExposure()))
                 return std::clamp(std::exp2(*residual), 1.0f / 16.0f, tonemap::kMaxAePostGain);
         }
@@ -336,7 +510,7 @@ bool SessionFrameCallbacks::sceneKeyMeteringEnabled() {
         std::lock_guard<std::mutex> lock(engine_->wbPickMutex_);
         if (engine_->wbPickPending_) return true;
     }
-    return engine_->hdrHeadroomMaxEv() < 0.0f || rawrAeEngaged() || (engine_->autoKeyMode() != rawrcam::color::AutoKeyMode::Off &&
+    return nightProbeActive_.load(std::memory_order_relaxed) || engine_->hdrHeadroomMaxEv() < 0.0f || rawrAeEngaged() || (engine_->autoKeyMode() != rawrcam::color::AutoKeyMode::Off &&
                                                    !engine_->sceneReferredRender_.load(std::memory_order_relaxed));
 }
 
@@ -393,11 +567,11 @@ std::optional<rawrcam::pipeline::FrameDiagnosticsPort::SceneKeyFeedback> Session
     static_assert(image_scopes::kSceneExposureMinEv == rawrcam::color::kSceneKeyMinEv);
     static_assert(image_scopes::kSceneExposureMaxEv == rawrcam::color::kSceneKeyMaxEv);
     const auto stats = engine_->monitoringCoordinator_.scopes().consumeSceneExposure(slotIndex);
+    const float clipLuma = engine_->monitoringCoordinator_.scopes().sceneClipLuma(slotIndex);
+    const float meterScale = engine_->monitoringCoordinator_.scopes().sceneMeterScale(slotIndex);
     updateWbPick(stats ? &*stats : nullptr);
-    updateRawrAe(stats ? &*stats : nullptr, engine_->monitoringCoordinator_.scopes().sceneClipLuma(slotIndex), metadata,
-                 timestampNs);
-    updateHdrHeadroom(stats ? &*stats : nullptr, engine_->monitoringCoordinator_.scopes().sceneClipLuma(slotIndex),
-                      metadata, timestampNs);
+    updateRawrAe(stats ? &*stats : nullptr, clipLuma, meterScale, metadata, timestampNs);
+    updateHdrHeadroom(stats ? &*stats : nullptr, clipLuma, metadata, timestampNs);
     const auto mode = engine_->autoKeyMode();
     if (mode == rawrcam::color::AutoKeyMode::Off || !sceneKeyMeteringEnabled()) {
         autoKeySmoother_.reset();
@@ -409,13 +583,15 @@ std::optional<rawrcam::pipeline::FrameDiagnosticsPort::SceneKeyFeedback> Session
     }
     // One-shot bracket/probe exposures must not move the repeating-scene curve.
     if (!stats || (metadata.optimizedStillRequestId && *metadata.optimizedStillRequestId != 0)) return std::nullopt;
+    const float scaleEv = meterScale > 1.0f ? std::log2(meterScale) : 0.0f;
     const auto keyEv = rawrcam::color::sceneKeyEv(stats->weightedBins);
     if (!keyEv) return std::nullopt;
     // Includes the HDR+ headroom lift, like the render gain it predicts.
     const float halGain = postGainFor(metadata);
     const auto highEv = rawrcam::color::scenePercentileEv(stats->weightedBins, 0.95f);
     if (!highEv) return std::nullopt;
-    auto curve = rawrcam::color::autoKeyCurve(*keyEv, *highEv, halGain, rawrcam::color::autoKeyPolicy(mode));
+    auto curve =
+        rawrcam::color::autoKeyCurve(*keyEv + scaleEv, *highEv + scaleEv, halGain, rawrcam::color::autoKeyPolicy(mode));
     // rawr AE placed a dim scene deliberately low (night look): AutoKey's
     // lift gives that offset back first, so it never lifts the night away.
     {
@@ -423,15 +599,18 @@ std::optional<rawrcam::pipeline::FrameDiagnosticsPort::SceneKeyFeedback> Session
         if (rawrAe_.primed() && rawrAe_.last())
             curve.liftEv = std::max(0.0f, curve.liftEv + rawrAe_.last()->metered.nightOffsetEv);
     }
-    curve.liftEv = autoKeySmoother_.update(curve.liftEv, timestampNs, recording);
-    curve.keyEv = keySmoother_.update(curve.keyEv, timestampNs, recording);
-    curve.highlightEv = highlightSmoother_.update(curve.highlightEv, timestampNs, recording);
+    // Recording eases the tone curve over 1 s (upstream); responsive video AE keeps the 0.3 s viewfinder pace, so
+    // the curve settles with the exposure instead of drifting on for seconds after it.
+    const bool slowTone = recording && !rawrcam::geometry::stabilizerTuning().videoAeResponsive;
+    curve.liftEv = autoKeySmoother_.update(curve.liftEv, timestampNs, slowTone);
+    curve.keyEv = keySmoother_.update(curve.keyEv, timestampNs, slowTone);
+    curve.highlightEv = highlightSmoother_.update(curve.highlightEv, timestampNs, slowTone);
     curve.liftEv = std::min(curve.liftEv, tonemap::adaptiveToneMaxLift(curve));
     {
         std::lock_guard<std::mutex> lock(engine_->autoKeyMutex_);
         engine_->autoKeyCurve_ = curve;
     }
-    return SceneKeyFeedback{*keyEv, curve.liftEv};
+    return SceneKeyFeedback{*keyEv + scaleEv, curve.liftEv};
 }
 
 void SessionFrameCallbacks::advanceStill() { engine_->capture_.single().advance(); }

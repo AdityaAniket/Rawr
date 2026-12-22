@@ -43,7 +43,8 @@ internal fun LookStrip(context: DrawerContext, modifier: Modifier = Modifier) {
         context.state, context.dispatch,
         context.renderProfiles.copy(locked = context.renderProfiles.locked || context.videoLocked),
         context.onSelectRenderProfile, context.filmQuick, context.onFilmEvent,
-        history = context.lookHistory
+        history = context.lookHistory,
+        onOpenRextone = context.onOpenRextone
     )
     LookStrip(source, modifier)
 }
@@ -78,6 +79,12 @@ internal fun LookStrip(source: LookSource, modifier: Modifier = Modifier) {
                 source, overPreview = true, tagPrefix = "look_strip_", height = StripRowHeight, modifier = Modifier.weight(1f),
                 toTheRight = true, size = 11
             )
+            // A tweaked look can be dropped back to its saved state from here; saving is in the drawer and Rextone.
+            source.library?.takeIf { it.modified }?.let { library ->
+                StripButton("look_strip_revert", "Drop the changes and go back to the saved look", onClick = library.revert) {
+                    CaptureText("REVERT", CaptureColors.Accent, size = 10, overPreview = true)
+                }
+            }
             if (quick != null) UndoRedoButtons(source, "look_strip_", StripRowHeight)
             StripButton(
                 "look_strip_params", if (open) "Close look parameters" else "Look parameters", enabled = quick != null,

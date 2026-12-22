@@ -20,6 +20,14 @@ inline void invalidateFocus(CameraControlState& state) {
     state.afState.reset();
     state.afLockHoldDiopters.reset();
 }
+// From apos-fandango's Rawr X14U (rawr-xiaomi14u 7faaa4f8, Dec 11): a failed or expired still used to drop an AF-L hold
+// too, and with the trigger timestamp cleared it never re-armed, leaving a plain AUTO lock the driver may let drift.
+// The held distance is the user's choice, not still state: keep it while AF-L stays on.
+inline void invalidateFocusKeepingAfLock(CameraControlState& state) {
+    const auto held = state.afLockHoldDiopters;
+    invalidateFocus(state);
+    if (held && state.focusMode == FocusControlMode::LockedAuto) state.afLockHoldDiopters = held;
+}
 inline bool stillFocusReady(const CameraControlState& state, int64_t nowMs) {
     if (!state.capabilities.manualFocusSupported) return state.capabilities.minimumFocusDistance == 0;  // fixed lens
     if (state.focusObservedEpoch != state.focusEpoch || state.focusObservedAtMs <= 0 ||

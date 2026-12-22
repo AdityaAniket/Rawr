@@ -17,7 +17,7 @@ layout(std430, set = 0, binding = 2) buffer Work { vec4 work[]; };  // unshaded 
 layout(push_constant) uniform P {
     uvec4 t;    // tile count, tiles per row, tile stride (every stride-th 32x32 tile was measured), unused
     uvec4 img;  // unused
-    vec4 f;     // kappa (fine-band response of the estimator)
+    vec4 f;     // x: kappa (fine-band response of the estimator); y: ceiling on b / a (0 = none)
 } p;
 
 const int kBins = 14;
@@ -249,6 +249,11 @@ void main() {
         int best = 0;
         for (int k = 1; k < 3; k++)
             if (rCost[k] < rCost[best]) best = k;
-        noiseModel = vec4(exp(rA[best]), exp(rB[best]), 1.0, 1.0);
+        // b is capped at p.f.y * a (kMaxNoiseCrossover). On a clean merge whose dark areas are all texture the fit read the texture as noise
+        // (b / a = 3.3, normal shots 0-0.05): the transform then turns nearly linear, colour scales with brightness and the dark areas took
+        // the green of their surroundings, red and blue clipped at 0.
+        float a = exp(rA[best]), b = exp(rB[best]);
+        if (p.f.y > 0.0) b = min(b, p.f.y * a);
+        noiseModel = vec4(a, b, 1.0, 1.0);
     }
 }

@@ -1,0 +1,32 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// One direction of a clipped box min / max (dt_box_min / dt_box_max), radius pc.radius.
+// mode bits: 0-1 source (0 F[srcOff], 1 the small copy's min(r, g, b), 2 m = min_c(I_c / A_c));
+// 2 max (else min); 3 columns (else rows).
+layout(local_size_x = 16, local_size_y = 8) in;
+#include "dhz_common.glsl"
+
+float value(uint i, uint src, vec3 invA) {
+    if (src == 0u) return F[pc.srcOff + i];
+    vec4 p = V[i];
+    if (src == 1u) return p.w;
+    return min(p.r * invA.r, min(p.g * invA.g, p.b * invA.b));
+}
+
+void main() {
+    ivec2 o = ivec2(gl_GlobalInvocationID.xy);
+    if (o.x >= int(pc.lw) || o.y >= int(pc.lh)) return;
+    uint src = pc.mode & 3u;
+    bool isMax = (pc.mode & 4u) != 0u, cols = (pc.mode & 8u) != 0u;
+    vec3 invA = src == 2u ? 1.0 / st.A.rgb : vec3(1.0);
+    int r = int(pc.radius);
+    int c = cols ? o.y : o.x, n = cols ? int(pc.lh) : int(pc.lw);
+    int a = max(c - r, 0), b = min(c + r, n - 1);
+    float m = isMax ? -3.4e38 : 3.4e38;
+    for (int k = a; k <= b; ++k) {
+        ivec2 p = cols ? ivec2(o.x, k) : ivec2(k, o.y);
+        float v = value(uint(p.y) * pc.lw + uint(p.x), src, invA);
+        m = isMax ? max(m, v) : min(m, v);
+    }
+    F[pc.dstOff + uint(o.y) * pc.lw + uint(o.x)] = m;
+}

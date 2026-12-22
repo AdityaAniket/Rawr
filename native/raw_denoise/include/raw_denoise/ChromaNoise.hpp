@@ -25,8 +25,9 @@ struct NoiseEstimate {
 
 // Image-only noise model. Per level bin the flattest tiles (15th percentile of tile sigma) give the fine-band noise; its black-clip loss is modelled
 // (empirical table) and the fraction of zero samples anchors the dark levels. `kappa` is the fine-band response of the estimator (0.42 for single
-// frames; merged inputs are rescaled afterwards from their chroma bands, see ChromaDenoise).
-NoiseEstimate fitNoiseModel(const NoiseTile* tiles, size_t count, float kappa = 0.42f);
+// frames; merged inputs are rescaled afterwards from their chroma bands, see ChromaDenoise). b is kept <= maxCrossover * a (0 = no ceiling), as
+// chroma_fit.comp does on the GPU.
+NoiseEstimate fitNoiseModel(const NoiseTile* tiles, size_t count, float kappa = 0.42f, float maxCrossover = kMaxNoiseCrossover);
 
 // GPU tile statistics for fitNoiseModel. record() adds one dispatch plus a copy into a host-visible buffer; read() is valid once the submission finished.
 class ChromaNoiseTiles {

@@ -20,7 +20,7 @@
 namespace rawrcam::video {
 VideoSession::VideoSession(vulkan::VulkanContext& context, std::mutex& transitionMutex,
                            std::function<VkExtent2D()> rawExtent,
-                           std::function<std::optional<tonemap::lut::LutChain>()> renderLut,
+                           std::function<std::optional<rawrcam::tonemap_integration::RenderTransformLut>()> renderLut,
                            std::function<void(const std::string&)> diagnostic)
     : context_(context),
       transitionMutex_(transitionMutex),
@@ -45,7 +45,7 @@ void VideoSession::stopPrewarm() {
     if (prewarmThread_.joinable()) prewarmThread_.join();
 }
 VideoSession::Prepared VideoSession::prepare(vulkan::VulkanContext& context, const ProcessingKey& key,
-                                             const VideoProcessingConfig& config, const tonemap::lut::LutChain* lut) {
+                                             const VideoProcessingConfig& config, const rawrcam::tonemap_integration::RenderTransformLut* lut) {
     return VideoProcessingResources::prepare(context, key, config, lut);
 }
 void VideoSession::install(Prepared&& prepared) {
@@ -54,7 +54,7 @@ void VideoSession::install(Prepared&& prepared) {
 void VideoSession::releaseProcessing() noexcept {
     if (!ready()) resources_.release();
 }
-void VideoSession::updateRenderLut(const tonemap::lut::LutChain* lut) { resources_.updateRenderLut(lut, ready()); }
+void VideoSession::updateRenderLut(const rawrcam::tonemap_integration::RenderTransformLut* lut) { resources_.updateRenderLut(lut, ready()); }
 void VideoSession::stop() noexcept {
     output_.stop();
     // Rawr 17U fork: film in video - the engine and its frames go with the recording.
@@ -102,7 +102,7 @@ void VideoSession::setProcessingConfig(const VideoProcessingConfig& config) noex
     activeConfig_.waveletDenoiseScales = config.waveletDenoiseScales;
 }
 bool VideoSession::start(JNIEnv* env, jobject javaSurface, uint32_t width, uint32_t height, uint32_t rawWidth,
-                         uint32_t rawHeight, uint32_t bitDepth, const tonemap::lut::LutChain* renderLut) {
+                         uint32_t rawHeight, uint32_t bitDepth, const rawrcam::tonemap_integration::RenderTransformLut* renderLut) {
     stop();
     recordingTone_.reset();
     recordingOrientation_ = sensorOrientation_;
@@ -191,7 +191,7 @@ bool VideoSession::switchLens(uint32_t rawWidth, uint32_t rawHeight) {
 bool VideoSession::prewarmVideo(uint32_t width, uint32_t height, uint32_t bitDepth) {
     VideoSession::ProcessingKey key{};
     video::VideoProcessingConfig config{};
-    std::optional<tonemap::lut::LutChain> renderLut;
+    std::optional<rawrcam::tonemap_integration::RenderTransformLut> renderLut;
     uint64_t lutGeneration = 0;
     {
         std::lock_guard<std::mutex> lock(transitionMutex_);

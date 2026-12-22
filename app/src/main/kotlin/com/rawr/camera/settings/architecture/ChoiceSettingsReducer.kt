@@ -61,7 +61,7 @@ private fun setChoice(state: SettingsUiState, action: SetChoice): SettingsUiStat
 
             ChoiceSelectorKind.FilmOutputSpace -> {
                 val index = action.candidateId.toIntOrNull() ?: return state
-                v.copy(filmSimLook = v.filmSimLook.copy(outputColorSpace = index))
+                v.withFilmEdit { it.copy(filmSimLook = it.filmSimLook.copy(outputColorSpace = index)) }
             }
         }
     // Choosing dismisses the selector back to wherever it was opened

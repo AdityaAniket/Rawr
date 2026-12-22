@@ -43,3 +43,42 @@ if(LOCAL_TONE_BUILD_TESTS)
   target_include_directories(local_tone_vulkan_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../vk_common/testing)
   target_link_libraries(local_tone_vulkan_test PRIVATE rawr::local_tone)
 endif()
+
+# Dynamic Range stage: dehaze + local Laplacian (include/local_tone/Dehaze.h, LocalLaplacian.h), used by the
+# app's look engine (viewfinder, video, stills).
+set(LLF_HEADERS)
+set(LLF_DEPS ${LTM_SHADERS}/llf_common.glsl ${LTM_SHADERS}/dhz_apply.glsl)
+foreach(NAME dhz_down dhz_boxmm dhz_hist dhz_scan dhz_air dhz_airfin dhz_gf_ab dhz_gf_mean dhz_apply)
+  embed_spirv(${NAME} ${LTM_SHADERS}/${NAME}.comp ${NAME}_spv OUTPUT_DIR ${LTM_GEN} HEADERS_VAR LLF_HEADERS
+    FLAGS --target-env=vulkan1.1 -O -I${LTM_SHADERS} DEPENDS ${LTM_SHADERS}/dhz_common.glsl ${LTM_SHADERS}/dhz_apply.glsl)
+endforeach()
+foreach(NAME llf_prep llf_gdown llf_collapse llf_coef llf_apply_guided)
+  embed_spirv(${NAME} ${LTM_SHADERS}/${NAME}.comp ${NAME}_spv OUTPUT_DIR ${LTM_GEN} HEADERS_VAR LLF_HEADERS
+    FLAGS --target-env=vulkan1.1 -O -I${LTM_SHADERS} DEPENDS ${LLF_DEPS})
+endforeach()
+foreach(NAME llf_remap0 llf_rdown llf_acc llf_acc0 llf_apply)  # fp32 and fp16 remapped pyramids
+  embed_spirv(${NAME} ${LTM_SHADERS}/${NAME}.comp ${NAME}_spv OUTPUT_DIR ${LTM_GEN} HEADERS_VAR LLF_HEADERS
+    FLAGS --target-env=vulkan1.1 -O -I${LTM_SHADERS} DEPENDS ${LLF_DEPS})
+  embed_spirv(${NAME}_h ${LTM_SHADERS}/${NAME}.comp ${NAME}_h_spv OUTPUT_DIR ${LTM_GEN} HEADERS_VAR LLF_HEADERS
+    FLAGS --target-env=vulkan1.1 -O -DLLF_HALF -I${LTM_SHADERS} DEPENDS ${LLF_DEPS})
+endforeach()
+add_library(local_laplacian STATIC src/LocalLaplacian.cpp src/Dehaze.cpp ${LLF_HEADERS})
+add_library(rawr::local_laplacian ALIAS local_laplacian)
+target_include_directories(local_laplacian PUBLIC include PRIVATE ${LTM_GEN})
+target_link_libraries(local_laplacian PUBLIC rawr::vk_common ${VULKAN_LIB})
+target_compile_features(local_laplacian PUBLIC cxx_std_17)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(local_laplacian PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+if(LOCAL_TONE_BUILD_TESTS)
+  # Verification against reference gain / transmission files and the per-pass benchmark.
+  add_executable(local_laplacian_vulkan_test tests/local_laplacian_vulkan_test.cpp)
+  target_include_directories(local_laplacian_vulkan_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../vk_common/testing)
+  target_link_libraries(local_laplacian_vulkan_test PRIVATE rawr::local_laplacian)
+  add_executable(local_laplacian_sequence tests/local_laplacian_sequence.cpp)
+  target_include_directories(local_laplacian_sequence PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../vk_common/testing)
+  target_link_libraries(local_laplacian_sequence PRIVATE rawr::local_laplacian)
+  add_executable(local_laplacian_bench tests/local_laplacian_bench.cpp)
+  target_include_directories(local_laplacian_bench PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../vk_common/testing)
+  target_link_libraries(local_laplacian_bench PRIVATE rawr::local_laplacian rawr::local_tone)
+endif()

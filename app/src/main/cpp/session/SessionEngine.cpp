@@ -1,6 +1,7 @@
 #include "video/VideoFilmScale.h"
 #include "capture/ReducedRaw.h"
 #include "geometry/Stabilizer.h"
+#include "geometry/StabilizerTuning.h"
 #include "capture/single/StillCfaRemosaic.h"
 #include "capture/ReducedRawMetadata.h"
 #include "diagnostics/timing/GpuTimingTracker.h"
@@ -35,6 +36,7 @@
 #include "capture/BurstLimits.h"
 #include "capture/multiframe/FullSizeBaseFrame.h"
 #include "imaging/BinnedCorner.h"
+#include "geometry/Stabilizer.h"
 #include "imaging/CfaRemosaic.h"
 #include "imaging/CfaRemosaicFast.h"
 #include "imaging/FrameLimits.h"
@@ -315,6 +317,9 @@ bool SessionEngine::setVideoSurface(JNIEnv* env, jobject surfaceObj, uint32_t wi
                                     uint32_t bitDepth, uint32_t fps) {
     // Reuse a prewarm that is still building instead of building a second copy.
     if (surfaceObj) waitForVideoPrewarmIdle();
+    // Stabiliser look-ahead: the last frames of the clip are still in the ring. Let them reach the encoder before
+    // it stops (outside mu_: the frame thread keeps submitting meanwhile).
+    if (!surfaceObj) realtime_.coordinator().drainLookahead();
     std::lock_guard<std::mutex> lock(mu_);
     const auto restoreFilm = [this] { look_.suppressForVideo(false); };
     try {
@@ -478,6 +483,21 @@ void SessionEngine::applyVideoCropLocked() {
     swapchainRenderer_.resetLogging();
 }
 
+rawrcam::geometry::NormalizedPoint SessionEngine::frameFromActiveShiftLocked() const {
+    rawrcam::geometry::NormalizedPoint shift{0.0f, 0.0f};
+    if (!lastCameraContext_ || !realtime_.configured()) return shift;
+    const uint32_t rawW = realtime_.rawWidth();
+    const uint32_t rawH = realtime_.rawHeight();
+    if (rawW < 2 || rawH < 2) return shift;
+    const auto kept = videoKeptAreaLocked(*lastCameraContext_);
+    if (!kept.valid()) return shift;
+    // The image area holds the sensor's centre (a higher frame rate reads fewer rows, from the middle): its offset
+    // from where a centred area of that size would sit. Symmetric edges give none.
+    shift.x = (float(kept.x) - 0.5f * float(rawW - kept.width)) / float(rawW);
+    shift.y = (float(kept.y) - 0.5f * float(rawH - kept.height)) / float(rawH);
+    return shift;
+}
+
 rawrcam::geometry::SourceCropRect SessionEngine::previewVideoCropRectLocked() const {
     rawrcam::geometry::SourceCropRect crop{};
     if (videoCropOutWidth_ == 0 || videoCropOutHeight_ == 0 || !realtime_.configured()) {
@@ -492,18 +512,34 @@ rawrcam::geometry::SourceCropRect SessionEngine::previewVideoCropRectLocked() co
     auto full = rawrcam::video::videoSourceRect(rawW, rawH, videoCropOutWidth_, videoCropOutHeight_, kept,
                                                 rawrcam::video::videoResampleEnabled());
     if (full.width == 0) return crop;
-    // Rawr 17U fork: the stabilisation's zoom, as the viewfinder shows it (RawDevelopRecorder), for tap mapping.
-    if (!full.resample) {
-        float marginX = 0.0f, marginY = 0.0f;
-        rawrcam::video::videoWindowMargins(full, kept, rawW, rawH, marginX, marginY);
-        full = rawrcam::video::zoomVideoSourceRect(
-            full, rawrcam::geometry::stabilizerPreviewZoom(0.5f * float(full.width), 0.5f * float(full.height), marginX,
-                                                           marginY, videoHighFps_));
-    }
     auto scaled = rawrcam::video::scaleVideoSourceRect(full, rawW, rawH, previewW, previewH);
     if (scaled.width == 0) return crop;
-    // The window the preview presents: mirrored with the lens, as RawDevelopRecorder passes it.
     const uint32_t mirror = lastCameraContext_ ? lastCameraContext_->profileMirror : 0u;
+    // Rawr 17U fork: the gyro stabilisation zooms the video viewfinder and the recording into the window's centre
+    // (stabZoom, 1.20x Standard; RawDevelopRecorder idleStabilizerWarp, solveStabilizerWarp): face boxes and
+    // tap-to-focus map through that zoom too (they sat off-centre and too small). The per-frame shake correction
+    // (a few pixels) is left out.
+    const auto& engine = rawrcam::geometry::stabilizerEngine();
+    // Not where the viewfinder is shown unstabilised: lens undistort (RawDevelopRecorder) or a mirrored lens.
+    const bool undistorted = realtime_.coordinator().distortionCorrectionEnabled() && lastCameraContext_ &&
+                             lastCameraContext_->profileDistortion;
+    // Only where the recording zooms (geometry::stabilizerReachHint): the warp, 1080p's 2x pass included; not known,
+    // as before (not the 2x reduction).
+    const int reach = rawrcam::geometry::stabilizerReachHint().load(std::memory_order_relaxed);
+    const bool zooms = reach == 2 || (reach < 0 && !full.reduceCfa);
+    if (engine.enabled() && mirror == 0u && !undistorted && !full.resample && zooms &&
+        rawrcam::geometry::stabilizerZoomInUse(engine.stabZoom()) > 1.0f) {
+        const float z = std::min(rawrcam::geometry::stabilizerZoomInUse(engine.stabZoom()), 1.25f);
+        const uint32_t w = uint32_t(float(scaled.width) / z) & ~1u;
+        const uint32_t h = uint32_t(float(scaled.height) / z) & ~1u;
+        if (w >= 2 && h >= 2) {
+            scaled.x += (scaled.width - w) / 2u;
+            scaled.y += (scaled.height - h) / 2u;
+            scaled.width = w;
+            scaled.height = h;
+        }
+    }
+    // The window the preview presents: mirrored with the lens, as RawDevelopRecorder passes it.
     scaled = rawrcam::video::mirrorVideoSourceRect(scaled, previewW, previewH,
                                                    (mirror & rawrcam::geometry::kLensMirrorHorizontal) != 0u,
                                                    (mirror & rawrcam::geometry::kLensMirrorVertical) != 0u);
@@ -547,6 +583,8 @@ void SessionEngine::settleLensSwitchDropsLocked() {
     if (total > *lensSwitchDropBase_) lensSwitchDrops_ += total - *lensSwitchDropBase_;
     lensSwitchDropBase_.reset();
 }
+std::string SessionEngine::nightProbe() const { return pipelineCallbacks_.nightProbe(); }
+
 
 std::string SessionEngine::videoStats() {
     std::lock_guard<std::mutex> lock(mu_);

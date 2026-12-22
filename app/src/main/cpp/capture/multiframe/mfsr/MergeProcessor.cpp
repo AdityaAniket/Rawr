@@ -66,9 +66,9 @@ rawr::raw_gpu_pipeline::BurstRunResult MergeProcessor::run(
     }
     // Strength and tile size are fixed (Config defaults); the journaled tuning slots are reserved.
     coordinator.setRextureDetailRestore(tuning.rextureDetailRestore != 0);
-    // Rawr 17U fork: frames of 1/8 s or longer (NIGHT, long manual exposures): hot pixels repaired before the merge.
-    // Was half a second; Tom (Dec 10) had coloured dots at 1/4 s and 1/5 s, ISO 800, on the 3.2x.
-    const bool longFrames = burst.referenceMetadata.exposureTimeNs >= 125'000'000LL;
+    // Rawr 17U fork: frames of 1/30 s or longer: hot pixels repaired before the merge. Was half a second, then 1/8 s
+    // (Tom, Dec 10: coloured dots at 1/4 s and 1/5 s, ISO 800, on the 3.2x); 1/30 s since his Dec 17 report (3.2x).
+    const bool longFrames = burst.referenceMetadata.exposureTimeNs >= 33'000'000LL;
     coordinator.setHotPixelConceal(longFrames);
     coordinator.setRextureFullDetailStep(tuning.rextureDetailRestore == 2u);
     std::optional<std::uint32_t> firstLongFrame;
@@ -131,7 +131,8 @@ rawr::raw_gpu_pipeline::BurstRunResult MergeProcessor::run(
         burst.snapshot != nullptr);
 
     if (longFrames) {
-        LOGI("MULTIFRAME_HOT_PIXELS concealed=%u frames=%zu exposureNs=%lld", coordinator.lastHotPixels(),
+        LOGI("MULTIFRAME_HOT_PIXELS concealed=%u meanListed=%u meanMs=%.1f frames=%zu exposureNs=%lld",
+             coordinator.lastHotPixels(), coordinator.lastHotMeanFound(), coordinator.lastHotMeanMs(),
              burst.frames.size(), static_cast<long long>(burst.referenceMetadata.exposureTimeNs));
         // Rawr 17U fork (Dec 10): kept for single frames, which can't tell a defect from a star (HotPixelMemory).
         const auto& found = coordinator.lastHotSites();

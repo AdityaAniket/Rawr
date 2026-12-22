@@ -149,13 +149,13 @@ internal fun CompactTeleZoomButton(state: CaptureUiState, dispatch: CaptureDispa
 internal object TeleZoomSheetState {
     var open by androidx.compose.runtime.mutableStateOf(false)
 
-    /** The control's look (Settings > Viewfinder & controls > Tele Zoom Control). */
+    /** The control's look (Settings > Display & Control > Tele Zoom Control). */
     var style by androidx.compose.runtime.mutableStateOf(com.rawr.camera.model.TeleZoomStyle.BAR)
 
     /** The TELE cell in root coordinates: a tap there while the WB strip (modal, with its scrim) is open opens this. */
     var cellBounds: androidx.compose.ui.geometry.Rect? = null
 
-    /** Settings > Viewfinder & controls > Tele Zoom Always On: the control stays up while the tele is selected. */
+    /** Settings > Display & Control > Tele Zoom Always On: the control stays up while the tele is selected. */
     var alwaysOn by androidx.compose.runtime.mutableStateOf(false)
 
     /** The lens modes popup is open (it sits where the bar does). */

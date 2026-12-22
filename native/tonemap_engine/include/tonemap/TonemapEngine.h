@@ -6,10 +6,13 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <vector>
 
 #include "tonemap/TonemapMath.h"
 #include "tonemap/Types.h"
 #include "tonemap/Version.h"
+#include "tonemap/look/LookPixelStage.h"
+#include "tonemap/look/LookTonemap.h"
 #include "tonemap/lut/LutChain.h"
 
 namespace tonemap {
@@ -32,6 +35,28 @@ struct TonemapCreateInfo {
     // descriptor/resource replacement can race preview frames. App-level LUT
     // switching is added in the next integration iteration.
     const lut::LutChain* lutChain = nullptr;
+    // Buffer backend only (userLutTexture false) and lutChain required. Each
+    // frame slot gets its own copy of the user LUT so updateUserLut() can swap
+    // the texels without rebuilding the engine or stalling in-flight frames.
+    bool updatableUserLut = false;
+    // Look engine (tonemap/look/LookBake.h): non-null makes this a look-engine instance with these initial
+    // per-pixel stage contents (shaders/look/look_stage.glsl); updateLookStage() swaps them. Needs the DWG / DI
+    // render chain from look::bakeLookChain. Not for RAW video. Null: an ordinary engine, as before.
+    // While the stage does not run (no colour limit in it, no colour equalizer) record() binds a pipeline without
+    // the stage; with the stage on it binds the LOOK_STAGE variant (built on first use). With
+    // look::kLookStageNoTable in the flags (look::packEngineStage: no colour balance or curves) it also binds a
+    // LOOK_NO_TABLE variant that skips the look table (chain stage 0) and, for the scene-linear tonemaps and AgX,
+    // every DaVinci Intermediate conversion; the chain still carries the baked table, which a later look with colour
+    // balance uses again. A look engine has no tone sliders: record()
+    // sends Contrast/Highlights/Shadows/Midtones/Whites/Blacks/Saturation/Vibrance as 0.
+    const look::LookPixelStageGpu* lookStage = nullptr;
+    // Look engine tonemap run per pixel after the look table (tonemap/look/LookTonemap.h; the chain is then the
+    // look table, plus the Look LUT). Fixed per engine (a specialization constant); its data
+    // (look::packTonemapper) can change with updateTonemapper(). Needs lookStage.
+    look::Tonemapper tonemapper = look::Tonemapper::None;
+    const std::vector<std::byte>* tonemapperData = nullptr;
+    // Look engine: the chain's last stage is the Look LUT (look::bakeLookLut), applied on the final output.
+    bool lookLut = false;
     // The video variant takes RAW_SENSOR directly and writes recording and
     // monitor outputs in one dispatch. The ordinary RGB API stays unchanged.
     bool rawVideoInput = false;
@@ -84,6 +109,10 @@ struct TonemapRecordInfo {
     // coloroppToneCompression/coloroppToneExposureGain). 0 disables it.
     float highlightCompression = 0.0f;
     float highlightExposureGain = 1.0f;
+    // Look engine with a Look LUT: leave the Look LUT out of this dispatch (the picture before the chain's last
+    // stage; the Ultra HDR gain map is measured on it). Ignored without a Look LUT. The default dispatch (false)
+    // is unchanged. Builds a pipeline variant on first use.
+    bool skipLookLut = false;
 
     // Complete transform from the exact upstream scene-linear camera-RGB
     // representation to linear ACEScg/AP1. Column-major, 9 floats. The caller
@@ -133,10 +162,27 @@ class TonemapEngine {
     void record(const TonemapRecordInfo& recordInfo);
     void recordRaw(const TonemapRawRecordInfo& recordInfo);
 
+    // Replaces the user LUT texels of an engine created with updatableUserLut.
+    // The new chain must pack to the same layout (stage sizes, spaces,
+    // placement, after action, intensity); returns false otherwise and the
+    // caller rebuilds the engine. Each frame slot picks the new texels up the
+    // next time it is recorded. Safe to call from any thread.
+    bool updateUserLut(const lut::LutChain& chain);
+    // Replaces the per-pixel look stage data of an engine created with lookStage (false otherwise). Same slot
+    // pickup and threading rules as updateUserLut().
+    bool updateLookStage(const look::LookPixelStageGpu& stage);
+    // Replaces the look tonemap data (look::packTonemapper, same kind) of a look engine. Same slot pickup and
+    // threading rules as updateUserLut().
+    bool updateTonemapper(const std::vector<std::byte>& data);
+
     const TonemapConfig& config() const noexcept;
     // nullopt for AgX/LOG (no grade) or when every Grade slider is neutral.
     std::optional<GradeTapBlock> gradeTapBlock(const TonemapParams& params) const noexcept;
     uint32_t maxFramesInFlight() const noexcept;
+    // Created with lookStage: the look engine owns the tone curve (callers drop a DCP's own curve).
+    bool lookEngine() const noexcept;
+    // Look engine whose chain ends in a Look LUT (TonemapCreateInfo::lookLut).
+    bool lookLutActive() const noexcept;
 
    private:
     struct Impl;

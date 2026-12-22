@@ -11,7 +11,8 @@ class DcpRenderStage final {
    public:
     DcpRenderStage(VkPhysicalDevice physical, VkDevice device);
     void record(VkCommandBuffer command, const color::DcpProfilePtr& profile, const std::array<float, 9>& cameraToSrgb,
-                float weight1, uint32_t width, uint32_t height, VkImageView first, VkImageView second = VK_NULL_HANDLE);
+                float weight1, uint32_t width, uint32_t height, VkImageView first, VkImageView second = VK_NULL_HANDLE,
+                bool toneCurve = true);
 
    private:
     VkPhysicalDevice physical_;
@@ -22,5 +23,6 @@ class DcpRenderStage final {
     std::array<VkDescriptorSet, 2> sets_{};
     VkBuffer buffer_ = VK_NULL_HANDLE;
     color::DcpProfilePtr profile_;
+    bool toneCurve_ = true;
 };
 }  // namespace rawrcam::develop::rendered

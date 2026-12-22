@@ -7,8 +7,11 @@ import com.rawr.camera.renderer.RendererStore
 import com.rawr.camera.settings.model.SettingsCatalog
 import com.rawr.camera.settings.preferences.SettingsPreferencesStore
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -23,7 +26,13 @@ import java.util.concurrent.atomic.AtomicInteger
 internal object LoficJpegQueue {
     private const val TAG = "RawrLofic"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val queue = Channel<List<Pair<Uri, String>>>(Channel.UNLIMITED)
+    private class Entry(val item: Pair<Uri, String>, val tone: Deferred<LoficToneSettings>?) {
+        // Hold the selected cube files while another shot is rendering. RendererAssets takes its own copy on export.
+        val release = tone?.let { snapshot ->
+            scope.async(start = CoroutineStart.UNDISPATCHED) { snapshot.await().pinLut() }
+        }
+    }
+    private val queue = Channel<List<Entry>>(Channel.UNLIMITED)
     @Volatile private var started = false
     private val pending = AtomicInteger(0)
 
@@ -54,11 +63,19 @@ internal object LoficJpegQueue {
         else "$wait. Allow Rawr's notifications (app info > Notifications) to see when it is saved"
     }
 
-    /** Queues the DNG's JPEG; returns what the log shows ("queued", or "queued (N ahead)"). */
-    fun add(context: Context, uri: Uri, name: String): String = addAll(context, listOf(uri to name))
+    /** The standalone camera has no CaptureInput. Read at the press, waiting for cold-start preferences off the UI. */
+    fun snapshot(app: Context) = scope.async(start = CoroutineStart.UNDISPATCHED) {
+        LoficToneSettings(SettingsPreferencesStore.editor(app, SettingsCatalog.initialState().values).values.first())
+    }
+
+    fun add(context: Context, uri: Uri, name: String, tone: Deferred<LoficToneSettings>): String =
+        enqueue(context, listOf(Entry(uri to name, tone)))
 
     /** Rawr 17U fork: several DNGs of one shot (the multi-lens camera), rendered in one batch. */
-    fun addAll(context: Context, items: List<Pair<Uri, String>>): String {
+    fun addAll(context: Context, items: List<Pair<Uri, String>>): String =
+        enqueue(context, items.map { Entry(it, null) })
+
+    private fun enqueue(context: Context, items: List<Entry>): String {
         if (items.isEmpty()) return "nothing to queue"
         start(context.applicationContext)
         val ahead = pending.getAndAdd(items.size) + if (RendererStore.get(context).bulk.value.running) 1 else 0
@@ -78,14 +95,18 @@ internal object LoficJpegQueue {
                 // DNGs), which holds the Renderer's service from the first to the last (RendererService.hold).
                 val batch = first.toMutableList()
                 while (true) batch += queue.tryReceive().getOrNull() ?: break
-                val names = batch.map { it.second }
+                val items = batch.map { it.item }
+                val names = items.map { it.second }
+                val tones = batch.associate { it.item.first to it.tone }
                 try {
                     // The user's own Renderer batch can start between the wait and the call: renderAll then does
                     // nothing, so wait again until this batch is the one being rendered.
                     while (true) {
                         holds.first { it == 0 }
                         store.bulk.first { !it.running }
-                        store.renderAll(batch) { settings.values.first() }
+                        store.renderAll(items) { uri ->
+                            tones[uri]?.await()?.photo ?: settings.values.first()
+                        }
                         if (store.bulk.value.current in names) break
                     }
                     Log.i(TAG, "LOFIC_JPEG started names=${names.joinToString(",")}")
@@ -94,6 +115,7 @@ internal object LoficJpegQueue {
                 } catch (e: Exception) {
                     Log.w(TAG, "LOFIC_JPEG failed names=${names.joinToString(",")}", e)
                 } finally {
+                    for (entry in batch) runCatching { entry.release?.await()?.invoke() }
                     pending.addAndGet(-batch.size)
                 }
             }

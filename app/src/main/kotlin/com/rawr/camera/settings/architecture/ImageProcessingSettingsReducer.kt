@@ -62,6 +62,10 @@ internal fun reduceImageProcessingSettings(
         state.withValues(state.values.copy(photoCaptureSharpeningLevel = action.value))
     }
 
+    is SetPhotoCaptureSharpeningFineDetail -> {
+        state.withValues(state.values.copy(photoCaptureSharpeningFineDetail = action.enabled))
+    }
+
     is SetPhotoLensShadingEnabled -> {
         state.withValues(state.values.copy(photoLensShadingEnabled = action.enabled))
     }

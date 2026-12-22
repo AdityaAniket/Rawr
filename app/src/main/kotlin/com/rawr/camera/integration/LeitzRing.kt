@@ -14,7 +14,7 @@ import androidx.compose.runtime.mutableStateOf
  * (values[2]) follows the ring's position, up one way and down the other, about 3000 counts a turn. Found and measured
  * for Tele Zoom (utalpt/x17u-telezoom, Ring.java, the fork author's own app); the same reading here.
  *
- * What the ring does in Rawr is chosen in Settings > Viewfinder & controls > Focus ring (only on phones that have the
+ * What the ring does in Rawr is chosen in Settings > Display & Control > Focus ring (only on phones that have the
  * sensor); Rawr reads it while its viewfinder is in front.
  */
 object LeitzRing {

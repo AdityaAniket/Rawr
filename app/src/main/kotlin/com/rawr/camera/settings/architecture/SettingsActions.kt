@@ -128,6 +128,8 @@ data class SetUltraHdrEnabled(val enabled: Boolean) : SettingsApplicationAction
 data class SetShutterSound(val enabled: Boolean) : SettingsApplicationAction
 data class SetShutterSoundFollowSystem(val enabled: Boolean) : SettingsApplicationAction
 data class SetVoiceShutter(val enabled: Boolean) : SettingsApplicationAction
+/** Rawr 17U fork: AUTO TRIGGER (model/AutoTriggerSetting.kt id). */
+data class SetAutoTrigger(val id: Int) : SettingsApplicationAction
 data class SetWatchRemote(val enabled: Boolean) : SettingsApplicationAction
 /** Rawr 17U fork: the TELE control's look (TeleZoomStyle id). */
 data class SetTeleZoomStyle(val id: String) : SettingsApplicationAction
@@ -143,6 +145,32 @@ data class SetAePriorityDisabled(val disabled: Boolean) : SettingsApplicationAct
 data class SetRawrAeSettings(val value: RawrAeSettings) : SettingsApplicationAction
 
 data class SetPersistentEngineEnabled(val enabled: Boolean) : SettingsApplicationAction
+
+data class SetLookEngineEnabled(val enabled: Boolean) : SettingsApplicationAction
+data class SetLook(val look: com.rawr.camera.settings.model.LookSettings) : SettingsApplicationAction
+
+/** Look library edits (Settings > Image > Rextone, the capture screen drawer). */
+data class SelectLook(val id: String) : SettingsApplicationAction
+/** The look in use as a new look at the bottom of the list, selected. The name is made unique. */
+data class SaveLookAsNew(val name: String) : SettingsApplicationAction
+/** Writes the look in use into the look it came from (own looks only). */
+data object SaveActiveLook : SettingsApplicationAction
+/** Drops the tweaks: the look in use goes back to the saved look it came from. */
+data object RevertLook : SettingsApplicationAction
+/** A look from a file or a copy, added at the bottom of the list without selecting it. */
+data class AddLookToLibrary(val name: String, val look: com.rawr.camera.settings.model.LookSettings) : SettingsApplicationAction
+/** A look file that came with LUTs: the new LUT profiles and the look (its LUT ids already moved to this phone's). */
+data class ImportLookWithLuts(
+    val name: String, val look: com.rawr.camera.settings.model.LookSettings,
+    val profiles: List<com.rawr.camera.settings.model.ImportedLutProfile>
+) : SettingsApplicationAction
+data class DuplicateLook(val id: String) : SettingsApplicationAction
+data class RenameLook(val id: String, val name: String) : SettingsApplicationAction
+data class DeleteLook(val id: String) : SettingsApplicationAction
+data class MoveLook(val from: Int, val to: Int) : SettingsApplicationAction
+data class SetLookEnabled(val id: String, val enabled: Boolean) : SettingsApplicationAction
+/** Replaces the reference pictures of a look (the built-in chart when empty). */
+data class SetRextoneReferences(val references: List<com.rawr.camera.settings.model.LookReference>) : SettingsApplicationAction
 
 data class SetFilmSimEnabled(val enabled: Boolean) : SettingsApplicationAction
 
@@ -312,7 +340,16 @@ internal fun FilmSimLook.withDiscrete(action: SetFilmSimDiscreteValue): FilmSimL
     return if (v in FilmStocks.positiveFilmIndices) {
         applied.copy(process = 1, scanNegativeInvert = false)
     } else {
-        applied.copy(process = 0)
+        // Rawr 17U fork: a black-and-white negative prints on a black-and-white paper (Multigrade RC unless one
+        // is already chosen; 2302 only by hand, it prints dark here), a colour negative on a colour paper; PAPER
+        // can still change it afterwards.
+        val bw = v in FilmStocks.bwFilmIndices
+        val paper = when {
+            bw && applied.paper !in FilmStocks.bwPaperIndices -> FilmStocks.BW_DEFAULT_PAPER
+            !bw && applied.paper in FilmStocks.bwPaperIndices -> FilmStocks.COLOR_DEFAULT_PAPER
+            else -> applied.paper
+        }
+        applied.copy(process = 0, paper = paper)
     }
 }
 
@@ -389,6 +426,8 @@ data class SetDualContrastPercent(val value: Float) : SettingsApplicationAction
     data class SetPhotoCaptureSharpeningEnabled(val enabled: Boolean) : SettingsApplicationAction
 
     data class SetPhotoCaptureSharpeningLevel(val value: CaptureSharpeningLevel) : SettingsApplicationAction
+
+    data class SetPhotoCaptureSharpeningFineDetail(val enabled: Boolean) : SettingsApplicationAction
 
     data class SetPhotoDenoiseEnabled(val enabled: Boolean) : SettingsApplicationAction
 

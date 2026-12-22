@@ -63,7 +63,7 @@ internal fun RendererEditor(job: RenderJob, session: RendererEditorSession, prev
         }
     }
     RendererEditorContent(job, settings.values, SettingsDispatch { if (!busy) controller.dispatch(it) }, preview,
-        busy, onBackToQueue, onExport, previewSession::updateViewport, previewSession::setWaveformEnabled,
+        busy, onBackToQueue, onExport, previewSession::updateViewport, { on -> previewSession.setScope(if (on) 2 else 0) },
         onSaveResolution = { onSaveResolution(job, it) },
         onImportLut = { lutTarget = it; importer.launchPicker(context, arrayOf("*/*")) },
         metadata = { dismiss -> RendererMetadata(job, previewSession, dismiss) },
@@ -197,16 +197,18 @@ private fun RendererWorkspace(
 }
 
 @Composable
-private fun RendererCanvas(
+internal fun RendererCanvas(
     modifier: Modifier, job: RenderJob, preview: RendererPreviewState, view: RendererViewport,
     waveform: android.graphics.Bitmap?, waveformShown: Boolean,
-    onZoomChange: (Float, Offset) -> Unit, onViewportChange: (IntSize) -> Unit, onCanvasChange: (IntSize) -> Unit
+    onZoomChange: (Float, Offset) -> Unit, onViewportChange: (IntSize) -> Unit, onCanvasChange: (IntSize) -> Unit,
+    /** False when the caller shows [RendererPreviewState.activity] itself. */
+    showActivity: Boolean = true
 ) {
     Box(modifier.clipEditorViewport()) {
         RendererPreviewCard(job, preview.frame?.bitmap, preview.failed,
             preview.frame?.tiles.orEmpty(), view.zoom, Offset(view.offsetX, view.offsetY),
             onZoomChange, onViewportChange, onCanvasChange)
-        if (preview.activity.isNotBlank()) Text(preview.activity, style = EditorHeadingStyle,
+        if (showActivity && preview.activity.isNotBlank()) Text(preview.activity, style = EditorHeadingStyle,
             color = CaptureColors.AccentSoft, maxLines = 1,
             modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
                 .background(CaptureColors.Background.copy(alpha = .8f), RoundedCornerShape(4.dp))

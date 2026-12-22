@@ -26,9 +26,11 @@ inline const char* demosaicLabel(develop::DemosaicAlgorithm algorithm) {
 }
 
 inline const char* subsamplingLabel(ChromaSubsampling subsampling) {
-    return subsampling == ChromaSubsampling::Yuv444 ? "4:4:4"
-           : subsampling == ChromaSubsampling::Yuv422 ? "4:2:2"
-                                                      : "4:2:0";
+    return subsampling == ChromaSubsampling::Png444_16 ? "PNG 16-bit lossless (4:4:4 RGB)"
+           : subsampling == ChromaSubsampling::Png444  ? "PNG 8-bit lossless (4:4:4 RGB)"
+           : subsampling == ChromaSubsampling::Yuv444  ? "4:4:4"
+           : subsampling == ChromaSubsampling::Yuv422  ? "4:2:2"
+                                                       : "4:2:0";
 }
 
 // JPEG output parameters from the develop settings a still renders with.
@@ -45,6 +47,7 @@ inline OutputParameters outputParametersFrom(const develop::DevelopSettings& dev
     }
     out.fccSteps = develop.fccSteps;
     out.captureSharpenIterations = develop.captureSharpenIterations;
+    out.captureSharpenFineDetail = develop.captureSharpenFineDetail;
     out.lscEnabled = develop.lensShadingCorrectionEnabled;
     out.highlightReconstructionEnabled = develop.highlightReconstructionEnabled;
     out.highlightMethodLabel = highlightMethodLabel(develop.highlightReconstructionMethod);
@@ -57,8 +60,12 @@ inline OutputParameters outputParametersFrom(const develop::DevelopSettings& dev
 // Tonemap sliders plus the AgX block when the colour render profile renders
 // through AgX (resolved here, so callers pass the tone as frozen).
 inline ToneParameters toneParametersFrom(const tonemap::TonemapParams& tone,
-                                         tonemap_integration::ColorRenderProfile profile) {
+                                         tonemap_integration::ColorRenderProfile profile,
+                                         const std::string& lookDescription = {},
+                                         const std::string& lookDescriptionFilm = {}) {
     ToneParameters out;
+    out.lookDescription = lookDescription;
+    out.lookDescriptionFilm = lookDescriptionFilm;
     out.exposureEV = tone.exposureEV;
     out.blacks = tone.blackPointEV;
     out.shadows = tone.shadowLiftEV;
@@ -103,11 +110,13 @@ inline std::string buildPublicDescription(const develop::DevelopSettings& develo
             << "- Noise B: " << denoiseNoiseB << '\n'
             << std::setprecision(2);
     }
-    const ToneParameters described = toneParametersFrom(tone, develop.colorRenderProfile);
+    const ToneParameters described = toneParametersFrom(tone, develop.colorRenderProfile, develop.lookDescription,
+                                                        develop.lookDescriptionFilm);
     out << '\n' << formatAdaptiveTone(described) << '\n';
+    out << formatLookParameters(described, filmRendered);
     if (filmRendered)
         out << (filmDescription.empty() ? std::string("Film simulation") : filmDescription) << '\n';
-    else
+    else if (described.lookDescription.empty())
         out << formatToneParameters(described);
     return out.str();
 }

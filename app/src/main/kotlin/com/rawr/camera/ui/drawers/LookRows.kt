@@ -92,6 +92,8 @@ internal fun LookTab(
     role: Role = Role.Tab,
     /** The active tab is marked by a short accent bar under it, not a filled pill; over the picture it is the accent colour. */
     underline: Boolean = !overPreview,
+    onHold: (() -> Unit)? = null,
+    holdLabel: String? = null,
     onClick: () -> Unit
 ) {
     CaptureButton(
@@ -102,7 +104,8 @@ internal fun LookTab(
         modifier = modifier.height(height).then(
             if (active && !overPreview && !underline) Modifier.background(SelectionColor, RoundedCornerShape(8.dp)) else Modifier
         ),
-        onClick = onClick
+        onClick = onClick,
+        onHold = onHold, holdLabel = holdLabel
     ) {
         Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -147,7 +150,7 @@ internal fun LookChoicesRow(
         if (placed) state.animateScrollToItem(selected) else state.scrollToItem(selected)
         placed = true
     }
-    val changed = source.quick?.params?.values?.any { !it.isDefault } == true
+    val changed = source.library?.modified ?: (source.quick?.params?.values?.any { !it.isDefault } == true)
     LazyRow(
         modifier, state = state, verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = if (toTheRight) Arrangement.spacedBy(0.dp, Alignment.End) else Arrangement.Start
@@ -163,6 +166,7 @@ internal fun LookChoicesRow(
                 height = height,
                 changed = choice.selected && changed,
                 role = Role.RadioButton,
+                onHold = choice.onEdit, holdLabel = "Edit in Rextone",
                 onClick = choice.onSelect
             )
         }
@@ -286,8 +290,8 @@ internal fun LookParamsBlock(
                 if (compact) LookBackButton(tagPrefix, overPreview, cellHeight) { drillKey = null }
             }
         } else {
-            // A sideways swipe anywhere on this row scrolls it: the scrub cells take up/down drags only. The wide gaps
-            // are more to grab, so nobody has to aim a swipe.
+            // A sideways swipe anywhere on this row scrolls it. In the strip the scrub cells take up/down drags; in the
+            // drawer they need a hold first.
             LazyRow(Modifier.fillMaxWidth(), contentPadding = rowPadding, horizontalArrangement = Arrangement.spacedBy(CellGap)) {
                 items(subsection?.items.orEmpty(), key = ::lookItemKey) { item ->
                     // Names (a film stock) are longer than numbers: the drawer's cell for one is wider.

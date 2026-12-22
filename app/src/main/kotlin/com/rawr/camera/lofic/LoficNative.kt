@@ -12,13 +12,45 @@ internal object LoficNative {
 
     external fun request()
 
-    /** Rawr 17U fork: the shutter's own exposure (AE off) until cleared with (0, 0); see LoficSaver.autoExposure. */
+    /** Rawr 17U fork: the shutter's own exposure (AE off) until cleared with (0, 0); see LoficSaver.optimalExposure. */
     external fun setCaptureExposure(exposureNs: Long, iso: Int)
+
+    /** {mode (0=A,1=M,2=S,3=I), lockedShutterNs, lockedIso, minNs, maxNs, useViewfinderExposure, deferredShutterNs,
+     * deferredIso, autoShutterMaxNs, isoMin, isoMax, flickerPeriodNs, reportedPerRequestPpm, normalShutterNs,
+     * maxShutterDropMilliEv}. */
+    external fun exposureIntent(): LongArray?
+
+    /** Viewfinder's displayed target log2(shutterNs * iso), or NaN when stale/unavailable. */
+    external fun viewfinderTargetLogExposure(): Double
+
+    /** Native LOFIC AE solver (LoficAutoExposure.h): returns {shutterNs, iso, wantedNs, headroomMilliEv, bestMilliDb, baseMilliDb, flags}. */
+    external fun solveExposure(
+        longBytes: ByteArray,
+        shortBytes: ByteArray,
+        width: Int,
+        rows: Int,
+        t0Ns: Long,
+        iso0: Int,
+        aeMode: Int,
+        lockedShutterNs: Long,
+        lockedIso: Int,
+        tMinNs: Long,
+        tMaxNs: Long,
+        frames: Int,
+        guided: Boolean,
+        isoMin: Int,
+        isoMax: Int,
+        flickerPeriodNs: Long,
+        normalShutterNs: Long,
+        maxShutterDropMilliEv: Long,
+        reportedPerRequestPpm: Long
+    ): LongArray?
 
     /** Rows the Long fills in the viewfinder, 0 until known: 3072 with the root module, 2304 without it (16:9). */
     external fun viewfinderRows(): Int
 
-    /** [ByteArray long, ByteArray short, IntArray{width, rows, iso, matched}, LongArray{timestampNs, exposureNs},
+    /** [ByteArray long, ByteArray short, IntArray{width, rows, iso, matched},
+     *  LongArray{timestampNs, exposureNs, requestSerial, requestedNs, requestedIso, capture},
      *  FloatArray neutral], or null when no pair came in time. */
     external fun waitPair(timeoutMs: Int): Array<Any>?
 

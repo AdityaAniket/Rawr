@@ -1,6 +1,7 @@
 #include "ImportedLutProfileStore.h"
 
 #include <tonemap/color/ColorSpace.h>
+#include <tonemap/look/LookBake.h>
 #include <tonemap/lut/Lut3D.h>
 
 #include <fstream>
@@ -9,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace rawrcam::tonemap_integration {
@@ -157,12 +159,7 @@ const tonemap::lut::LutChain& rawrNtrlChain() {
     return chain;
 }
 
-}  // namespace
-
-std::optional<tonemap::lut::LutChain> loadRenderTransformLut(ColorRenderProfile profile, const std::string& filesDir,
-                                                             const std::string& importedProfileId) {
-    if (profile == ColorRenderProfile::RawrBase) return rawrNtrlChain();
-    if (profile != ColorRenderProfile::UserLut) return std::nullopt;
+tonemap::lut::LutChain loadImportedChain(const std::string& filesDir, const std::string& importedProfileId) {
     if (!safeProfileId(importedProfileId)) throw std::invalid_argument("invalid imported LUT profile id");
 
     std::ifstream file(filesDir + "/lut_profiles/" + importedProfileId + ".rawrprofile");
@@ -192,6 +189,48 @@ std::optional<tonemap::lut::LutChain> loadRenderTransformLut(ColorRenderProfile 
         chain.stages.push_back(tonemap::lut::parseCubeFile(filesDir + "/" + relativePath, 65));
     }
     return chain;
+}
+
+}  // namespace
+
+tonemap::lut::LutChain bakeLookEngineChain(const RenderTransformLut& lut, const DecodedLook& decoded) {
+    std::optional<tonemap::lut::Lut3D> lookLut;
+    if (lut.lookLutSource) lookLut = tonemap::look::bakeLookLut(*lut.lookLutSource, decoded.lookLutStrength);
+    return tonemap::look::bakeLookChain(decoded.look, lut.base, tonemap::look::kLookEngineTableSize, kLookBakeThreads,
+                                        lookLut ? &*lookLut : nullptr);
+}
+
+std::optional<RenderTransformLut> loadRenderTransformLut(ColorRenderProfile profile, const std::string& filesDir,
+                                                         const std::string& importedProfileId, const LookSpec* look,
+                                                         bool exactEqualizer) {
+    const bool lookProfile =
+        profile == ColorRenderProfile::RawrBase || profile == ColorRenderProfile::UserLut || isAgxProfile(profile);
+    if (!look || !lookProfile) {
+        if (profile != ColorRenderProfile::RawrBase && profile != ColorRenderProfile::UserLut) return std::nullopt;
+        RenderTransformLut lut{};
+        lut.chain = profile == ColorRenderProfile::RawrBase ? rawrNtrlChain()
+                                                            : loadImportedChain(filesDir, importedProfileId);
+        return lut;
+    }
+
+    const DecodedLook decoded = decodeLook(*look, exactEqualizer);
+    RenderTransformLut lut{};
+    lut.spec = *look;
+    lut.exactEqualizer = exactEqualizer;
+    tonemap::look::TonemapperSettings tonemapper = decoded.tonemapper;
+    if (profile == ColorRenderProfile::RawrBase && tonemapper.kind == tonemap::look::Tonemapper::None)
+        lut.base = rawrNtrlChain();
+    else if (profile == ColorRenderProfile::UserLut)
+        lut.base = loadImportedChain(filesDir, importedProfileId);  // the Technical LUT is the tonemap
+    // The stage depends on the base: a look without colour balance and curves in front of a DWG / DI base (or none)
+    // runs table-free (LookPixelStage.h packEngineStage).
+    lut.lookStage = tonemap::look::packEngineStage(decoded.look, lut.base);
+    if (profile != ColorRenderProfile::RawrBase) tonemapper.kind = tonemap::look::Tonemapper::None;  // AgX: its own
+    lut.tonemapper = tonemapper.kind;
+    lut.tonemapperData = tonemap::look::packTonemapper(tonemapper);
+    if (!look->lookLutId.empty()) lut.lookLutSource = loadImportedChain(filesDir, look->lookLutId);
+    lut.chain = bakeLookEngineChain(lut, decoded);
+    return lut;
 }
 
 }  // namespace rawrcam::tonemap_integration

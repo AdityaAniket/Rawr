@@ -97,6 +97,8 @@ internal object BracketHdr {
             resolver.openOutputStream(uri)?.use { out -> temp.inputStream().use { it.copyTo(out) } }
             copyExif(context, File(paths[ref]), uri, "HDR merge of ${summary.removePrefix("OK|")} (exposure fusion)")
             resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+            // Rawr 17U fork: the photo frame on the merged HDR (the set's shots stay bare).
+            com.rawr.camera.frame.PhotoFrames.onPublished(context, uri, 97, com.rawr.camera.ui.LookSheetState.label.uppercase(), merged = true)
             return "HDR saved"
         } finally {
             dir.deleteRecursively()

@@ -14,14 +14,14 @@ import com.rawr.camera.settings.model.*
 
 @Composable
 internal fun FilmSimSettings(state: SettingsUiState, dispatch: SettingsDispatch) {
-    val look = state.values.filmSimLook
+    val look = state.values.filmValues()
     SettingsPageContainer {
         SettingsGroup(
             description = "Analog film simulation. Renders the preview through a film negative and print-paper model instead of the standard tonemap."
         ) {
             SettingsSwitchRow(
                 title = "Film Simulation",
-                checked = state.values.filmSimEnabled
+                checked = state.values.filmOn()
             ) { dispatch.invoke(SetFilmSimEnabled(it)) }
         }
         // Preset first: pick a starting point, then refine below. Edits
@@ -52,7 +52,7 @@ internal fun FilmSimSettings(state: SettingsUiState, dispatch: SettingsDispatch)
             FilmSimPresetChips(
                 factory = FilmFactoryPresets.all,
                 user = state.values.filmPresets,
-                selectedId = state.values.selectedFilmPresetId,
+                selectedId = state.values.filmPresetId(),
                 onSelect = { dispatch.invoke(SelectFilmPreset(it)) }
             )
             SettingDivider()
@@ -283,7 +283,7 @@ internal fun FilmSimPresetGroup(state: SettingsUiState, dispatch: SettingsDispat
             onClick = {
                 files.export(base?.name ?: "Film look",
                     com.rawr.camera.settings.preferences.LookFileCodec.exportFilm(
-                        FilmPreset("", base?.name ?: "Film look", state.values.filmSimLook)))
+                        FilmPreset("", base?.name ?: "Film look", state.values.filmValues())))
             }
         )
         SettingDivider()
@@ -294,7 +294,7 @@ internal fun FilmSimPresetGroup(state: SettingsUiState, dispatch: SettingsDispat
     SettingsGroup(title = "Factory") {
         FilmFactoryPresets.all.forEachIndexed { index, preset ->
             if (index > 0) SettingDivider()
-            val isSelected = state.values.selectedFilmPresetId == preset.id
+            val isSelected = state.values.filmPresetId() == preset.id
             SettingsRow(
                 title = preset.name,
                 onClick = { dispatch.invoke(SelectFilmPreset(preset.id)) },
@@ -314,7 +314,7 @@ internal fun FilmSimPresetGroup(state: SettingsUiState, dispatch: SettingsDispat
         } else {
             userPresets.forEachIndexed { index, preset ->
                 if (index > 0) SettingDivider()
-                val isSelected = state.values.selectedFilmPresetId == preset.id
+                val isSelected = state.values.filmPresetId() == preset.id
                 SettingsRow(
                     title = preset.name,
                     onClick = { dispatch.invoke(SelectFilmPreset(preset.id)) },

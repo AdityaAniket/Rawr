@@ -41,16 +41,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rawr.camera.architecture.CancelSelfTimer
 import com.rawr.camera.architecture.CaptureDispatch
-import com.rawr.camera.architecture.CycleOutputFormat
-import com.rawr.camera.architecture.CycleSelfTimer
-import com.rawr.camera.architecture.CycleVideoFps
-import com.rawr.camera.architecture.CycleVideoResolution
 import com.rawr.camera.architecture.ToggleMonitorPanel
 import com.rawr.camera.architecture.ToggleWhiteBalancePanel
 import com.rawr.camera.model.CaptureMode
 import com.rawr.camera.model.CaptureUiState
 import com.rawr.camera.model.WhiteBalanceMode
 import com.rawr.camera.model.effectiveVideoFps
+import com.rawr.camera.model.videoFpsChoices
 import com.rawr.camera.settings.model.SelfTimer
 import com.rawr.camera.video.VideoResolutionMode
 
@@ -140,39 +137,62 @@ internal fun CaptureTopBar(
                 val rawCodec =
                     com.rawr.camera.video.VideoCodecSettings.codec == com.rawr.camera.video.VideoCodecSettings.Codec.Raw
                 val shownResolution = if (rawCodec) VideoResolutionMode.OPEN_GATE else state.videoResolution
-                VideoTopBarChoice(
-                    icon = shownResolution.topBarIcon(),
-                    label = shownResolution.topBarLabel(),
-                    testTag = CaptureTestTags.TOPBAR_VIDEO_RESOLUTION,
-                    dockLabel = "RES",
-                    description = if (rawCodec) "RAW video records Open Gate."
-                    else "Video resolution ${state.videoResolution.label}. Tap to change.",
-                    enabled = !videoLocked && !rawCodec,
-                    orientation = o,
-                    rotateLabel = false,
-                    onClick = {
-                        haptics.selection()
-                        dispatch(CycleVideoResolution)
+                // Rawr 17U fork (Dec 19): RES's values open to pick from (Choices.kt).
+                var resOpen by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+                val resChoices = {
+                    VideoResolutionMode.entries.map { r ->
+                        ChoiceItem(r.topBarLabel(), "", r == state.videoResolution, "video_res_${r.name}") {
+                            dispatch(com.rawr.camera.architecture.SetVideoResolution(r))
+                        }
                     }
-                )
+                }
+                Box {
+                    VideoTopBarChoice(
+                        icon = shownResolution.topBarIcon(),
+                        label = shownResolution.topBarLabel(),
+                        testTag = CaptureTestTags.TOPBAR_VIDEO_RESOLUTION,
+                        dockLabel = "RES",
+                        description = if (rawCodec) "RAW video records Open Gate."
+                        else "Video resolution ${state.videoResolution.label}. Tap to choose.",
+                        enabled = !videoLocked && !rawCodec,
+                        orientation = o,
+                        rotateLabel = false,
+                        onClick = {
+                            haptics.selection()
+                            if (openChoices("video_res", "RES", resChoices())) resOpen = true
+                        }
+                    )
+                    ChoiceMenu(resOpen, { resOpen = false }, "RES", resChoices(), o)
+                }
             }
             cell("aspect") {
                 VideoAspectTopBarChoice(state = state, dispatch = dispatch, enabled = !videoLocked, turned = turned)
             }
             cell("fps") {
-                VideoTopBarChoice(
-                    icon = Icons.Outlined.SlowMotionVideo,
-                    label = "${state.effectiveVideoFps()}",
-                    testTag = CaptureTestTags.TOPBAR_VIDEO_FPS,
-                    dockLabel = "FPS",
-                    description = "Video frame rate ${state.effectiveVideoFps()} fps. Tap to change.",
-                    enabled = !videoLocked,
-                    orientation = o,
-                    onClick = {
-                        haptics.selection()
-                        dispatch(CycleVideoFps)
+                var fpsOpen by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+                val fpsChoices = {
+                    state.videoFpsChoices().map { f ->
+                        ChoiceItem("$f", "FPS", f == state.effectiveVideoFps(), "video_fps_$f") {
+                            dispatch(com.rawr.camera.architecture.SetVideoFps(f))
+                        }
                     }
-                )
+                }
+                Box {
+                    VideoTopBarChoice(
+                        icon = Icons.Outlined.SlowMotionVideo,
+                        label = "${state.effectiveVideoFps()}",
+                        testTag = CaptureTestTags.TOPBAR_VIDEO_FPS,
+                        dockLabel = "FPS",
+                        description = "Video frame rate ${state.effectiveVideoFps()} fps. Tap to choose.",
+                        enabled = !videoLocked,
+                        orientation = o,
+                        onClick = {
+                            haptics.selection()
+                            if (openChoices("video_fps", "FPS", fpsChoices())) fpsOpen = true
+                        }
+                    )
+                    ChoiceMenu(fpsOpen, { fpsOpen = false }, "FPS", fpsChoices(), o)
+                }
             }
             cell("log") {
                 TextButton(
@@ -226,8 +246,12 @@ internal fun CaptureTopBar(
                     onPauseOrDispose { }
                 }
                 val stab = if (DockLayout.stabMode >= 0) DockLayout.stabMode else saved
+                // RAW video records the sensor's frames as they are (StabilizerEffect keeps the stabiliser off): the
+                // key says so, unlit, as FILM names what leaves it out (Paulo, Dec 17: it read STD, lit, in RAW).
+                val stabRaw = stab > 0 &&
+                    com.rawr.camera.video.VideoCodecSettings.codec == com.rawr.camera.video.VideoCodecSettings.Codec.Raw
                 DockToggleCell(
-                    "STAB", listOf("OFF", "STD", "STRONG")[stab], stab > 0, o,
+                    "STAB", if (stabRaw) "RAW" else listOf("OFF", "STD", "STRONG")[stab], stab > 0 && !stabRaw, o,
                     onLongClick = {
                         dockContext.startActivity(com.rawr.camera.settings.SettingsActivity.openIntent(
                             dockContext, com.rawr.camera.settings.model.SettingsSection.VideoEncoder))
@@ -242,34 +266,34 @@ internal fun CaptureTopBar(
             }
             // Rawr 17U fork: FILM in Video too (a recording runs the film, VideoFilmScale.h). In the Fn row until
             // moved up with EDIT; Paulo, Dec 13: Video had no way to turn it on, only Photo's key.
-            if (dockSplit) cell("film") {
-                // On, but this video leaves it out: the reason in its place, unlit (LOG / HDR, more than 30 fps, a lens
-                // DCP profile - VideoRecorder's filmWanted).
-                val filmOut = if (state.videoLogEnabled) "LOG" else if (state.videoFps > 30) "30+"
-                    else if (DockDcp.current?.selectedFile != null) "DCP" else null
-                DockToggleCell("FILM", if (!state.filmSimEnabled) "OFF" else filmOut ?: "ON",
-                    state.filmSimEnabled && filmOut == null, o,
-                    onLongClick = {
-                        dockContext.startActivity(com.rawr.camera.settings.SettingsActivity.openIntent(
-                            dockContext, com.rawr.camera.settings.model.SettingsSection.FilmSim))
-                    }
-                ) { if (!videoLocked) dispatch(com.rawr.camera.architecture.ToggleFilmSim) }
-            }
         } else {
             cell("file") {
                 // A DNG-only (200 MP) lens pins the button to DNG; the saved choice returns on other lenses.
                 val dngOnly = state.capabilities.dngOnly
                 val format = com.rawr.camera.model.CaptureOutputFormat.from(state.dngEnabled, state.jpegEnabled, dngOnly)
+                // Rawr 17U fork (Dec 19): FILE's formats open to pick from (Choices.kt).
+                var fileOpen by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+                val fileChoices = {
+                    com.rawr.camera.model.CaptureOutputFormat.entries.map { f ->
+                        ChoiceItem(when (f) {
+                            com.rawr.camera.model.CaptureOutputFormat.DngAndJpeg -> "BOTH"
+                            com.rawr.camera.model.CaptureOutputFormat.Jpeg -> "JPEG"
+                            com.rawr.camera.model.CaptureOutputFormat.Dng -> "DNG"
+                        }, if (f == com.rawr.camera.model.CaptureOutputFormat.DngAndJpeg) "DNG + JPEG" else "", f == format,
+                            "file_${f.name}") { dispatch(com.rawr.camera.architecture.SetOutputFormat(f)) }
+                    }
+                }
+                if (fileOpen) ChoiceMenu(true, { fileOpen = false }, "FILE", fileChoices(), o)
                 TextButton(
                     onClick = {
                         haptics.selection()
-                        dispatch(CycleOutputFormat)
+                        if (openChoices("file_format", "FILE", fileChoices())) fileOpen = true
                     },
                     enabled = !dngOnly,
                     modifier = Modifier.size(48.dp).testTag(CaptureTestTags.TOPBAR_JPEG)
                         .semantics {
                             contentDescription = if (dngOnly) "Output format: DNG only on this lens"
-                            else "Output format: ${format.label}. Tap to cycle formats"
+                            else "Output format: ${format.label}. Tap to choose"
                         },
                     contentPadding = PaddingValues(0.dp)
                 ) {
@@ -316,23 +340,29 @@ internal fun CaptureTopBar(
                 val burstOn by com.rawr.camera.burst.BurstDrive.on.collectAsState()
                 val intervalOn by com.rawr.camera.burst.BurstDrive.intervalOn.collectAsState()
                 val bracketOn by com.rawr.camera.burst.BurstDrive.bracketOn.collectAsState()
-                DockToggleCell("DRIVE", if (!burstOn) "SINGLE" else if (bracketOn) "BRACKET" else if (intervalOn) "INTERVAL" else "BURST", burstOn, o, onLongClick = {
+                val combineKind by com.rawr.camera.burst.BurstDrive.combineKind.collectAsState()
+                DockToggleCell("DRIVE", if (!burstOn) "SINGLE" else if (combineKind != 0) com.rawr.camera.burst.CombineDrive.name(combineKind)
+                    else if (bracketOn) "BRACKET" else if (intervalOn) "INTERVAL" else "BURST", burstOn, o, onLongClick = {
                     com.rawr.camera.burst.BurstViewerActivity.open(dockContext)  // a long press: the burst viewer
                 }) {
-                    com.rawr.camera.burst.BurstDrive.toggle()
+                    // Rawr 17U fork (Paulo, Dec 19): a tap opens DRIVE's choices in the tray, as the other keys do.
+                    val drive = com.rawr.camera.burst.BurstDrive
+                    val current = drive.mode()
+                    DockTray.toggle(DockTray.Spec("drive", "DRIVE", drive.MODES.map { m ->
+                        DockTray.Item(m, when (m) {
+                            "SINGLE" -> "1 photo"
+                            "BURST" -> "RAW"
+                            "INTERVAL" -> "Timed"
+                            "BRACKET" -> "Exposures"
+                            "DOUBLE" -> "Blend"
+                            else -> "Halves"
+                        }, m == current, "drive_$m") { drive.select(m) }
+                    }))
                 }
             }
             if (!nightTab) cell("flash") { FlashTopBarButton(state, o) }
             if (dockSplit) {
                 if (!DockLayout.fnShowsLook && !DockLayout.lookUnderFn) cell("look") { DockLookCell(o, dockContext) }
-                cell("film") {
-                    DockToggleCell("FILM", if (state.filmSimEnabled) "ON" else "OFF", state.filmSimEnabled, o,
-                        onLongClick = {
-                            dockContext.startActivity(com.rawr.camera.settings.SettingsActivity.openIntent(
-                                dockContext, com.rawr.camera.settings.model.SettingsSection.FilmSim))
-                        }
-                    ) { dispatch(com.rawr.camera.architecture.ToggleFilmSim) }
-                }
                 cell("multif") {
                     DockToggleCell(
                         "MULTI-F",
@@ -351,15 +381,27 @@ internal fun CaptureTopBar(
             }
             // Rawr 17U fork: MEM, saved sets of photo settings (MemSlots; off until shown with EDIT's "+").
             if (dockSplit && !nightTab) cell("mem") {
-                androidx.compose.runtime.remember { MemSlots.load(dockContext) }
+                androidx.compose.runtime.remember(MemSlots.session) { MemSlots.load(dockContext) }
                 val memValue = MemSlots.keyValue(state)
                 // Lit like the other keys that are on (MULTI-F REXTURE): a saved place is in use (Paulo, Dec 8).
                 DockToggleCell("MEM", memValue, memValue != "—" || MemSlots.open, o, onLongClick = {
                     // A long press goes BACK to the settings before the first place (iG0Lka_ru asked, Dec 9).
-                    val back = MemSlots.back(dockContext, state, dispatch, MemSlots.profiles, MemSlots.selectProfile)
+                    val back = MemSlots.back(state, MemSlots.profiles)
                     memHelp?.show(if (back != null) "MEM: back to the settings before" else "MEM: nothing to go back to")
                 }) {
                     MemSlots.toggle()
+                }
+            }
+            // Rawr 17U fork: P.FRAME (FRAME and FRAMES already name video and burst frames), the photo frame (frame/PhotoFrame.kt): a tap opens the Frames screen, where a design
+            // is picked on the last photo; a long press switches the frame on and off.
+            if (dockSplit) cell("frames") {
+                val frameRevision = com.rawr.camera.frame.FrameStore.revision.intValue
+                val frame = androidx.compose.runtime.remember(frameRevision) { com.rawr.camera.frame.FrameStore.load(dockContext) }
+                DockToggleCell("P.FRAME", if (frame.enabled) frame.style.label else "OFF", frame.enabled, o, onLongClick = {
+                    com.rawr.camera.frame.FrameStore.save(dockContext, frame.copy(enabled = !frame.enabled))
+                    memHelp?.show(if (frame.enabled) "Photo frame: off" else "Photo frame: on")
+                }) {
+                    dockContext.startActivity(com.rawr.camera.frame.FrameActivity.openIntent(dockContext))
                 }
             }
             // Rawr 17U fork: the DCP key (DockDcp): the lens's profile; a tap lists the profiles in the tray, a long press
@@ -782,21 +824,30 @@ private fun SelfTimerTopBarChoice(
     val haptics = LocalCaptureHaptics.current
     val remaining = state.selfTimerRemainingMs
     val counting = remaining != null
+    // Rawr 17U fork: the button opens the menu of the self-timer and AUTO TRIGGER (ShutterTimerMenu.kt); AUTO on
+    // shows as AUTO while no timer is set. A countdown still cancels with a tap.
+    val autoOn = AutoTriggerControl.setting != 0 && state.captureMode == com.rawr.camera.model.CaptureMode.Photo
+    var menuOpen by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     val label = if (counting) {
         "${((remaining + 999) / 1000).toInt().coerceAtLeast(1)}s"
+    } else if (state.selfTimer == SelfTimer.Off && autoOn) {
+        "AUTO"
     } else {
         state.selfTimer.shortLabel
     }
-    val armed = counting || state.selfTimer != SelfTimer.Off
+    val armed = counting || state.selfTimer != SelfTimer.Off || autoOn
     val description = if (counting) {
         "Self timer counting down $label. Tap to cancel."
     } else {
-        "Self timer ${state.selfTimer.label}. Tap to change."
+        "Self timer ${state.selfTimer.label}. Tap to choose the timer or Auto Trigger."
     }
+    Box {
+    ShutterTimerMenu(menuOpen, { menuOpen = false }, state, dispatch)
     TextButton(
         onClick = {
             haptics.selection()
-            dispatch(if (counting) CancelSelfTimer else CycleSelfTimer)
+            if (counting) dispatch(CancelSelfTimer)
+            else if (openShutterTimerMenu(state, dispatch)) menuOpen = true
         },
         modifier = Modifier.size(48.dp).testTag(CaptureTestTags.TOPBAR_SELF_TIMER)
             .semantics { contentDescription = description },
@@ -821,6 +872,7 @@ private fun SelfTimerTopBarChoice(
                 maxLines = 1
             )
         }
+    }
     }
 }
 

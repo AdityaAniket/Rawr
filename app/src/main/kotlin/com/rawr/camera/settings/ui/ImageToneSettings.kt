@@ -409,7 +409,11 @@ internal fun LutProfileSettings(
             Text(tr("Delete LUT Profile?"))
         }, text = {
             Text(
-                tr("Delete ‘${selected.name}’? LUT files that are no longer referenced by another profile will also be removed.")
+                tr("Delete ‘${selected.name}’? LUT files that are no longer referenced by another profile will also be removed.") +
+                    state.values.lookLibrary.looks.filter { selected.id in it.look.lutIds() }.map { it.name }.let { users ->
+                        if (users.isEmpty()) "" else "\n\n" + tr("Used by") + " " + users.joinToString(", ") + ". " +
+                            tr("They will render without it.")
+                    }
             )
         }, confirmButton = {
             TextButton(onClick = {

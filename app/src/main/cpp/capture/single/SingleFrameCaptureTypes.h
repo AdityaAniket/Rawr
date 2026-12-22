@@ -1,8 +1,6 @@
 #pragma once
 #include <functional>
-#include <memory>
 #include <optional>
-#include <vector>
 
 #include "develop/render/RenderDeviceContext.h"
 #include "develop/render/RenderedStillTypes.h"

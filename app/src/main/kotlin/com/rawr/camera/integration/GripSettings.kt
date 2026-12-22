@@ -6,7 +6,7 @@ import android.content.pm.PackageManager
 import androidx.compose.runtime.mutableStateOf
 
 /**
- * Rawr 17U fork: Settings > Viewfinder & controls > Photography Kit (also on the settings home once a grip has been
+ * Rawr 17U fork: Settings > Display & Control > Photography Kit (also on the settings home once a grip has been
  * attached) - what the Xiaomi Photography Kit grip's controls do
  * when Rawr reads it over USB (GripUsbReader), and whether attaching the grip offers to open Rawr. Kept in their own
  * preferences (not in the settings backup).

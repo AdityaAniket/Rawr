@@ -552,7 +552,7 @@ void ChromaDenoise::recordMeasure(VkCommandBuffer cmd, const ChromaNoiseTiles& t
         uint32_t t[4];
         uint32_t img[4];
         float f[4];
-    } pc{{count, tiles.tilesPerRow(), tiles.stride(), 0u}, {width, height, 0u, 0u}, {kappa, 0.0f, 0.0f, 0.0f}};
+    } pc{{count, tiles.tilesPerRow(), tiles.stride(), 0u}, {width, height, 0u, 0u}, {kappa, std::max(params.maxCrossover, 0.0f), 0.0f, 0.0f}};
     static_assert(sizeof(pc) == 48, "fit push constants");
     dispatch(cmd, im.fit, set, 1, 1, &pc, sizeof(pc));
 }
@@ -637,7 +637,7 @@ void ChromaDenoise::recordLevelProbe(VkCommandBuffer cmd, VkImageView srcView, u
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &hostRead, 0, nullptr, 0, nullptr);
 }
 
-float ChromaDenoise::levelMultiplier() const {
+float ChromaDenoise::levelReading() const {
     const Impl& im = *impl_;
     if (!im.probe.mapped) return 1.0f;
     const size_t n = size_t(im.probe.tx) * im.probe.ty;
@@ -655,7 +655,14 @@ float ChromaDenoise::levelMultiplier() const {
         sum += lowQuantile(0, band) / (kProbeSigU[band] * kProbeMrgU[band]);
         sum += lowQuantile(1, band) / (kProbeSigV[band] * kProbeMrgV[band]);
     }
-    return std::clamp(sum / 4.0f, 0.6f, 1.6f);
+    return sum / 4.0f;
+}
+float ChromaDenoise::levelMultiplier() const {
+    // A reading below 1 (a merge with correlated noise: the fine bands are smoothed, the noise sits in coarse bands and specks) is mirrored,
+    // not used: see chroma_level.comp.
+    const float raw = levelReading();
+    const float mirror = std::clamp((0.8f - raw) / 0.13f, 0.0f, 1.0f);  // full at 0.67 and below, none from 0.8 up
+    return raw < 1.0f ? 1.0f + mirror * (std::min(1.0f / std::max(raw, 0.01f), 1.5f) - 1.0f) : std::min(raw, 1.6f);
 }
 
 }  // namespace raw_denoise

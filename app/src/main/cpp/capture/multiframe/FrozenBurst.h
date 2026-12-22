@@ -59,6 +59,10 @@ struct FrozenBurst {
     std::vector<rawrcam::metadata::FrameMetadataSnapshot> metadata;
     std::vector<rawrcam::color::FrameColorTransform> colors;
     std::uint32_t referenceIndex = 0;
+    // Rawr 17U fork: AUTO TRIGGER on LIGHTNING fixed the base on the frame that fired (its timestamp; 0 = none): the
+    // press scoring keeps it (MfsrCaptureService), and the frames without the flash are left out of the merge as
+    // not matching it.
+    std::uint64_t anchorTimestampNs = 0;
     // Live ZSL capture only: this many trailing frames were collected after the shutter and cannot be the base.
     std::uint32_t rextureLongFrameCount = 0;
     // Full-size bursts start after the shutter press (a separate photo session can take ~0.6 s to open), so the

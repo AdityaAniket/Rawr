@@ -21,20 +21,20 @@ internal class RendererPreviewBackend(
     private val exporting: () -> Boolean,
     private val visible: () -> Boolean
 ) {
-    suspend fun render(job: RenderJob, size: RendererImageSize, refined: Boolean, waveform: Boolean,
+    suspend fun render(job: RenderJob, size: RendererImageSize, refined: Boolean, waveform: Int,
         crop: IntArray? = null): RendererPreviewPixels = withContext(Dispatchers.IO) {
         lane.withLock {
             check(!exporting()) { "Export in progress" }
             val export = RenderResolution.dimensions(job.width, job.height, job.megapixels)
             val recipe = assets.prepareRecipe(job, job.draft).let {
-                if (waveform) JSONObject(it).put("rendererWaveform", true).toString() else it
+                if (waveform != 0) JSONObject(it).put("rendererWaveform", true).put("rendererScope", waveform).toString() else it
             }
             val region = crop ?: if (refined) intArrayOf(0, 0, job.width, job.height) else null
             val pixels = checkNotNull(native.render(job, recipe, size.width, size.height, -1, region, export.first, export.second))
             val (bw, bh) = if (job.orientation in 5..8) size.height to size.width else size.width to size.height
             val bitmap = Bitmap.createBitmap(pixels, bw, bh, Bitmap.Config.ARGB_8888)
-            val scope = if (waveform) native.waveform(job)?.let {
-                Bitmap.createBitmap(it, 512, 384, Bitmap.Config.ARGB_8888)
+            val scope = if (waveform != 0) native.waveform(job)?.let {
+                Bitmap.createBitmap(it, if (waveform == 4) 384 else 512, 384, Bitmap.Config.ARGB_8888)
             } else null
             RendererPreviewPixels(bitmap, scope)
         }

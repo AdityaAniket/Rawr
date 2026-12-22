@@ -36,6 +36,20 @@ class PickFile : ActivityResultContract<PickFile.Request, Uri?>() {
     }
 }
 
+/** Like [PickFile], but the picker lets several files be chosen at once; the result is empty when nothing was picked. */
+class PickFiles : ActivityResultContract<PickFile.Request, List<Uri>>() {
+    override fun createIntent(context: Context, input: PickFile.Request): Intent =
+        getContentIntent(input.mimeTypes, input.handler != null).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true).setComponent(input.handler)
+
+    override fun parseResult(resultCode: Int, intent: Intent?): List<Uri> {
+        if (resultCode != Activity.RESULT_OK || intent == null) return emptyList()
+        val clip = intent.clipData
+        val uris = if (clip != null) (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri } else listOfNotNull(intent.data)
+        if (uris.isEmpty()) Log.w(TAG, "Picker returned OK without files: $intent")
+        return uris
+    }
+}
+
 private fun getContentIntent(mimeTypes: Array<String>, getContent: Boolean): Intent =
     Intent(if (getContent) Intent.ACTION_GET_CONTENT else Intent.ACTION_OPEN_DOCUMENT)
         .addCategory(Intent.CATEGORY_OPENABLE)

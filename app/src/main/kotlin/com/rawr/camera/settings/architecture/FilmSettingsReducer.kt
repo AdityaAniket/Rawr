@@ -7,7 +7,7 @@ internal fun reduceFilmSettings(
     state: SettingsUiState, action: SettingsApplicationAction
 ): SettingsUiState = when (action) {
     is SetFilmSimEnabled -> {
-        state.withValues(state.values.copy(filmSimEnabled = action.enabled))
+        state.withValues(state.values.withFilmOn(action.enabled))
     }
 
     is SetFilmSimNumericValue -> state.withValues(state.values.withFilmNumeric(action))
@@ -20,7 +20,7 @@ internal fun reduceFilmSettings(
 
     is SaveFilmPreset, is ImportFilmPreset -> {
         val name = if (action is SaveFilmPreset) action.name else (action as ImportFilmPreset).name
-        val look = if (action is ImportFilmPreset) action.look else state.values.filmSimLook
+        val look = if (action is ImportFilmPreset) action.look else state.values.filmValues()
         val trimmed = name.trim().take(48)
         // Rawr 17U fork: an imported look that a saved preset already has is not saved twice.
         val duplicate = action is ImportFilmPreset && state.values.filmPresets.any { it.look == action.look }
@@ -30,10 +30,12 @@ internal fun reduceFilmSettings(
             val id = newPresetId(state.values.filmPresets.map { it.id })
             val preset = FilmPreset(id, trimmed, look)
             state.withValues(
-                state.values.copy(
-                    filmPresets = state.values.filmPresets + preset,
-                    selectedFilmPresetId = if (action is SaveFilmPreset) id else state.values.selectedFilmPresetId
-                )
+                state.values.withFilmEdit {
+                    it.copy(
+                        filmPresets = it.filmPresets + preset,
+                        selectedFilmPresetId = if (action is SaveFilmPreset) id else it.selectedFilmPresetId
+                    )
+                }
             )
         }
     }
@@ -55,35 +57,38 @@ internal fun reduceFilmSettings(
 
     is DeleteFilmPreset -> {
         state.withValues(
-            state.values.copy(
-                filmPresets = state.values.filmPresets.filterNot { it.id == action.id },
-                selectedFilmPresetId = state.values.selectedFilmPresetId
-                    ?.takeUnless { it == action.id }
-            )
+            state.values.withFilmEdit {
+                it.copy(
+                    filmPresets = it.filmPresets.filterNot { p -> p.id == action.id },
+                    filmDrafts = it.filmDrafts - action.id,
+                    selectedFilmPresetId = it.selectedFilmPresetId?.takeUnless { id -> id == action.id }
+                )
+            }
         )
     }
 
     is RevertFilmPreset -> {
         val preset = state.values.selectedFilmPreset()
-        if (preset == null || preset.look == state.values.filmSimLook) {
+        if (preset == null || preset.look == state.values.filmValues()) {
             state
         } else {
-            state.withValues(state.values.copy(filmSimLook = preset.look))
+            state.withValues(state.values.withFilmEdit { it.copy(filmSimLook = preset.look) })
         }
     }
 
     is UpdateFilmPreset -> {
         val existing = state.values.filmPresets.firstOrNull { it.id == action.id }
-        if (existing == null || existing.look == state.values.filmSimLook) {
+        if (existing == null || existing.look == state.values.filmValues()) {
             state
         } else {
+            val current = state.values.filmValues()
             state.withValues(
-                state.values.copy(
-                    filmPresets = state.values.filmPresets.map {
-                        if (it.id == action.id) it.copy(look = state.values.filmSimLook) else it
-                    },
-                    selectedFilmPresetId = action.id
-                )
+                state.values.withFilmEdit {
+                    it.copy(
+                        filmPresets = it.filmPresets.map { p -> if (p.id == action.id) p.copy(look = current) else p },
+                        selectedFilmPresetId = action.id
+                    )
+                }
             )
         }
     }
@@ -107,8 +112,7 @@ internal fun reduceAgxLooks(state: SettingsUiState, action: SettingsApplicationA
             if (name.isEmpty() || !v.isAgxActive()) state
             else {
                 val look = AgxLook(newPresetId(v.agxLooks.map { it.id }), name, v.regularAgxPreset(), v.activeAgxValues())
-                state.withValues(v.copy(agxLooks = v.agxLooks + look).withRenderProfile(
-                    com.rawr.camera.model.RenderProfileSelection.SavedAgx(look.id)))
+                state.withValues(v.copy(agxLooks = v.agxLooks + look).withSavedAgxApplied(look))
             }
         }
         is ImportAgxLook -> {
@@ -126,11 +130,15 @@ internal fun reduceAgxLooks(state: SettingsUiState, action: SettingsApplicationA
             else state.withValues(v.copy(agxLooks = v.agxLooks.map { if (it.id == action.id) it.copy(name = name) else it }))
         }
         is DeleteAgxLook -> state.withValues(v.copy(agxLooks = v.agxLooks.filterNot { it.id == action.id },
+            agxDrafts = v.agxDrafts - action.id,
             selectedAgxLookId = v.selectedAgxLookId?.takeUnless { it == action.id },
             videoAgxLookId = v.videoAgxLookId?.takeUnless { it == action.id }))
-        is UpdateAgxLook -> if (!v.isAgxActive()) state else state.withValues(v.copy(agxLooks = v.agxLooks.map {
-            if (it.id == action.id) it.copy(base = v.regularAgxPreset(), values = v.activeAgxValues()) else it
-        }).withRenderProfile(com.rawr.camera.model.RenderProfileSelection.SavedAgx(action.id)))
+        is UpdateAgxLook -> if (!v.isAgxActive()) state else {
+            val updated = AgxLook(action.id, v.agxLooks.firstOrNull { it.id == action.id }?.name ?: return state,
+                v.regularAgxPreset(), v.activeAgxValues())
+            state.withValues(v.copy(agxLooks = v.agxLooks.map { if (it.id == action.id) updated else it })
+                .withSavedAgxApplied(updated))
+        }
         else -> error("Unsupported AgX look action: $action")
     }
 }

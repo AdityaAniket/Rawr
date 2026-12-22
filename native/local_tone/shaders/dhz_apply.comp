@@ -1,0 +1,24 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Standalone dehaze recovery in place (when the local Laplacian is off; otherwise it is fused into the
+// local Laplacian's full-size passes). Mode bit 0: debug transmission; bit 1: also recover the second target
+// with the first target's transmission.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(binding = 5, rgba16f) uniform image2D target;
+layout(binding = 7, rgba16f) uniform image2D target2;  // mode bit 1
+#include "dhz_common.glsl"
+
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (q.x >= int(pc.w) || q.y >= int(pc.h)) return;
+    vec4 px = imageLoad(target, q);
+    float t;
+    vec3 o = dhzRecover(px.rgb, q, uvec2(pc.w, pc.h), uvec2(pc.lw, pc.lh), pc.strength, pc.invExposure, st.A.rgb,
+                        st.tmin, t);
+    imageStore(target, q, vec4(o, px.a));
+    if ((pc.mode & 2u) != 0u) {
+        vec4 p2 = imageLoad(target2, q);
+        imageStore(target2, q, vec4(dhzRecoverWith(p2.rgb, t, pc.invExposure, st.A.rgb), p2.a));
+    }
+    if ((pc.mode & 1u) != 0u) dbg[uint(q.y) * pc.w + uint(q.x)] = t;
+}

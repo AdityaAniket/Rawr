@@ -492,6 +492,18 @@ int main(int argc, char** argv) {
     // including the header-only path used by lazy multiframe loading.
     for (uint32_t iterations : {0u, 2u, 3u, 4u, 5u, 6u, 7u}) {
         j.jpeg.develop.captureSharpenIterations = iterations;
+        // The fine-detail flag shares the word (bit 31) and comes back with the level.
+        for (bool fineDetail : {false, true}) {
+            if (!iterations && fineDetail) continue;
+            j.jpeg.develop.captureSharpenFineDetail = fineDetail;
+            const auto path = jobPath(root, "sharp-fine.dng");
+            save(path, j, [&](size_t) { return j.frame.raw16; });
+            uint64_t offset = 0;
+            const auto header = loadHeader(path, offset);
+            assert(header.jpeg.develop.captureSharpenIterations == iterations);
+            assert(header.jpeg.develop.captureSharpenFineDetail == fineDetail);
+        }
+        j.jpeg.develop.captureSharpenFineDetail = false;
         for (bool acquisition : {false, true}) {
             const auto sharpeningPath = jobPath(root, acquisition ? "sharp-acquired.dng" : "sharp-burst.dng");
             if (acquisition) {

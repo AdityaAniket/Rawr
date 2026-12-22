@@ -54,6 +54,8 @@ internal class RendererStore private constructor(private val context: Context) {
         context, scope, lane, repository, native, assets, output, { visible }, ::removeUnlocked)
     private val previews = RendererPreviewBackend(native, assets, lane, scope, { exports.busy.value }, { visible })
     val jobs = repository.jobs
+    /** The copied DNG of [job]. */
+    fun inputFile(job: RenderJob) = repository.source(job)
     val busy = exports.busy
     val completion = exports.completion
     val linearResult = exports.linearResult
@@ -70,7 +72,7 @@ internal class RendererStore private constructor(private val context: Context) {
     suspend fun metadata(job: RenderJob): String = withContext(Dispatchers.IO) {
         lane.withLock { native.metadata(job) }
     }
-    suspend fun previewPixels(job: RenderJob, size: RendererImageSize, refined: Boolean, waveform: Boolean,
+    suspend fun previewPixels(job: RenderJob, size: RendererImageSize, refined: Boolean, waveform: Int,
         crop: IntArray? = null) = previews.render(job, size, refined, waveform, crop)
     fun previewStage() = native.stage()
     fun previewBudget(): RendererPreviewBudget {
@@ -108,7 +110,7 @@ internal class RendererStore private constructor(private val context: Context) {
      * import, open, export, wait. Runs at app scope so leaving the screen does
      * not stop it; finished jobs leave the queue as single exports do.
      */
-    fun renderAll(items: List<Pair<Uri, String>>, library: suspend () -> SettingsValues) {
+    fun renderAll(items: List<Pair<Uri, String>>, library: suspend (Uri) -> SettingsValues) {
         if (bulk.value.running || items.isEmpty()) return
         bulkCancelled = false
         mutableBulk.value = BulkRenderState(total = items.size, current = items.first().second)
@@ -122,7 +124,8 @@ internal class RendererStore private constructor(private val context: Context) {
                 mutableBulk.update { it.copy(current = name) }
                 try {
                     busy.first { !it }
-                    val job = edit(import(uri, library()), library())
+                    val values = library(uri)
+                    val job = edit(import(uri, values), values)
                     export(job.id, original = true)
                     busy.first { !it }
                     val left = repository.jobs.value.firstOrNull { it.id == job.id }
@@ -150,15 +153,17 @@ internal class RendererStore private constructor(private val context: Context) {
     fun dismissBulk() {
         if (!bulk.value.running) mutableBulk.value = BulkRenderState()
     }
-    suspend fun import(uri: Uri, library: SettingsValues): RenderJob = withContext(Dispatchers.IO) {
+    /** [prefix] starts the job's id; [maxBytes] refuses a larger file before anything is copied. */
+    suspend fun import(uri: Uri, library: SettingsValues, prefix: String = "", maxBytes: Long = Long.MAX_VALUE): RenderJob = withContext(Dispatchers.IO) {
         lane.withLock {
-            val id = UUID.randomUUID().toString(); val d = repository.directory(id).apply { mkdirs() }
+            val id = prefix + UUID.randomUUID().toString(); val d = repository.directory(id).apply { mkdirs() }
             try {
                 val columns = arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE)
                 val (name, size) = context.contentResolver.query(uri, columns, null, null, null)?.use {
                     if (it.moveToFirst()) (it.getString(0) ?: "Imported DNG") to (if (it.isNull(1)) -1L else it.getLong(1))
                     else "Imported DNG" to -1L
                 } ?: ("Imported DNG" to -1L)
+                check(size <= maxBytes) { "This file is too large" }
                 val started = android.os.SystemClock.elapsedRealtime()
                 // One storage reservation for the whole file: StorageManager
                 // calls per 1 MB chunk cost seconds on a 200 MP DNG. Unknown or
@@ -190,8 +195,13 @@ internal class RendererStore private constructor(private val context: Context) {
                         "syncMs=$syncMs inspectMs=${android.os.SystemClock.elapsedRealtime() - copiedAt}")
                 }
             } catch (error: Exception) {
+                val head = runCatching { File(d, "input.dng").inputStream().use { i -> ByteArray(8).also { i.read(it) } } }
+                    .getOrNull()?.joinToString(" ") { "%02x".format(it) }
+                android.util.Log.w("RawrRenderer", "RENDERER_IMPORT failed id=$id bytes=${File(d, "input.dng").length()} head=$head: ${error.message}")
                 native.closeFor(id)
-                d.deleteRecursively(); throw error
+                d.deleteRecursively()
+                if (head?.startsWith("ff d8") == true) throw IllegalStateException("This file is a JPEG picture, not a DNG")
+                throw error
             }
         }
     }
@@ -201,36 +211,32 @@ internal class RendererStore private constructor(private val context: Context) {
         val provenance = data.getOrNull(4)?.takeIf { it.isNotBlank() }?.let(::JSONObject)
         val ext = provenance?.optJSONObject("extensions")
         val embedded = ext?.optString("com.rawrcam.processing.recipe.v1")
-        val original = job.original.ifBlank { embedded.orEmpty() }
-            .ifBlank {
-                // Rawr 17U fork: a multi-lens DNG starts from the camera's settings, as its photos do.
-                if (MULTI_NAME.containsMatchIn(job.name)) RendererRecipe.encode(library.copy(captureModeId = "photo"))
-                else RendererRecipe.encode(RendererRecipe.neutral(library))
-            }
         val resolved = ext?.optString("com.rawrcam.processing.resolved.v1")?.takeIf { it.isNotBlank() }?.let(::JSONObject)
         val frame = ext?.optString("com.rawrcam.processing.frame.v1")?.takeIf { it.isNotBlank() }?.let(::JSONObject)
-        // Rawr 17U fork: a float DNG from another app (LOFIC) has no capture gain
-        // or tone mapping; it starts at its BaselineExposure (LOFIC keeps 1.0 at
-        // the Short's clip, stops above the scene; 6 EV at most, the tonemapper's
-        // 64x gain limit), the renderer meters the gain from the scene key
-        // (RendererJni), and local tone mapping holds its range: a global lift
-        // alone pushed the window several stops past white.
+        // LOFIC starts at BaselineExposure. Only the UniqueCameraModel marker identifies
+        // our merges (both integer and float). Unrelated float imports keep their defaults.
         // The multi-lens camera's DNGs (DngCreator, one frame per lens) are developed like the main camera's photos:
         // the user's own settings (not the neutral import recipe), and the gain and the shadow lift metered from
         // the DNG (LOW ISO auto exposure gives the three lenses one exposure). The LOFIC treatment (3 EV local tone) gave them an HDR look.
         val multi = !rawr && resolved == null && MULTI_NAME.containsMatchIn(job.name)
         val floatDng = if (!rawr && resolved == null && !multi) FloatDngInfo.read(repository.source(job))?.takeIf { it.loficLike } else null
+        val lofic = floatDng?.lofic == true && job.original.isBlank() && embedded.isNullOrBlank()
+        val original = job.original.ifBlank { embedded.orEmpty() }.ifBlank {
+            when {
+                lofic -> RendererRecipe.loficOriginal(library, floatDng.agxRange())
+                MULTI_NAME.containsMatchIn(job.name) -> RendererRecipe.encode(library.copy(captureModeId = "photo"))
+                else -> RendererRecipe.encode(RendererRecipe.neutral(library))
+            }
+        }
         val frozen = JSONObject(original).apply {
+            // aePostGain is limited to 64x. For LOFIC the renderer reads the remaining
+            // exposure directly from the DNG, including when reopening an older job.
             put("aePostGain", resolved?.optDouble("aePostGain", 1.0)
                 ?: floatDng?.baselineExposure?.let { Math.pow(2.0, it.coerceIn(-8.0, 6.0)) } ?: 1.0)
-            // Rawr 17U fork (Paulo, Dec 8, lofickey3): against the camera's own photo of the same scene the LOFIC JPEG
-            // came out washed (a backlit tree's shadows at P5 64 against 12) and smooth (a wall's texture gone). Its
-            // shadow lift is lower (1.5 EV, was 3), its profiled denoise lighter (strength 0.5) and it takes the
-            // camera's capture sharpening. adb shell setprop debug.rawr.lofic_shadows_ev / lofic_nr / lofic_sharpen (0
-            // or 1) tune them.
+            // Keep the legacy shadow lift only for other float imports.
             fun prop(key: String): Double? = runCatching {
                 com.rawr.camera.integration.SystemPropertiesUtil.get(key)?.toDouble() }.getOrNull()
-            if (floatDng != null && resolved?.optJSONObject("tonemap")?.optJSONObject("localTone") == null)
+            if (floatDng != null && !floatDng.lofic)
                 put("localTone", JSONObject().put("version", 2)
                     .put("shadowsEv", (prop("debug.rawr.lofic_shadows_ev") ?: FLOAT_DNG_SHADOWS_EV).coerceIn(0.0, 4.0))
                     .put("highlightsEv", FLOAT_DNG_HIGHLIGHTS_EV))
@@ -242,7 +248,10 @@ internal class RendererStore private constructor(private val context: Context) {
                     put("captureSharpeningEnabled", true)
                     put("captureSharpeningLevel", library.photoCaptureSharpeningLevel.name)
                 }
-                android.util.Log.i("RawrRenderer", "LOFIC_DNG_RECIPE shadowsEv=${optJSONObject("localTone")?.optDouble("shadowsEv")} " +
+                android.util.Log.i("RawrRenderer", "LOFIC_DNG_RECIPE adaptive=${optString("adaptiveToneMode", "none")} " +
+                    "profile=${optString("colorRenderProfile")} agx=${optJSONObject("agx")?.optString("preset")} " +
+                    "white=${optJSONObject("agx")?.optDouble("whiteEv")} black=${optJSONObject("agx")?.optDouble("blackEv")} " +
+                    "shadowsEv=${optJSONObject("localTone")?.optDouble("shadowsEv")} " +
                     "denoise=${optDouble("denoiseStrength")} sharpen=${optBoolean("captureSharpeningEnabled")} " +
                     "level=${optString("captureSharpeningLevel")}")
             }
@@ -272,12 +281,12 @@ internal class RendererStore private constructor(private val context: Context) {
             put("timestampNs", frame?.optLong("timestampNs", 1_000_000_000) ?: 1_000_000_000)
             if (frame != null) put("resolvedFrame", frame)
             // The recipe's mode is the capture's; drafts re-encode autoKeyExposure from the editor settings.
-            // (Not for a multi-lens DNG: the camera did not meter it, the Renderer does.)
-            if (!multi) optString("autoKeyExposure").takeIf { it.isNotBlank() }?.let { put("capturedAutoKeyExposure", it) }
+            // LOFIC and multi-lens DNGs have no captured scene key. RendererJni measures it from the DNG.
+            if (!multi && !lofic) optString("autoKeyExposure").takeIf { it.isNotBlank() }?.let { put("capturedAutoKeyExposure", it) }
         }.toString().let(assets::resolve)
         RendererRecipe.decode(frozen, library) // Validate before the editor is composed.
         val draft = assets.resolve(RendererRecipe.startingDraft(frozen, library,
-            captured = RendererRecipe.replaysRecipe(job.capture, embedded)).let { d ->
+            captured = RendererRecipe.replaysRecipe(job.capture, embedded), lofic = lofic).let { d ->
                 if (floatDng == null) d else JSONObject(d).put("denoiseEnabled", true).toString()
             })
         return job.copy(original = frozen, draft = draft, width = w, height = h, rawr = rawr,
@@ -335,8 +344,7 @@ internal class RendererStore private constructor(private val context: Context) {
     }
     companion object {
         private const val IMPORT_CHECK_BYTES = 64L * 1024 * 1024
-        // Local tone mapping for float DNGs from other apps (LOFIC): the most
-        // shadow lift (3 EV), highlights at the default (2 EV).
+        // Legacy defaults for unmarked float DNGs.
         private const val FLOAT_DNG_SHADOWS_EV = 1.5
         private const val FLOAT_DNG_DENOISE_STRENGTH = 0.5
         private const val FLOAT_DNG_HIGHLIGHTS_EV = 2.0

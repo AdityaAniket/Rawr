@@ -52,6 +52,11 @@ internal class CaptureSettingsSync(
         comparing = active
         val settings = latestSettings()
         runCatching {
+            // The look engine's look: "before" is the saved look the tweaks came from.
+            if (settings.lookEngineEnabled) {
+                val shown = if (active) settings.activeSavedLook()?.look?.let { settings.effectiveLookForMode(it) } else null
+                (shown ?: settings.effectiveLookForMode()).let { previewCoordinator.setLook(it.toControls(), it.lookLutId.orEmpty()) }
+            }
             if (active) {
                 LiveTonemapState.values.value?.let { live ->
                     val contract = com.rawr.camera.model.TonemapControlContract
@@ -63,14 +68,14 @@ internal class CaptureSettingsSync(
                     ))
                 }
                 if (settings.isAgxActive()) previewCoordinator.setAgxParameters(settings.activeAgxDefaults())
-                if (settings.filmSimEnabled && !settings.isVideo) {
+                if (settings.filmOn() && !settings.isVideo) {
                     val base = settings.selectedFilmPreset()?.look
                     if (base != null) previewCoordinator.setFilmSimLook(base.toFloatArray(), base.toIntArray())
                 }
             } else {
                 LiveTonemapState.values.value?.let { previewCoordinator.setTonemapParameters(it) }
                 LiveTonemapState.agx.value?.let { previewCoordinator.setAgxParameters(it) }
-                val shown = settings.filmSimLook.forVideo(settings.isVideo)
+                val shown = settings.filmValues().forVideo(settings.isVideo)
                 previewCoordinator.setFilmSimLook(shown.toFloatArray(), shown.toIntArray())
             }
         }
@@ -86,11 +91,16 @@ internal class CaptureSettingsSync(
         syncSetting({ it.controlSurfaceStyle }) { controller.dispatch(SetControlSurfaceStyle(it)) }
         syncSetting({ it.lensBarGrouping }) { controller.dispatch(com.rawr.camera.architecture.SetLensBarGrouping(it)) }
         syncSetting({ it.lensBarSize }) { controller.dispatch(com.rawr.camera.architecture.SetLensBarSize(it)) }
-        // OIS follows its setting, except while the gyro stabilisation is applied to the recording
+        // OIS follows its setting, except while the gyro-only stabilisation is applied to the recording
         // (video/NativeStabilizer.kt: StabilizerState.applied; Rawr 17U fork: it was off whenever Stabilisation was set).
+        // Optical + image stabilisation keeps it on: the correction is measured on the picture OIS already steadied.
         syncStream(
-            combine(values.map { it.oisEnabledPreference }, com.rawr.camera.video.StabilizerState.applied) { ois, stab ->
-                ois && !stab
+            combine(
+                values.map { it.oisEnabledPreference },
+                com.rawr.camera.video.StabilizerState.applied,
+                com.rawr.camera.video.StabilizerState.imageStab
+            ) { ois, stab, image ->
+                ois && (!stab || image)
             }.distinctUntilChanged()
         ) {
             com.rawr.camera.video.StabilizerState.setOis(it)
@@ -135,7 +145,7 @@ internal class CaptureSettingsSync(
         // on the local tone lift matches the still's.
         syncSetting({
             if (!it.isVideo && it.experimentalMultiframeEnabled)
-                (it.activeMultiframeTuning.zslFrames() + it.activeMultiframeTuning.allPostShutterFrames()).coerceIn(1, com.rawr.camera.settings.model.MAX_BURST_FRAMES)
+                (it.activeMultiframeTuning.zslFrames() + it.activeMultiframeTuning.allPostShutterFrames()).coerceIn(1, 30)
             else 1
         }) { previewCoordinator.setExpectedMergeFrames(it) }
         syncSetting({ it.maxPostGainId }) {
@@ -147,6 +157,12 @@ internal class CaptureSettingsSync(
             previewCoordinator.setAutoMinFps(com.rawr.camera.settings.model.autoMinFpsForId(it))
         }
         syncSetting({ it.persistZslRingEnabled }) { previewCoordinator.setPersistZslRingEnabled(it) }
+        // Rawr 17U fork: Video mode and fps reach the engine before the camera opens (this binding is part of the
+        // initial-config gate). At 60 fps the 1x pads more sensor rows; sent later, the first viewfinder frames
+        // were cropped for 30 fps and then jumped ~12% sideways (4K60 opening).
+        syncSetting({ it.isVideo to com.rawr.camera.settings.model.videoFpsOrDefault(it.videoFps) }) { (video, fps) ->
+            previewCoordinator.setVideoMode(video, fps)
+        }
         syncSetting({ it.photoLensShadingEnabled }) { previewCoordinator.setLensShadingCorrectionEnabled(it) }
         // The viewfinder frames what the current mode saves.
         syncSetting({ if (it.isVideo) it.videoDistortionCorrectionEnabled else it.distortionCorrectionEnabled }) {
@@ -172,6 +188,11 @@ internal class CaptureSettingsSync(
             ) it.activeMultiframeTuning.bracketEv else 0f
         }) { previewCoordinator.setHdrPlusHeadroomMaxEv(it) }
         syncSetting({ it.persistentEngineEnabled }) { previewCoordinator.setPersistentEngineEnabled(it) }
+        // The look first, so enabling the engine builds it with the current look (native keeps it while off).
+        syncSetting({ it.effectiveLookForMode().let { l -> l.toControls().toList() to l.lookLutId.orEmpty() } }) { (controls, id) ->
+            previewCoordinator.setLook(controls.toFloatArray(), id)
+        }
+        syncSetting({ it.lookEngineEnabled }) { previewCoordinator.setLookEngineEnabled(it) }
         // Keyed on profile identity + LUT structure (tone normalized out):
         // native profile switches rebuild the tonemap engine, so tone-only
         // edits must not retrigger them (tone flows via setTonemapParameters).
@@ -180,8 +201,8 @@ internal class CaptureSettingsSync(
         }
         // Rawr 17U fork: in Video the viewfinder shows the film only where a recording runs it - not with LOG / HDR
         // on and not above 30 fps (VideoRecorder's filmWanted, videoFilmAllowed): it kept showing the film with LOG
-        // on while the recording had the LOG picture (Paulo, Dec 13).
-        syncSetting({ it.filmSimEnabled && !(it.isVideo && (it.videoLogEnabled || it.videoFps > 30)) }) {
+        // on while the recording had the LOG picture (Paulo, Dec 13). filmOn() so the look engine's film counts too.
+        syncSetting({ it.filmOn() && !(it.isVideo && (it.videoLogEnabled || it.videoFps > 30)) }) {
             previewCoordinator.setFilmSim(it)
         }
         // Rawr 17U fork: Photo and Video each keep their own viewfinder resolution.
@@ -190,7 +211,7 @@ internal class CaptureSettingsSync(
         }
         // Rawr 17U fork: in Video the viewfinder shows the film as a recording runs it (FilmSimLook.forVideo).
         syncSetting({ it.isVideo }) { com.rawr.camera.ui.FilmVideoLimits.video = it }
-        syncSetting({ it.filmSimLook.forVideo(it.isVideo) }) { look ->
+        syncSetting({ it.filmValues().forVideo(it.isVideo) }) { look ->
             if (!comparing) previewCoordinator.setFilmSimLook(look.toFloatArray(), look.toIntArray())
         }
         syncSetting({ it.peakingSensitivityId }) { id ->

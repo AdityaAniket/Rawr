@@ -1,0 +1,16 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Test kernel: runs the look stage (shaders/look/look_stage.glsl) on a list of colours.
+layout(local_size_x = 64) in;
+#include "../../shaders/color/cst.glsl"
+#define RAWR_LOOK_STAGE_BINDING 2
+#include "../../shaders/look/look_stage.glsl"
+layout(std430, binding = 0) readonly buffer In { vec4 inPx[]; };
+layout(std430, binding = 1) writeonly buffer Out { vec4 outPx[]; };
+layout(push_constant) uniform PC { uint n; uint diMode; } pc;  // diMode 0: linear Rec.2020, 1: DWG / DI
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.n) return;
+    vec3 v = inPx[i].xyz;
+    outPx[i] = vec4(pc.diMode == 0u ? rawrLookStageLinear(v) : rawrLookStageDi(v), 1.0);
+}

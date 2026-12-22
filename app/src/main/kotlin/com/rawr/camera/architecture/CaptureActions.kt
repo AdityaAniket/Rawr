@@ -36,6 +36,9 @@ data class SetOrientation(val value: Orientation) : PresentationCaptureAction
 
 data object CycleOutputFormat : PresentationCaptureAction
 
+/** Sets the output format directly (a saved MEM slot), without depending on the order the button cycles in. */
+data class SetOutputFormat(val format: com.rawr.camera.model.CaptureOutputFormat) : PresentationCaptureAction
+
 data object ToggleMonitorPanel : PresentationCaptureAction
 
 data object ToggleWhiteBalancePanel : PresentationCaptureAction
@@ -71,6 +74,10 @@ data object CycleVideoResolution : PresentationCaptureAction
 val VIDEO_FPS_CHOICES = listOf(24, 30, 60)
 
 data object CycleVideoFps : PresentationCaptureAction
+
+/** Rawr 17U fork (Dec 19): RES and FPS picked from their lists (Choices.kt), not stepped. */
+data class SetVideoResolution(val value: com.rawr.camera.video.VideoResolutionMode) : PresentationCaptureAction
+data class SetVideoFps(val fps: Int) : PresentationCaptureAction
 
 data object ToggleVideoLog : PresentationCaptureAction
 
@@ -213,6 +220,12 @@ data class StartNight(val plan: com.rawr.camera.night.NightPlan, val timeS: Int)
  * first), each an ordinary photo at its own exposure. A press during a set stops it.
  */
 data class StartBracket(val evs: List<Double>) : ApplicationCaptureAction
+
+/** Rawr 17U fork: the shutter with DRIVE on DOUBLE (1) or DIPTYCH (2): the set's next photo (burst/CombineDrive). */
+data class PressCombine(val kind: Int) : ApplicationCaptureAction
+
+/** Rawr 17U fork: a DOUBLE / DIPTYCH set given up after its first photo (the photo stays). */
+data object CancelCombine : ApplicationCaptureAction
 
 /**
  * BRACKET preview (Oleg Seknin's idea, after apos-fandango's rawr-xiaomi14u): the viewfinder at [ev] from the meter

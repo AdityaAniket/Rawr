@@ -11,6 +11,8 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+
+#include <android/log.h>
 #include <optional>
 #include <string>
 #include <thread>
@@ -40,7 +42,7 @@ namespace rawrcam::video {
 class VideoSession final {
    public:
     VideoSession(vulkan::VulkanContext& context, std::mutex& transitionMutex, std::function<VkExtent2D()> rawExtent,
-                 std::function<std::optional<tonemap::lut::LutChain>()> renderLut,
+                 std::function<std::optional<rawrcam::tonemap_integration::RenderTransformLut>()> renderLut,
                  std::function<void(const std::string&)> diagnostic);
     void startPrewarm();
     void stopPrewarm();
@@ -63,7 +65,7 @@ class VideoSession final {
     bool hasProcessing(const ProcessingKey& key) const noexcept { return resources_.hasProcessing(key); }
     // Thread-safe: touches no VideoOutput state.
     static Prepared prepare(rawrcam::vulkan::VulkanContext& context, const ProcessingKey& key,
-                            const VideoProcessingConfig& config, const tonemap::lut::LutChain* renderLut);
+                            const VideoProcessingConfig& config, const rawrcam::tonemap_integration::RenderTransformLut* renderLut);
     // Replaces the cached processing; ignored while recording.
     void install(Prepared&& prepared);
     // Frees the cached processing (leaving Video mode). Ignored while recording.
@@ -73,8 +75,9 @@ class VideoSession final {
     // The encoder receives dithered RGBA8 (8-bit) or A2B10G10R10 (10-bit)
     // when the Surface offers them as storage images, otherwise RGBA16F.
     bool start(JNIEnv* env, jobject surface, uint32_t width, uint32_t height, uint32_t rawWidth, uint32_t rawHeight,
-               uint32_t bitDepth, const tonemap::lut::LutChain* renderLut);
-    void updateRenderLut(const tonemap::lut::LutChain* renderLut);
+               uint32_t bitDepth, const rawrcam::tonemap_integration::RenderTransformLut* renderLut);
+    void updateRenderLut(const rawrcam::tonemap_integration::RenderTransformLut* renderLut);
+    void requestLook(const rawrcam::tonemap_integration::LookSpec& spec) { resources_.requestLook(spec); }
     void setProcessingConfig(const VideoProcessingConfig& config) noexcept;
     const VideoProcessingConfig& activeProcessingConfig() const noexcept { return activeConfig_; }
     bool processingRestartRequired() const noexcept {
@@ -149,6 +152,21 @@ class VideoSession final {
     VkSemaphore available(uint32_t frameSlot) const { return output_.available(frameSlot); }
     VkSemaphore rendered(uint32_t frameSlot) const { return output_.rendered(frameSlot); }
     VkResult present(VkQueue queue, uint32_t frameSlot, uint32_t imageIndex, uint64_t presentTimeNs);
+    bool cancel(VkQueue queue, uint32_t imageIndex) { return output_.cancel(queue, imageIndex); }
+    bool yuvOutput() const noexcept { return output_.yuv(); }
+    bool stabilizerWarpPossible() const noexcept { return recorder_.stabilizerWarpPossible(); }
+    // Rawr 17U fork: for the take being prepared - the settings as asked for (the active ones follow only when a
+    // recording starts) and the resources the prewarm installed. Called on the frame path, which holds the session's
+    // lock (SessionEngine's ingress loop), the one the prewarm installs under: no lock is taken here (a try_lock
+    // from the thread that holds it never succeeds - the Dec 17 16:14 build answered "not known" every time).
+    int stabilizerReach(bool dcp) noexcept {
+        const int reach = recorder_.stabilizerReach(ready() ? activeConfig_ : desiredConfig_, dcp);
+        if (reach != lastReach_) {
+            lastReach_ = reach;
+            __android_log_print(ANDROID_LOG_INFO, "RawrStab", "STAB_REACH %d (2 warp, 1 steps, 0 none, -1 not known)", reach);
+        }
+        return reach;
+    }
     bool stampsPresentTime() const noexcept { return output_.stampsPresentTime(); }
     int64_t startedAtNs() const noexcept { return output_.startedAtNs(); }
     // Average GPU ms per recording stage since start(), as a JSON object.
@@ -177,13 +195,14 @@ class VideoSession final {
     vulkan::VulkanContext& context_;
     std::mutex& transitionMutex_;
     std::function<VkExtent2D()> rawExtent_;
-    std::function<std::optional<tonemap::lut::LutChain>()> renderLut_;
+    std::function<std::optional<rawrcam::tonemap_integration::RenderTransformLut>()> renderLut_;
     std::function<void(const std::string&)> diagnostic_;
     VideoProcessingResources resources_;
     VideoOutput output_;
     VideoRecorder recorder_{resources_, output_};
     std::optional<tonemap::TonemapParams> recordingTone_;
     VideoProcessingConfig desiredConfig_{}, activeConfig_{};
+    int lastReach_ = -2;  // stabilizerReach's last answer (-2: none yet, so the first one is logged)
     std::string startTimingJson_ = "{}";
     std::mutex prewarmMutex_;
     std::condition_variable prewarmCv_;

@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 #include "gainmap/Types.h"
 
@@ -114,6 +115,25 @@ struct GainmapParams {
     // gradeTap false = off. Encode-only; the mux never sees it.
     bool gradeTap = false;
     std::array<float, 12> gradeTapBlock{};
+    // Look tap (Settings > Experimental > Look Engine): the SDR render's look (colour balance, curves, colour
+    // limit, colour equalizer; tonemap/look) applied to the exposed tap after the grade, so HDR displays show
+    // the same look. lookTapData = tonemap::look::packLookTap for the tap's linear space (linear sRGB, or
+    // Display P3 when hdrToLinearSrgbRowMajor targets P3); lookStageData = tonemap::look::LookPixelStageGpu
+    // (kLookStageBytes). Null = off. Copied in record(). With agxTap the look runs first and agxTapBlock's input matrix maps the tap's linear space to AgX's base. Encode-only.
+    static constexpr size_t kLookStageBytes = 12608;
+    const float* lookTapData = nullptr;
+    size_t lookTapFloats = 0;
+    const void* lookStageData = nullptr;
+    size_t lookStageBytes = 0;
+    // Tonemap tap (Sigmoid, filmic rgb, Custom curve, Profile curve; needs the look tap): after the look table the
+    // exposed tap goes through the look engine's tonemap rendered for the display headroom (white raised,
+    // tonemap/look/LookTonemap.h packTonemapperHdr) instead of staying scene-linear, so the map (HDR / SDR) carries
+    // that tonemap's own highlight range. Data = the packTonemapperHdr image (kTonemapTapBytes); the output primaries
+    // (sRGB or Display P3) pick its screen-fit / filmic block. Null = off. Copied in record(). Encode-only.
+    static constexpr size_t kTonemapTapBytes = 512 + 128 + 2 * 4 * 4098;  // tonemap::look::kTonemapperGpuBytes
+    const void* tonemapTapData = nullptr;
+    size_t tonemapTapBytes = 0;
+    bool tonemapTapDisplayP3 = false;
 };
 
 struct GainmapCreateInfo {
@@ -128,6 +148,12 @@ struct GainmapCreateInfo {
     // disables the blur pass (mapBlurSigma is then ignored).
     const uint32_t* blurShaderSpirv = nullptr;
     size_t blurShaderSpirvBytes = 0;
+    // Optional gainmap.comp built with GAINMAP_TONEMAP=1 (tonemap tap), and the same with GAINMAP_PLAIN=1. Their
+    // pipelines are created on first use. Null = records with a tonemap tap are rejected.
+    const uint32_t* tonemapShaderSpirv = nullptr;
+    size_t tonemapShaderSpirvBytes = 0;
+    const uint32_t* tonemapPlainShaderSpirv = nullptr;
+    size_t tonemapPlainShaderSpirvBytes = 0;
     uint32_t maxFramesInFlight = 1;
 };
 

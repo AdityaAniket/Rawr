@@ -36,13 +36,16 @@ internal fun RendererPreviewCard(job: RenderJob, bitmap: Bitmap?, previewFailed:
     val fit=minOf(canvas.width.toFloat()/iw.coerceAtLeast(1),canvas.height.toFloat()/ih.coerceAtLeast(1))
     val fitted=IntSize((iw*fit).toInt().coerceAtLeast(1),(ih*fit).toInt().coerceAtLeast(1))
     var previousFit by remember(job.id){mutableStateOf<IntSize?>(null)}
-    LaunchedEffect(fitted){
+    // Keyed by the job too: a new picture that fits to the same size as the last one must still report it, or the
+    // viewer (which resets its size to 1x1 for each picture) never becomes eligible to render and waits forever.
+    LaunchedEffect(fitted, job.id){
         previousFit?.let { before ->
             if(before!=fitted)latestChange(latestZoom,Offset(latestOffset.x*fitted.width/before.width,latestOffset.y*fitted.height/before.height))
         }
         previousFit=fitted
         onViewportChange(fitted)
     }
+    LaunchedEffect(canvas, job.id) { onCanvasChange(canvas) }
     Box(Modifier.fillMaxSize().clipEditorViewport().testTag("renderer_preview").onSizeChanged{canvas=it;onCanvasChange(it)}
         .pointerInput(job.id,canvas){detectTransformGestures { centroid,pan,scale,_ ->
             val current=latestZoom;val next=(current*scale).coerceIn(.5f,32f)

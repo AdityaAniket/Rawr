@@ -161,6 +161,34 @@ internal fun DisplayControlsSettings(state: SettingsUiState, dispatch: SettingsD
                 testTag = SettingsTestTags.row("DisplayControls", "fullscreen")
             ) { com.rawr.camera.ui.DockLayout.setFullscreen(controlsContext, it) }
             SettingDivider()
+            // Rawr 17U fork: the gallery button's app, as GCam offers (Konstantin G., Dec 18).
+            // Galleries first; then, after a marker, every other app that opens a photo (Paulo, Dec 18).
+            val galleries = remember { com.rawr.camera.integration.GalleryApp.installed(controlsContext) }
+            val otherApps = remember { com.rawr.camera.integration.GalleryApp.others(controlsContext) }
+            val allApps = galleries + otherApps
+            var gallery by remember { mutableStateOf(com.rawr.camera.integration.GalleryApp.chosen(controlsContext)) }
+            DropdownChoiceRow(
+                title = "Gallery app",
+                selected = gallery,
+                values = listOf("") + galleries.map { it.first } +
+                    (if (otherApps.isEmpty()) emptyList() else listOf(com.rawr.camera.integration.GalleryApp.OTHERS)) +
+                    otherApps.map { it.first },
+                label = { pkg ->
+                    when (pkg) {
+                        "" -> "Automatic"
+                        com.rawr.camera.integration.GalleryApp.OTHERS -> "Other apps that open photos:"
+                        else -> allApps.firstOrNull { it.first == pkg }?.second ?: pkg
+                    }
+                },
+                supportingText = "The app the gallery button opens photos in. Automatic: the one Android uses for photos",
+                testTag = SettingsTestTags.row("DisplayControls", "gallery_app")
+            ) {
+                if (it != com.rawr.camera.integration.GalleryApp.OTHERS) {
+                    gallery = it
+                    com.rawr.camera.integration.GalleryApp.choose(controlsContext, it)
+                }
+            }
+            SettingDivider()
             val pinchRecording by com.rawr.camera.settings.model.DigitalZoomSettings.whileRecording.collectAsState()
             SettingsSwitchRow(
                 title = "Pinch while recording",
@@ -173,13 +201,16 @@ internal fun DisplayControlsSettings(state: SettingsUiState, dispatch: SettingsD
             // Rawr 17U fork: the tele optical zoom control's look (bar above the exposure row, or a vertical
             // wheel / dial / rocker on the viewfinder's edge, ported from the Telezoom module).
             val teleStyle = com.rawr.camera.model.TeleZoomStyle.fromId(state.values.teleZoomStyle)
-            SettingsRow(
+            // Rawr 17U fork (Dec 19): picked from its list, not stepped.
+            DropdownChoiceRow(
                 title = "Tele Zoom Control",
-                value = teleStyle.label,
+                selected = teleStyle,
+                values = com.rawr.camera.model.TeleZoomStyle.entries,
+                label = { it.label },
                 supportingText = if (original) NOT_IN_ORIGINAL else null,
                 enabled = !original,
                 testTag = SettingsTestTags.row("DisplayControls", "tele_zoom_style"),
-                onClick = { dispatch.invoke(SetTeleZoomStyle(teleStyle.next().id)) }
+                onSelect = { dispatch.invoke(SetTeleZoomStyle(it.id)) }
             )
             SettingDivider()
             SettingsSwitchRow(
@@ -199,6 +230,22 @@ internal fun DisplayControlsSettings(state: SettingsUiState, dispatch: SettingsD
                     "phone: nothing is recorded or sent. English only. The first start unpacks a 68 MB speech model.",
                 testTag = SettingsTestTags.row("DisplayControls", "voice_shutter")
             ) { dispatch.invoke(SetVoiceShutter(it)) }
+            SettingDivider()
+            // Rawr 17U fork: AUTO TRIGGER, the shutter fires when the scene moves or flashes (Photo mode).
+            val autoTrigger = com.rawr.camera.model.AutoTriggerSetting.fromId(state.values.autoTrigger)
+            DropdownChoiceRow(
+                title = "Auto Trigger",
+                selected = autoTrigger,
+                values = com.rawr.camera.model.AutoTriggerSetting.entries,
+                label = { it.label },
+                supportingText = "Takes the photo by itself in Photo mode: MOTION when something moves in the frame " +
+                    "(wildlife, a passing car, a jump), LIGHTNING when the whole frame flashes brighter (lightning, " +
+                    "fireworks). Hold the phone still on a tripod or a support. Low, Medium or High is how small a " +
+                    "change fires it. While it is on, a badge shows on the viewfinder. It starts watching 3 s after it is " +
+                    "turned on or the viewfinder comes back. Not in Night.",
+                testTag = SettingsTestTags.row("DisplayControls", "auto_trigger"),
+                onSelect = { dispatch.invoke(com.rawr.camera.settings.architecture.SetAutoTrigger(it.id)) }
+            )
             SettingDivider()
             // Rawr 17U fork: the Wear OS companion (the watch app is installed separately).
             SettingsSwitchRow(

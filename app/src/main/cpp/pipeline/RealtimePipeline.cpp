@@ -177,7 +177,8 @@ void RealtimePipeline::createFrameProcessor() {
         [this](const std::string& line) {
             if (audit_) audit_(line);
         },
-        localTone_.get());
+        localTone_.get(), dynamicRange_.get(), [this] { return look_.dynamicRange(); },
+        [this](const color::DcpProfilePtr& profile) { look_.noteDcpProfile(profile); });
     frameProcessor_->setFilmCompareSource([this] {
         auto compare = look_.acquireCompare();
         return RawDevelopRecorder::FilmCompare{std::move(compare.engine), compare.look, compare.mode};
@@ -186,6 +187,18 @@ void RealtimePipeline::createFrameProcessor() {
 bool RealtimePipeline::setColorRenderProfile(tonemap_integration::ColorRenderProfile profile,
                                              std::string importedProfileId) {
     if (!look_.selectProfile(profile, std::move(importedProfileId))) return false;
+    if (look_.tone()) createFrameProcessor();
+    return true;
+}
+bool RealtimePipeline::setLookEngine(bool enabled) {
+    if (enabled == look_.lookEngine()) return false;  // unchanged: nothing rebuilt
+    if (!look_.setLookEngine(enabled)) return false;
+    if (look_.tone()) createFrameProcessor();
+    return true;
+}
+bool RealtimePipeline::setLook(tonemap_integration::LookSpec spec) {
+    bool rebuilt = false;
+    if (!look_.setLook(std::move(spec), &rebuilt) || !rebuilt) return false;
     if (look_.tone()) createFrameProcessor();
     return true;
 }
@@ -287,6 +300,9 @@ bool RealtimePipeline::configureGeometry(uint64_t generation, uint32_t width, ui
             localTone_.reset();  // The viewfinder runs without local tone mapping.
             SESSION_LOGI("LOCAL_TONE_PREVIEW_UNAVAILABLE %s", e.what());
         }
+        dynamicRange_ = std::make_unique<develop::rendered::DynamicRangeStage>(
+            rawr::vk::GpuContext{vulkanContext_.physicalDevice(), vulkanContext_.device(), vulkanContext_.queueFamily()},
+            imaging::kRealtimeFramesInFlight, [this](const std::string& line) { emit(line); });
         SESSION_LOGI("RAW_PREVIEW_HIGHLIGHT_PREDICATE conditionalRendering=%d",
                      rawCreate.conditionalRendering ? 1 : 0);
 
@@ -443,6 +459,7 @@ void RealtimePipeline::destroyCameraResources(bool preserveHqStill, bool teardow
     }
     frameProcessor_.reset();
     localTone_.reset();
+    dynamicRange_.reset();
     swapchainRenderer_.clearFrameSources();
     rawIntegrityProbe_.reset();
     pipelineDiagnostics_.reset();

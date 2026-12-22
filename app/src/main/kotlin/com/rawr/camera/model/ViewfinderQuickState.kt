@@ -44,6 +44,9 @@ data class DeviceAeQuickState(
     val boostLimited: Boolean get() = maxPostGainId != "gain.100"
 }
 
+/** The look engine's Local tone on the capture screen: whether the look's Local tone runs. */
+data class LocalToneQuick(val on: Boolean)
+
 /** Capture-screen projection of the settings the elements and drawers edit, and of the user's arrangement. */
 data class ViewfinderQuickState(
     /** Every rawr AE setting; [RawrAeSettings.enabled] false means the camera's own AE runs. */
@@ -54,6 +57,8 @@ data class ViewfinderQuickState(
     val highlight: HighlightQuickState = HighlightQuickState(),
     /** Photo or video lift, whichever the current capture mode renders with. */
     val dynamicRange: com.rawr.camera.settings.model.AutoKeyExposure = com.rawr.camera.settings.model.AutoKeyExposure.Off,
+    /** The look's Local tone while the look engine is on (it replaces [dynamicRange]); null otherwise. */
+    val localTone: LocalToneQuick? = null,
     /** Photo only; null is off. */
     val captureSharpening: com.rawr.camera.settings.model.CaptureSharpeningLevel? = null,
     /** Photo or video denoise, whichever the current capture mode renders with. */
@@ -92,7 +97,9 @@ data class ViewfinderQuickState(
     val lensBarGrouping: com.rawr.camera.settings.model.LensBarGrouping =
         com.rawr.camera.settings.model.LensBarGrouping.Auto,
     val lensBarSize: com.rawr.camera.settings.model.LensBarSize =
-        com.rawr.camera.settings.model.LensBarSize.Normal
+        com.rawr.camera.settings.model.LensBarSize.Normal,
+    /** The saved MEM places (Ed's #225). */
+    val memSlots: List<com.rawr.camera.mem.MemSlot?> = emptyList()
 ) {
     val rawrAeEnabled: Boolean get() = rawrAe.enabled
     val metering: RawrMetering get() = rawrAe.metering
@@ -116,6 +123,7 @@ internal fun SettingsValues.toViewfinderQuickState(
     return ViewfinderQuickState(
         lensVariants = lensVariants,
         arrangement = controlArrangement,
+        memSlots = memSlots,
         dcps = (lensProfiles ?: deviceDefaults).map { DcpQuickState(it.name, it.image.availableDcps, it.image.dcp?.file) },
         showDcpQuickSelect = showDcpQuickSelect,
         levelMeterEnabled = levelMeterEnabled,
@@ -124,6 +132,7 @@ internal fun SettingsValues.toViewfinderQuickState(
         deviceAe = DeviceAeQuickState(autoMinFpsId, maxPostGainId, highlightProtection, aePriorityDisabled),
         antiFlicker = antiFlicker,
         dynamicRange = if (isVideo) videoAutoKeyExposure else autoKeyExposure,
+        localTone = if (lookEngineEnabled) LocalToneQuick(effectiveLook().localToneOn) else null,
         captureSharpening = photoCaptureSharpeningLevel.takeIf { photoCaptureSharpeningEnabled },
         denoise = if (isVideo) videoDenoiseEnabled else photoDenoise is com.rawr.camera.settings.model.DenoiseConfig.Wavelet,
         highlight = HighlightQuickState(

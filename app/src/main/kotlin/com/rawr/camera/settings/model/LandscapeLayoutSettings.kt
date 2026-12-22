@@ -9,7 +9,7 @@ import androidx.compose.runtime.setValue
 /**
  * Rawr 17U fork: held sideways, the regrouped capture screen moves its controls to a panel beside the picture
  * (CaptureLayout landscapePanel, PanelPlace.sideways). With "Keep the bottom layout in landscape" on (Settings >
- * Viewfinder & controls), the controls stay under the picture as in portrait and only their labels turn (asked for by
+ * Display & Control), the controls stay under the picture as in portrait and only their labels turn (asked for by
  * KavasCr on Telegram). On by default.
  */
 object LandscapeLayoutSettings {

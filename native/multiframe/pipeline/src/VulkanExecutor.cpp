@@ -342,7 +342,7 @@ const std::array<Spec, static_cast<size_t>(ShaderId::Count)> specs{{{"noise_esti
                                   {"rx_hot_detect", mf_rx_hot_detect_prod_spv, mf_rx_hot_detect_prod_spv_size,
                                    mf_rx_hot_detect_prod_spv, mf_rx_hot_detect_prod_spv_size,
                                    {{0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE},
-                                    {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}}},
+                                    {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}}},
                                   {"rx_hot_conceal", mf_rx_hot_conceal_prod_spv, mf_rx_hot_conceal_prod_spv_size,
                                    mf_rx_hot_conceal_prod_spv, mf_rx_hot_conceal_prod_spv_size,
                                    {{0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}}},

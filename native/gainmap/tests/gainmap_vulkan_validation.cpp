@@ -1,6 +1,6 @@
 // MoltenVK parity + timing: CPU fp32 mirror vs GainmapCompute shader output.
 // Usage: gainmap_vulkan_validation <gainmap.spv> [--tolerance-lsb N] [--cst-ap1] [--agx-tap]
-//        [--grade-tap di|logc3] [--bench-base N] [--iters K]
+//        [--grade-tap di|logc3] [--look-tap] [--bench-base N] [--iters K]
 // Exit 0 when max abs diff <= tolerance (default 1 LSB, 2 near black).
 // --cst-ap1 runs the production AP1->sRGB CST instead of identity.
 // --bench-base N skips verification and times N*N -> N/2*N/2 dispatches.
@@ -19,6 +19,8 @@
 #include "gainmap/GainmapCompute.h"
 #include "tonemap/Agx.h"
 #include "tonemap/color/ColorSpace.h"
+#include "tonemap/look/LookPixelStage.h"
+#include "tonemap/look/LookTonemap.h"
 
 namespace {
 void check(VkResult r, const char* what) {
@@ -53,6 +55,26 @@ struct AgxTapOracle {
     float headroom;
 };
 const AgxTapOracle* gAgxTap = nullptr;
+
+// --look-tap oracle: the look the packed tap and stage were built from (tonemap::look::lookTapLinear).
+struct LookTapOracle {
+    tonemap::look::LookParams look;
+    tonemap::lut::Lut3D table;
+    tonemap::color::Mat3 toDwg{}, fromDwg{};
+    // --tonemap-tap: the HDR render of the look engine's tonemap after the table (CPU reference).
+    const tonemap::look::CompiledTonemapper* tonemapHdr = nullptr;
+    tonemap::color::Mat3 toRec2020{};  // tap space -> Rec.2020
+    bool displayP3 = false;
+    void apply(float c[3]) const {
+        const auto o = tonemap::look::lookTapLinear(look, table, toDwg, fromDwg, {c[0], c[1], c[2]});
+        for (int k = 0; k < 3; ++k) c[k] = o[k];
+        if (tonemapHdr != nullptr) {
+            const auto t = tonemap::look::tonemapperOutput(*tonemapHdr, tonemap::color::applyMatrix(toRec2020, o), displayP3);
+            for (int k = 0; k < 3; ++k) c[k] = t[k];
+        }
+    }
+};
+const LookTapOracle* gLookTap = nullptr;
 
 // --grade-tap oracle: CPU mirror of shader_common/shaders/grade.glsl.
 struct GradeTapOracle {
@@ -151,13 +173,21 @@ void cpuEncode(const float hdr[3], const float sdr[3], const gainmap::GainmapPar
     for (int r = 0; r < 3; ++r) {
         hdrLin[r] = cst[r * 3 + 0] * hw[0] + cst[r * 3 + 1] * hw[1] + cst[r * 3 + 2] * hw[2];
     }
-    if (p.agxTap && gAgxTap) {
+    const bool lookFirst = p.lookTapData != nullptr && gLookTap;
+    if (p.agxTap && gAgxTap && !lookFirst) {
         const auto agx = tonemap::agxRender({hw[0], hw[1], hw[2]}, gAgxTap->curve, gAgxTap->matrices);
         for (int r = 0; r < 3; ++r) hdrLin[r] = agx[r] * gAgxTap->headroom;
     }
     if (gradeChroma != 1.0f) {
         const float hy = 0.21532597f * hdrLin[0] + 0.71600819f * hdrLin[1] + 0.06866589f * hdrLin[2];
         for (float& c : hdrLin) c = hy + (c - hy) * gradeChroma;
+    }
+    if (lookFirst) {
+        gLookTap->apply(hdrLin);
+        if (p.agxTap && gAgxTap) {
+            const auto agx = tonemap::agxRender({hdrLin[0], hdrLin[1], hdrLin[2]}, gAgxTap->curve, gAgxTap->matrices);
+            for (int r = 0; r < 3; ++r) hdrLin[r] = agx[r] * gAgxTap->headroom;
+        }
     }
     float hdrPos[3] = {std::fmax(hdrLin[0], 0.0f), std::fmax(hdrLin[1], 0.0f), std::fmax(hdrLin[2], 0.0f)};
     // Single-channel luminance gain + per-channel RGB gains (matches shader).
@@ -309,9 +339,78 @@ Image createImage(VkDevice dev, VkPhysicalDevice pd, uint32_t w, uint32_t h, VkF
     check(vkCreateImageView(dev, &vi, nullptr, &o.view), "vkCreateImageView");
     return o;
 }
+
+// --agx-look-parity (CPU only): the HDR tap's order and colour spaces for AgX behind the look, against the SDR render
+// (tonemap.comp: the look runs on DaVinci Wide Gamut, AgX takes scene AP1). At headroom 1 the two must agree; the
+// old tap (AgX with no look in front) is printed for scale. The tap is built as StillRenderSequence builds it:
+// camera colour -> the tap space (linear sRGB or Display P3) -> look -> AgX from that space.
+int agxLookParity() {
+    using namespace tonemap;
+    using color::Gamut;
+    look::LookParams l;
+    l.colorBalance.vibrance = 0.2;
+    l.colorBalance.contrast = 0.15;
+    l.colorBalance.saturation_global = 0.2;
+    l.colorBalance.shadows_C = 0.15;
+    l.colorBalance.shadows_H = 220;
+    l.colorEqualizer.sat[look::colorequal::Blue] = 1.3f;
+    l.colorEqualizer.hue[look::colorequal::Green] = -20.f;
+    l.equalizerPerPixel = true;
+    const auto table = look::bakeLook(l, 33);
+    const AgxParams agx = agxForHeadroom(AgxParams{}, 1.0f);
+    const AgxCurve curve = compileAgxCurve(agx);
+    const auto encode = [](float v) {
+        v = std::fmin(std::fmax(v, 0.0f), 1.0f);
+        return v <= 0.0031308f ? 12.92f * v : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f;
+    };
+    int bad = 0;
+    for (const Gamut space : {Gamut::SRgbRec709, Gamut::DisplayP3}) {
+        // SDR render: look on DWG around scene AP1, AgX from AP1, output in the display gamut.
+        const auto ap1ToDwg = color::linearGamutMatrix(Gamut::AcesCgAp1, Gamut::DaVinciWideGamut);
+        const auto dwgToAp1 = color::linearGamutMatrix(Gamut::DaVinciWideGamut, Gamut::AcesCgAp1);
+        const AgxMatrices sdrM = compileAgxMatrices(agx.primaries, space);
+        // HDR tap: AP1 -> tap space (the app's camera -> tap space matrix) -> look -> AgX from the tap space.
+        const auto ap1ToSpace = color::linearGamutMatrix(Gamut::AcesCgAp1, space);
+        const auto spaceToDwg = color::linearGamutMatrix(space, Gamut::DaVinciWideGamut);
+        const auto dwgToSpace = color::linearGamutMatrix(Gamut::DaVinciWideGamut, space);
+        AgxMatrices tapM = compileAgxMatrices(agx.primaries, space);
+        tapM.ap1ToBase = color::linearGamutMatrix(space, Gamut::Rec2020);
+        AgxMatrices noLookM = tapM;
+        noLookM.ap1ToBase = color::linearGamutMatrix(Gamut::AcesCgAp1, Gamut::Rec2020);  // old tap: camera colour in
+        uint32_t seed = 12345u;
+        const auto rnd = [&] { seed = seed * 1664525u + 1013904223u; return float(seed >> 8) / float(1u << 24); };
+        double maxErr = 0, sumErr = 0, maxOld = 0, sumOld = 0;
+        const int n = 20000;
+        for (int i = 0; i < n; ++i) {
+            // Scene colours: log-uniform level 0.004 .. 6 times a random in-gamut-ish chromaticity.
+            const float level = 0.004f * std::pow(1500.0f, rnd());
+            const float a = rnd(), b = rnd(), c = rnd();
+            const float m = std::fmax(a, std::fmax(b, c)) + 1e-6f;
+            const color::Vec3 ap1{level * a / m, level * b / m, level * c / m};
+            const auto lookedAp1 = look::lookTapLinear(l, table, ap1ToDwg, dwgToAp1, ap1);
+            const auto sdr = agxRender(lookedAp1, curve, sdrM);
+            const auto lin = color::applyMatrix(ap1ToSpace, ap1);
+            const auto lookedLin = look::lookTapLinear(l, table, spaceToDwg, dwgToSpace, lin);
+            const auto tap = agxRender(lookedLin, curve, tapM);
+            const auto old = agxRender(ap1, curve, noLookM);
+            double e = 0, eo = 0;
+            for (int k = 0; k < 3; ++k) {
+                e = std::fmax(e, std::fabs(encode(tap[k]) - encode(sdr[k])));
+                eo = std::fmax(eo, std::fabs(encode(old[k]) - encode(sdr[k])));
+            }
+            maxErr = std::fmax(maxErr, e), sumErr += e, maxOld = std::fmax(maxOld, eo), sumOld += eo;
+        }
+        std::printf("%-10s tap with look vs SDR: mean %.5f max %.5f | old tap (no look) vs SDR: mean %.5f max %.5f  (display code values, 0..1)\n",
+                    space == Gamut::DisplayP3 ? "Display P3" : "sRGB", sumErr / n, maxErr, sumOld / n, maxOld);
+        if (maxErr > 0.01) ++bad;
+    }
+    std::printf(bad == 0 ? "agx-look-parity ok\n" : "agx-look-parity FAILED\n");
+    return bad == 0 ? 0 : 1;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc >= 2 && std::string(argv[1]) == "--agx-look-parity") return agxLookParity();
     if (argc < 2) {
         std::cerr << "usage: gainmap_vulkan_validation <gainmap.spv>\n";
         return 2;
@@ -321,6 +420,9 @@ int main(int argc, char** argv) {
     bool cstAp1 = false;
     bool clipBoostTest = false;
     bool agxTapTest = false;
+    bool lookTapTest = false;
+    std::string tonemapKind, tonemapSpv;
+    bool tonemapP3 = false;
     std::string gradeTapSpace;
     uint32_t benchW = 0, benchH = 0;
     for (int i = 2; i < argc; ++i) {
@@ -335,6 +437,14 @@ int main(int argc, char** argv) {
         // --agx-tap: render the HDR tap through AgX for a 2.73x display
         // (default preset) and check it against the CPU AgX reference.
         if (a == "--agx-tap") agxTapTest = true;
+        // --look-tap: the look engine's look (colour balance, curves, colour limit, colour equalizer) on the
+        // exposed tap, checked through the map and the chromaticity sidecar.
+        if (a == "--look-tap") lookTapTest = true;
+        // --tonemap-tap sigmoid|filmic|curve|profile [--tonemap-p3] --tonemap-spv gainmap_tm.spv: the look tap then
+        // renders the tonemap for the 2.73x headroom (white raised), checked against the CPU reference.
+        if (a == "--tonemap-tap" && i + 1 < argc) { tonemapKind = argv[++i]; lookTapTest = true; }
+        if (a == "--tonemap-p3") tonemapP3 = true;
+        if (a == "--tonemap-spv" && i + 1 < argc) tonemapSpv = argv[++i];
         // --grade-tap di|logc3: apply a stacked Grade (all six sliders) to
         // the tap in DaVinci Intermediate or LogC3 (black code above 0).
         if (a == "--grade-tap" && i + 1 < argc) gradeTapSpace = argv[++i];
@@ -569,6 +679,12 @@ int main(int argc, char** argv) {
     gci.context.device = dev;
     gci.shaderSpirv = spv.data();
     gci.shaderSpirvBytes = spv.size() * 4;
+    std::vector<uint32_t> tmSpv;
+    if (!tonemapSpv.empty()) {
+        tmSpv = readSpv(tonemapSpv);
+        gci.tonemapShaderSpirv = tmSpv.data();
+        gci.tonemapShaderSpirvBytes = tmSpv.size() * 4;
+    }
     gainmap::GainmapCompute gainmap(gci);
     gainmap::GainmapParams params;  // production default = AP1->sRGB
     params.writeHdrChromaticity = true;
@@ -586,11 +702,17 @@ int main(int argc, char** argv) {
         const tonemap::AgxParams agx = tonemap::agxForHeadroom(tonemap::AgxParams{}, headroom);
         tonemap::color::Mat3 cstM{}, inputToBase{};
         for (int i = 0; i < 9; ++i) cstM[i] = cst[i];
-        const auto toBase = tonemap::color::linearGamutMatrix(tonemap::color::Gamut::SRgbRec709,
-                                                              tonemap::color::Gamut::Rec2020);
-        for (int r = 0; r < 3; ++r)
-            for (int c = 0; c < 3; ++c)
-                for (int k = 0; k < 3; ++k) inputToBase[r * 3 + c] += toBase[r * 3 + k] * cstM[k * 3 + c];
+        // With --look-tap too, the look runs first in the tap's linear space and AgX takes that space to its base.
+        const auto toBase = tonemap::color::linearGamutMatrix(
+            lookTapTest && tonemapP3 ? tonemap::color::Gamut::DisplayP3 : tonemap::color::Gamut::SRgbRec709,
+            tonemap::color::Gamut::Rec2020);
+        if (lookTapTest) {
+            inputToBase = toBase;
+        } else {
+            for (int r = 0; r < 3; ++r)
+                for (int c = 0; c < 3; ++c)
+                    for (int k = 0; k < 3; ++k) inputToBase[r * 3 + c] += toBase[r * 3 + k] * cstM[k * 3 + c];
+        }
         const auto block = tonemap::packAgxGpuBlock(agx, inputToBase, headroom);
         std::memcpy(params.agxTapBlock.data(), &block, sizeof(block));
         params.agxTap = true;
@@ -600,6 +722,52 @@ int main(int argc, char** argv) {
         agxOracle.matrices.ap1ToBase = inputToBase;
         agxOracle.headroom = headroom;
         gAgxTap = &agxOracle;
+    }
+    LookTapOracle lookOracle{};
+    std::vector<float> lookTapData;
+    tonemap::look::LookPixelStageGpu lookStage{};
+    if (lookTapTest) {
+        auto& l = lookOracle.look;
+        l.colorBalance.vibrance = 0.2;
+        l.colorBalance.contrast = 0.15;
+        l.colorBalance.saturation_global = 0.2;
+        l.colorBalance.shadows_C = 0.15;
+        l.colorBalance.shadows_H = 220;
+        l.colorEqualizer.sat[tonemap::look::colorequal::Blue] = 1.3f;
+        l.colorEqualizer.hue[tonemap::look::colorequal::Green] = -20.f;
+        l.equalizerPerPixel = true;  // stills: the HDR tap follows the exact look
+        lookOracle.table = tonemap::look::bakeLook(l, 33);
+        using G = tonemap::color::Gamut;
+        const G space = tonemapP3 ? G::DisplayP3 : G::SRgbRec709;
+        lookOracle.toDwg = tonemap::color::linearGamutMatrix(space, G::DaVinciWideGamut);
+        lookOracle.fromDwg = tonemap::color::linearGamutMatrix(G::DaVinciWideGamut, space);
+        lookTapData = tonemap::look::packLookTap(lookOracle.table, lookOracle.toDwg, lookOracle.fromDwg);
+        lookStage = tonemap::look::packPixelStage(l);
+        params.lookTapData = lookTapData.data();
+        params.lookTapFloats = lookTapData.size();
+        params.lookStageData = &lookStage;
+        params.lookStageBytes = sizeof(lookStage);
+        gLookTap = &lookOracle;
+        if (!tonemapKind.empty()) {
+            using namespace tonemap::look;
+            TonemapperSettings ts;
+            if (tonemapKind == "sigmoid") ts.kind = Tonemapper::Sigmoid;
+            else if (tonemapKind == "filmic") ts.kind = Tonemapper::Filmic;
+            else if (tonemapKind == "curve") ts.kind = Tonemapper::CustomCurve;
+            else if (tonemapKind == "profile") ts.kind = Tonemapper::ProfileCurve;
+            else throw std::runtime_error("unknown --tonemap-tap kind");
+            const float headroom = std::exp2(1.45f);
+            static CompiledTonemapper hdrCompiled;
+            hdrCompiled = compileTonemapperHdr(ts, headroom);
+            static std::vector<std::byte> tmImage;
+            tmImage = packTonemapperHdr(ts, headroom);
+            lookOracle.tonemapHdr = &hdrCompiled;
+            lookOracle.toRec2020 = tonemap::color::linearGamutMatrix(space, G::Rec2020);
+            lookOracle.displayP3 = tonemapP3;
+            params.tonemapTapData = tmImage.data();
+            params.tonemapTapBytes = tmImage.size();
+            params.tonemapTapDisplayP3 = tonemapP3;
+        }
     }
     GradeTapOracle gradeOracle{};
     if (!gradeTapSpace.empty()) {
@@ -737,6 +905,7 @@ int main(int argc, char** argv) {
     int maxDiff = 0;
     long long leftBad = 0, rightBad = 0;
     int worstX = 0, worstY = 0, worstC = 0;
+    long long lookMoved = 0;  // --look-tap: sidecar texels whose chromaticity the look moves by > 0.002
     long long sumDiff = 0;
     long long hist[8] = {0, 0, 0, 0, 0, 0, 0, 0};
     long long total = 0;
@@ -757,6 +926,31 @@ int main(int argc, char** argv) {
                                                             0.06866589f * lin[2], *gGradeTap);
                 const float hy = 0.21532597f * ch[0] + 0.71600819f * ch[1] + 0.06866589f * ch[2];
                 for (float& c : ch) c = hy + (c - hy) * gain;
+            }
+            if (params.lookTapData != nullptr && gLookTap) {
+                // The look is not scale-free: run it on the exposed tap like the shader.
+                // The grade's luminance gain cancels in the fractions without a look, not with one: redo the
+                // whole tap (exposure, grade tone gain, grade chroma) like cpuEncode.
+                const float e = std::fmax(params.hdrExposure, 1e-6f);
+                for (int k = 0; k < 3; ++k) ch[k] = (cst[k * 3] * h[0] + cst[k * 3 + 1] * h[1] + cst[k * 3 + 2] * h[2]) * e;
+                if (params.gradeTap && gGradeTap) {
+                    const float y = 0.21532597f * ch[0] + 0.71600819f * ch[1] + 0.06866589f * ch[2];
+                    const float gain = gradeChromaGain(ch, y, *gGradeTap);
+                    if (y > 1e-8f) {
+                        const float graded = gradeToneLuma(tonemap::color::encodeTransfer(y, gGradeTap->transfer), *gGradeTap);
+                        const float k = std::fmax(tonemap::color::decodeTransfer(graded, gGradeTap->transfer), 0.0f) / y;
+                        for (float& c : ch) c *= k;
+                    }
+                    const float hy = 0.21532597f * ch[0] + 0.71600819f * ch[1] + 0.06866589f * ch[2];
+                    for (float& c : ch) c = hy + (c - hy) * gain;
+                }
+                float before[3];
+                for (int k = 0; k < 3; ++k) before[k] = std::max(0.0f, ch[k]);
+                gLookTap->apply(ch);
+                const float sb = before[0] + before[1] + before[2], sa = std::max(0.f, ch[0]) + std::max(0.f, ch[1]) + std::max(0.f, ch[2]);
+                if (sb > 1e-8f && sa > 1e-8f &&
+                    std::max(std::abs(before[0] / sb - std::max(0.f, ch[0]) / sa), std::abs(before[1] / sb - std::max(0.f, ch[1]) / sa)) > .002f)
+                    ++lookMoved;
             }
             for (float& c : ch) c = std::max(0.0f, c);
             const float sum = ch[0] + ch[1] + ch[2];
@@ -843,6 +1037,10 @@ int main(int argc, char** argv) {
         }
     std::printf("halves: leftBad=%lld rightBad=%lld\n", leftBad, rightBad);
     if (leftBad + rightBad > 0) return 1;
+    if (params.lookTapData != nullptr) {
+        std::printf("look tap: moved the colour of %lld / %u texels\n", lookMoved, mapW * mapH);
+        if (lookMoved == 0) return 1;  // the check above must not pass on a look that does nothing
+    }
     std::printf("gainmap_vulkan_validation ok cst=%s maxDiff=%d lsb at (%d,%d,c=%d) meanDiff=%.4f tol=%d\n",
                 cstAp1 ? "ap1" : "identity", maxDiff, worstX, worstY, worstC,
                 (double)sumDiff / (double)total, toleranceLsb);

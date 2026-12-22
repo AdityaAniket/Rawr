@@ -5,11 +5,19 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <optional>
 #include <stdexcept>
+#include <vector>
+
+#include <tonemap/TonemapEngine.h>
+#include <tonemap/look/LookPixelStage.h>
+#include <tonemap/look/LookTonemap.h>
 
 #include "color/FilmExposure.h"
 #include "color/UltraHdrParams.h"
+#include "develop/DevelopSettings.h"
 #include "develop/render/FilmRenderStage.h"
 #include "develop/render/RenderReadback.h"
 
@@ -92,10 +100,12 @@ void recordPostDemosaic(RenderResources& resources, RenderCommandSession& comman
         // The noise model the chroma denoise measured from this image (on the GPU: readable once the submission above has finished).
         const auto noise = resources.postDemosaic().lastMeasuredNoise();
         __android_log_print(ANDROID_LOG_INFO, "RawrCamNative",
-                            "DENOISE_CHROMA_MEASURED requestId=%llu merged=%d valid=%d a=%.4g b=%.4g level=%.3f shading=%d dims=%ux%u",
+                            "DENOISE_CHROMA_MEASURED requestId=%llu merged=%d valid=%d a=%.4g b=%.4g level=%.3f shading=%d dims=%ux%u "
+                            "b/a=%.3g bmax=%.3g capped=%d",
                             static_cast<unsigned long long>(rendered.requestId), rendered.chromaMerged ? 1 : 0,
                             noise.valid ? 1 : 0, noise.a, noise.b, noise.levelScale, rendered.lensShading.valid() ? 1 : 0,
-                            rendered.width, rendered.height);
+                            rendered.width, rendered.height, noise.a > 0.0f ? noise.b / noise.a : 0.0f, noise.bMax,
+                            noise.valid && noise.bMax > 0.0f && noise.b >= 0.999f * noise.bMax * noise.a ? 1 : 0);
     }
 }
 // RawTherapee capture sharpening on the demosaiced pre-WB image, in place,
@@ -104,6 +114,58 @@ void recordPostDemosaic(RenderResources& resources, RenderCommandSession& comman
 // the viewfinder keeps the GPU; a last submission bounds the stage and makes
 // the GPU-chosen radius/contrast readable for the log.
 constexpr uint32_t kCaptureSharpenBandRows = 16;
+// Experimental fine-detail stage in the same slot (capture_sharpening/FineDetail.h). Its noise gate needs this image's
+// noise before anything changes it: the chroma denoise's tile statistics are recorded and fitted first (one short
+// submission), with the lens-shading map the image carries. Without a usable model the stage is skipped (the noise
+// gate is what keeps it off flat areas). The image barrier is the caller's.
+void recordFineDetail(RenderResources& resources, RenderCommandSession& commands, const RenderedStillContext& rendered,
+                      VkImage sourceImage, VkImageView sourceView, const RenderResources::Diagnostic& emit) {
+    const auto begin = std::chrono::steady_clock::now();
+    resources.ensureFineDetail();
+    const auto shading = rendered.lensShading.view();
+    const bool merged = rendered.mergedInput || rendered.chromaMerged;
+    resources.noiseProbe().record(commands.command(), sourceView, rendered.width, rendered.height);
+    commands.submitAndRestart("fine-detail-noise");
+    const raw_denoise::NoiseEstimate noise = resources.noiseProbe().fit(shading, merged);
+    const float strength = develop::captureSharpenFineDetailStrength(rendered.captureSharpenIterations);
+    bool recorded = false;
+    auto& fine = resources.fineDetail();
+    if (noise.valid) {
+        rawr::capsharp::FineDetailInfo info{};
+        info.commandBuffer = commands.command();
+        info.width = rendered.width;
+        info.height = rendered.height;
+        info.image = sourceImage;
+        info.view = sourceView;
+        for (int c = 0; c < 3; ++c) info.whiteBalance[c] = rendered.whiteBalanceRgb[c];
+        info.strength = strength;
+        info.noiseA = noise.a;
+        info.noiseB = noise.b;
+        if (shading.valid()) {
+            info.shading.gains = shading.gains;
+            info.shading.width = shading.width;
+            info.shading.height = shading.height;
+        }
+        recorded = fine.record(info);
+        if (recorded) commands.submitAndRestart("capture-sharpen");
+    }
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
+    const auto g4 = [](float v) {
+        char text[32];
+        std::snprintf(text, sizeof text, "%.4g", double(v));
+        return std::string(text);
+    };
+    // Logged directly: capture-side renderers run without a diagnostic sink.
+    const std::string line = "CAPTURE_SHARPENING requestId=" + std::to_string(rendered.requestId) +
+         " method=fine_detail strength=" + g4(strength) + " recorded=" + (recorded ? "1" : "0") +
+         " noiseValid=" + (noise.valid ? "1" : "0") + " noiseA=" + g4(noise.a) +
+         " noiseB=" + g4(noise.b) + " merged=" + (merged ? "1" : "0") +
+         " shading=" + (shading.valid() ? "1" : "0") + " strips=" + std::to_string(fine.lastStripCount()) +
+         " dims=" + std::to_string(rendered.width) + "x" + std::to_string(rendered.height) +
+         " scratchBytes=" + std::to_string(fine.scratchBytes()) + " wallMs=" + std::to_string(ms);
+    __android_log_print(ANDROID_LOG_INFO, "RawrCamNative", "%s", line.c_str());
+    emit(line);
+}
 void recordCaptureSharpening(RenderResources& resources, RenderCommandSession& commands,
                              const RenderedStillContext& rendered, VkImage sourceImage, VkImageView sourceView,
                              VkImageView clipStateView, const RenderResources::Diagnostic& emit) {
@@ -126,6 +188,10 @@ void recordCaptureSharpening(RenderResources& resources, RenderCommandSession& c
     written.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     vkCmdPipelineBarrier(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                          0, 0, nullptr, 0, nullptr, 1, &written);
+    if (rendered.captureSharpenFineDetail) {
+        recordFineDetail(resources, commands, rendered, sourceImage, sourceView, emit);
+        return;
+    }
     rawr::capsharp::RecordInfo info{};
     info.commandBuffer = commands.command();
     info.width = rendered.width;
@@ -160,12 +226,15 @@ void recordCaptureSharpening(RenderResources& resources, RenderCommandSession& c
     __android_log_print(ANDROID_LOG_INFO, "RawrCamNative", "%s", line.c_str());
     emit(line);
 }
-void closeSpareTimings(RenderCommandSession& commands) {
+void closeSpareTimings(RenderCommandSession& commands, bool lookStageTimed) {
     // Timing slots 12-15 have no stage owner: close them as adjacent 0ms
     // pairs so the fixed 0-16 fetch never wedges on unwritten queries.
     if (!commands.timingPool()) return;
-    for (uint32_t i : {12u, 13u, 14u, 15u})
+    // With the look engine slots 12-13 time its Local tone + Dehaze stage instead.
+    for (uint32_t i : {12u, 13u, 14u, 15u}) {
+        if (lookStageTimed && i < 14u) continue;
         vkCmdWriteTimestamp(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, commands.timingPool(), i);
+    }
 }
 // Local tone mapping (exposure fusion): a regional gain applied in
 // place to the scene-linear images every later stage reads (tone/film read
@@ -206,6 +275,45 @@ void recordLocalTone(RenderResources& resources, RenderCommandSession& commands,
          " recorded=" + (recorded ? "1" : "0"));
 }
 
+// Look engine: the look's Dynamic Range stage (dehaze + local Laplacian) in fusion's place, on the same images
+// (the gain map's HDR tap and the SDR copy tone/film read), from the capture's own look (recipe "lookControls"),
+// so a re-develop renders the same. Two submissions: the statistics are read on the host to plan the filter.
+void recordDynamicRange(RenderResources& resources, RenderCommandSession& commands,
+                        const RenderedStillContext& rendered, const RenderResources::Diagnostic& emit) {
+    if (!rendered.look) return;
+    const auto dr = tonemap_integration::decodeDynamicRange(*rendered.look);
+    if (!dr.active()) return;
+    const auto begin = std::chrono::steady_clock::now();
+    resources.ensureDynamicRange();
+    DynamicRangeTargets targets{};
+    targets.width = rendered.width;
+    targets.height = rendered.height;
+    const VkImage hdr = resources.postDemosaic().outputImage(), sdr = resources.postDemosaic().sdrOutputImage();
+    targets.first = {hdr, resources.postDemosaic().outputView()};
+    if (sdr != VK_NULL_HANDLE && sdr != hdr) targets.second = {sdr, resources.postDemosaic().sdrOutputView()};
+    const auto luma = dynamicRangeLuma(rendered.cameraToWorkingColumnMajor,
+                                       rendered.tonemapParams.aePostGain * std::exp2(rendered.tonemapParams.exposureEV));
+    auto& stage = resources.dynamicRange();
+    const auto r = stage.recordStill(
+        commands.command(),
+        [&] {
+            commands.submitAndRestart("dynamic-range");
+            return commands.command();
+        },
+        targets, luma, dr);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
+    emit("DYNAMIC_RANGE requestId=" + std::to_string(rendered.requestId) + " target=" + std::to_string(dr.target) +
+         " shadows=" + std::to_string(dr.shadows) + " highlights=" + std::to_string(dr.highlights) +
+         " detail=" + std::to_string(dr.detail) + " dehaze=" + std::to_string(dr.dehazeStrength) +
+         " distance=" + std::to_string(dr.dehazeDistance) + " lo=" + std::to_string(r.stats.lo) +
+         " hi=" + std::to_string(r.stats.hi) + " baseRange=" + std::to_string(r.stats.baseRange) +
+         " beta=" + std::to_string(r.plan.beta) + " anchors=" + std::to_string(r.plan.anchors) +
+         " targets=" + (targets.second.view ? "2" : "1") + " dehazed=" + (r.dehaze ? "1" : "0") +
+          " recorded=" + (r.applied ? "1" : "0") + " identity=" + (r.identity ? "1" : "0") + " scratchBytes=" + std::to_string(stage.deviceBytes()) +
+         " dims=" + std::to_string(rendered.width) + "x" + std::to_string(rendered.height) +
+         " wallMs=" + std::to_string(ms));
+}
+
 struct GainmapRecording {
     bool clipUsed;
     float clipBoost;
@@ -213,6 +321,7 @@ struct GainmapRecording {
 GainmapRecording recordGainmapAndReadback(RenderResources& resources, RenderCommandSession& commands,
                                           const RenderedStillContext& rendered, VkImage clipStateImage,
                                           VkImageView clipStateView, bool filmUsedGlow,
+                                          const std::optional<tonemap::TonemapRecordInfo>& deferredLookLut,
                                           const RenderResources::Diagnostic& emit) {
     // Cached for the GPU-timing log below (gri dies with its block).
     bool gainmapClipUsed = false;
@@ -333,13 +442,22 @@ GainmapRecording recordGainmapAndReadback(RenderResources& resources, RenderComm
         // less with more headroom instead of reverting to raw scene color.
         if (!rendered.filmEnabled && rawrcam::tonemap_integration::isAgxProfile(rendered.colorRenderProfile)) {
             const float headroom = std::exp2(rawrcam::color::UltraHdrParams{}.gainMapDisplayCap);
-            const auto toBase =
-                tonemap::color::linearGamutMatrix(tonemap::color::Gamut::SRgbRec709, tonemap::color::Gamut::Rec2020);
+            // The look engine's look runs in front of AgX, as in the SDR render, so the tap enters AgX from the look's
+            // linear space (Display P3 or sRGB, moved there below); without a look it enters from camera colour.
+            const bool lookInFront = resources.lookTable() && resources.lookStage();
+            const bool p3Tap = rendered.tonemapParams.outputSpace.gamut == tonemap::color::Gamut::DisplayP3;
+            const auto toBase = tonemap::color::linearGamutMatrix(
+                lookInFront && p3Tap ? tonemap::color::Gamut::DisplayP3 : tonemap::color::Gamut::SRgbRec709,
+                tonemap::color::Gamut::Rec2020);
             tonemap::color::Mat3 inputToBase{};
-            for (int r = 0; r < 3; ++r)
-                for (int c = 0; c < 3; ++c)
-                    for (int k = 0; k < 3; ++k)
-                        inputToBase[r * 3 + c] += toBase[r * 3 + k] * gri.params.hdrToLinearSrgbRowMajor[k * 3 + c];
+            if (lookInFront) {
+                inputToBase = toBase;
+            } else {
+                for (int r = 0; r < 3; ++r)
+                    for (int c = 0; c < 3; ++c)
+                        for (int k = 0; k < 3; ++k)
+                            inputToBase[r * 3 + c] += toBase[r * 3 + k] * gri.params.hdrToLinearSrgbRowMajor[k * 3 + c];
+            }
             const auto block =
                 tonemap::packAgxGpuBlock(tonemap::agxForHeadroom(rendered.tonemapParams.agx, headroom), inputToBase,
                                          headroom, rendered.tonemapParams.outputSpace.gamut);
@@ -348,9 +466,10 @@ GainmapRecording recordGainmapAndReadback(RenderResources& resources, RenderComm
             gri.params.agxTap = true;
             emit("STILL_GAINMAP_HDR_TAP tap=agx headroom=" + std::to_string(headroom));
         }
-        // Display P3 base: the SDR luminance is read in P3 coordinates, so bring the non-AgX HDR tap there too (the
-        // AgX tap already renders into P3 through its block).
-        if (rendered.tonemapParams.outputSpace.gamut == tonemap::color::Gamut::DisplayP3 && !gri.params.agxTap) {
+        // Display P3 base: the SDR luminance is read in P3 coordinates, so bring the HDR tap there too (an AgX tap with
+        // no look in front renders into P3 through its block; with a look it needs the P3 tap like the others).
+        const bool agxTapOwnsSpace = gri.params.agxTap && !(resources.lookTable() && resources.lookStage());
+        if (rendered.tonemapParams.outputSpace.gamut == tonemap::color::Gamut::DisplayP3 && !agxTapOwnsSpace) {
             const auto toP3 = tonemap::color::linearGamutMatrix(tonemap::color::Gamut::SRgbRec709,
                                                                 tonemap::color::Gamut::DisplayP3);
             float composed[9]{};
@@ -359,6 +478,41 @@ GainmapRecording recordGainmapAndReadback(RenderResources& resources, RenderComm
                     for (int k = 0; k < 3; ++k) composed[r * 3 + c] += toP3[r * 3 + k] * gri.params.hdrToLinearSrgbRowMajor[k * 3 + c];
             std::memcpy(gri.params.hdrToLinearSrgbRowMajor, composed, sizeof(composed));
         }
+        // Look engine: the SDR's look (after its grade, before the tonemap) goes on the HDR tap too, in the
+        // tap's linear space (Display P3 when the block above moved it there, else linear sRGB).
+        std::vector<float> lookTap;  // copied by record() below
+        if (!rendered.filmEnabled && resources.lookTable() && resources.lookStage()) {
+            const auto space = rendered.tonemapParams.outputSpace.gamut == tonemap::color::Gamut::DisplayP3
+                                   ? tonemap::color::Gamut::DisplayP3
+                                   : tonemap::color::Gamut::SRgbRec709;
+            lookTap = tonemap::look::packLookTap(
+                *resources.lookTable(), tonemap::color::linearGamutMatrix(space, tonemap::color::Gamut::DaVinciWideGamut),
+                tonemap::color::linearGamutMatrix(tonemap::color::Gamut::DaVinciWideGamut, space));
+            gri.params.lookTapData = lookTap.data();
+            gri.params.lookTapFloats = lookTap.size();
+            gri.params.lookStageData = resources.lookStage();
+            static_assert(sizeof(tonemap::look::LookPixelStageGpu) == gainmap::GainmapParams::kLookStageBytes);
+            gri.params.lookStageBytes = sizeof(tonemap::look::LookPixelStageGpu);
+            emit("STILL_GAINMAP_HDR_TAP tap=look table=" + std::to_string(resources.lookTable()->size) +
+                 " stage=" + (resources.lookStage()->flags[0] != 0u ? "1" : "0"));
+        }
+        // Sigmoid, filmic rgb, Custom curve and Profile curve: the tap goes through that tonemap rendered for the
+        // display headroom (white raised, tonemap/look/LookTonemap.h), so the map carries its highlight range.
+        std::vector<std::byte> tonemapTap;  // copied by record() below
+        if (!lookTap.empty() && rendered.look) {
+            const auto settings = rawrcam::tonemap_integration::decodeLook(*rendered.effectiveLook()).tonemapper;
+            if (settings.kind != tonemap::look::Tonemapper::None) {
+                const float headroom = std::exp2(rawrcam::color::UltraHdrParams{}.gainMapDisplayCap);
+                static_assert(tonemap::look::kTonemapperGpuBytes == gainmap::GainmapParams::kTonemapTapBytes);
+                tonemapTap = tonemap::look::packTonemapperHdr(settings, headroom);
+                gri.params.tonemapTapData = tonemapTap.data();
+                gri.params.tonemapTapBytes = tonemapTap.size();
+                gri.params.tonemapTapDisplayP3 =
+                    rendered.tonemapParams.outputSpace.gamut == tonemap::color::Gamut::DisplayP3;
+                emit("STILL_GAINMAP_HDR_TAP tap=tonemap kind=" + std::to_string(static_cast<int>(settings.kind)) +
+                     " headroom=" + std::to_string(headroom));
+            }
+        }
         if (filmUsedGlow) {
             emit("STILL_GAINMAP_HDR_TAP tap=film_glow_gain");
             __android_log_print(ANDROID_LOG_INFO, "RawrCamNative",
@@ -366,6 +520,24 @@ GainmapRecording recordGainmapAndReadback(RenderResources& resources, RenderComm
                                 (unsigned long long)rendered.requestId);
         }
         resources.gainmap().record(gri);
+        if (deferredLookLut) {
+            // The gain map has read the picture before the Look LUT; now put the Look LUT on it (the base JPEG
+            // and the fit stage below see the finished picture). The gain map's reads finish first (write after
+            // read), and its writes are visible to the stage below.
+            VkMemoryBarrier lutOrder{};
+            lutOrder.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            lutOrder.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            lutOrder.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            vkCmdPipelineBarrier(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &lutOrder, 0, nullptr, 0, nullptr);
+            tonemap::TonemapRecordInfo finalTone = *deferredLookLut;
+            finalTone.commandBuffer = commands.command();
+            finalTone.skipLookLut = false;
+            resources.tone().record(finalTone);
+            vkCmdPipelineBarrier(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &lutOrder, 0, nullptr, 0, nullptr);
+            emit("STILL_GAINMAP_ORDER ratio=before_look_lut");
+        }
         if (auto* fit = resources.gainMapFit())
             fit->record(commands.command(), resources.map().view, resources.output().view, rendered.width,
                         rendered.height, gri.params.writeHdrChromaticity, *rendered.gainMapFitParams);
@@ -544,10 +716,19 @@ RenderedStillCompletion executeStillRender(RenderResources& resources, RenderCom
             if (rendered.dcpProfile) {
                 resources.dcpStage().record(commands.command(), rendered.dcpProfile, rendered.sensorToLinearSrgb,
                     rendered.dcpWeight1, rendered.width, rendered.height,
-                    resources.postDemosaic().outputView(), resources.postDemosaic().sdrOutputView());
+                    resources.postDemosaic().outputView(), resources.postDemosaic().sdrOutputView(),
+                    !resources.lookEngine());
             }
-            closeSpareTimings(commands);
-            recordLocalTone(resources, commands, rendered, emit);
+            closeSpareTimings(commands, resources.lookEngine());
+            // The look engine replaces exposure fusion with the look's Dynamic Range stage.
+            if (resources.lookEngine()) {
+                if (commands.timingPool())
+                    vkCmdWriteTimestamp(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, commands.timingPool(), 12);
+                recordDynamicRange(resources, commands, rendered, emit);
+                if (commands.timingPool())
+                    vkCmdWriteTimestamp(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, commands.timingPool(), 13);
+            } else
+                recordLocalTone(resources, commands, rendered, emit);
         } else if (commands.timingPool()) {
             // Skipped stages still own valid adjacent zero-duration timestamp pairs.
             for (uint32_t i : {0u,1u,2u,3u,4u,5u,10u,11u,12u,13u,14u,15u,16u,17u})
@@ -588,7 +769,8 @@ RenderedStillCompletion executeStillRender(RenderResources& resources, RenderCom
 
         emit("STILL_RENDER_STAGE gainmap");
         const auto gainmap =
-            recordGainmapAndReadback(resources, commands, rendered, clipStateImage, clipStateView, filmUsedGlow, emit);
+            recordGainmapAndReadback(resources, commands, rendered, clipStateImage, clipStateView, filmUsedGlow,
+                                     film.deferredLookLut, emit);
         const auto tSubmit = std::chrono::steady_clock::now();
         commands.finish(rendered.requestId);
         __android_log_print(ANDROID_LOG_INFO, "RawrCamNative", "STILL_RENDER_FENCE_DONE requestId=%llu",

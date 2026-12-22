@@ -1,0 +1,45 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// F x F box average of the full-size image (trailing rows / columns dropped), in the
+// estimate's scale; w = min(r, g, b) for the dark channel. The workgroup reads its 4 x 4 block of
+// outputs' pixels cooperatively (adjacent invocations read adjacent texels, one texel each pass), then
+// each output's invocation sums its F x F block from shared memory in the same order as a direct loop
+// (dy outer, dx inner), so the result is bit-identical to summing the texels one by one.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(binding = 5, rgba16f) uniform readonly image2D image;
+#include "dhz_common.glsl"
+
+const int OUT = 8;                 // outputs per workgroup side
+const int MAXF = 4;                // factors above this use the direct loop
+shared vec3 tile[OUT * MAXF][OUT * MAXF];  // 32 x 32 texels
+
+void main() {
+    int f = int(pc.factor);
+    ivec2 base = ivec2(gl_WorkGroupID.xy) * OUT;  // first output of this workgroup
+    ivec2 o = base + ivec2(gl_LocalInvocationID.xy);
+    if (f > MAXF) {
+        o = ivec2(gl_GlobalInvocationID.xy);
+        if (o.x >= int(pc.lw) || o.y >= int(pc.lh)) return;
+        vec3 s = vec3(0.0);
+        for (int dy = 0; dy < f; ++dy)
+            for (int dx = 0; dx < f; ++dx) s += imageLoad(image, o * f + ivec2(dx, dy)).rgb;
+        s *= pc.invExposure / float(f * f);
+        V[uint(o.y) * pc.lw + uint(o.x)] = vec4(s, min(s.r, min(s.g, s.b)));
+        return;
+    }
+    ivec2 lid = ivec2(gl_LocalInvocationID.xy);
+    ivec2 texels = ivec2(OUT * f);  // tile edge in use
+    ivec2 limit = ivec2(pc.lw, pc.lh) * f;
+    for (int ty = lid.y; ty < texels.y; ty += 16)
+        for (int tx = lid.x; tx < texels.x; tx += 16) {
+            ivec2 t = base * f + ivec2(tx, ty);
+            tile[ty][tx] = t.x < limit.x && t.y < limit.y ? imageLoad(image, t).rgb : vec3(0.0);
+        }
+    barrier();
+    if (lid.x >= OUT || lid.y >= OUT || o.x >= int(pc.lw) || o.y >= int(pc.lh)) return;
+    vec3 s = vec3(0.0);
+    for (int dy = 0; dy < f; ++dy)
+        for (int dx = 0; dx < f; ++dx) s += tile[lid.y * f + dy][lid.x * f + dx];
+    s *= pc.invExposure / float(f * f);
+    V[uint(o.y) * pc.lw + uint(o.x)] = vec4(s, min(s.r, min(s.g, s.b)));
+}

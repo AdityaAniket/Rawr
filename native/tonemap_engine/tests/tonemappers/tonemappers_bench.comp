@@ -1,0 +1,114 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Timing kernel for the tone mappers (bench_tonemappers.cpp): one tone pass the way the render runs it, on a
+// 2048 x 1536 frame: half-float AP1 pixel in, tone mapper, optional screen fit, sRGB encode, optional Look LUT,
+// 8-bit pixel out. Same workgroup as tonemap.comp.
+//   MODE 0: no tone mapper (copy + encode), 1 sigmoid, 2 filmic rgb, 3 custom curve (base curve), 4 profile curve,
+//        5 baked tone table (DWG / DI encode + tetrahedral lookup, lutSize^3), the cost of any baked tonemap.
+//   FIT 1: screen fit after the tone mapper (cost stand-in: the Yrg gamut check + output-gamut chroma limit of
+//        darktable's gamut_mapping, as filmic.glsl runs it; filmic carries its own, so FIT adds a second one).
+//   LOOK 1: a 33^3 Look LUT on the encoded result.
+layout(local_size_x = 8, local_size_y = 16) in;
+layout(constant_id = 0) const uint MODE = 0u;
+layout(constant_id = 1) const uint FIT = 0u;
+layout(constant_id = 2) const uint LOOK = 0u;
+
+#include "../../shaders/tonemappers/sigmoid.glsl"
+#include "../../shaders/tonemappers/gamut_mapping.glsl"
+#include "../../shaders/tonemappers/filmic.glsl"
+#include "../../shaders/tonemappers/basecurve.glsl"
+#include "../../shaders/tonemappers/profilecurve.glsl"
+
+layout(std430, binding = 0) readonly buffer In { uvec2 inPx[]; };
+layout(std430, binding = 1) writeonly buffer Out { uint outPx[]; };
+layout(std140, binding = 2) readonly buffer SigmoidParams { RawrSigmoid sigmoid; } prmSigmoid;
+layout(std140, binding = 2) readonly buffer FilmicParams { RawrFilmic filmic; } prmFilmic;
+layout(std140, binding = 2) readonly buffer BaseCurveParams { RawrBaseCurve baseCurve; } prmBaseCurve;
+layout(std430, binding = 2) readonly buffer ProfileCurveParams { RawrProfileCurve profileCurve; } prmProfileCurve;
+#define RAWR_BASECURVE prmBaseCurve.baseCurve
+#include "../../shaders/tonemappers/basecurve.glsl"
+#define RAWR_PROFILECURVE prmProfileCurve.profileCurve
+#include "../../shaders/tonemappers/profilecurve.glsl"
+// fit matrices (Rec.2020 -> LMS, LMS -> sRGB, sRGB -> LMS) as 3 mat4, then the tone table, then the Look LUT
+layout(std430, binding = 3) readonly buffer Lut { mat4 fitM[3]; vec4 lut[]; };
+layout(push_constant) uniform PC { uint width, height, lutSize, lookBase; } pc;
+
+// Gamut matrices: rounded values, enough for timing (this kernel is never compared for accuracy).
+const mat3 AP1_TO_REC2020 = mat3(1.0258246, -0.0022344, -0.0050102, -0.0200319, 1.0045865, -0.0252901, -0.0057927,
+                                 -0.0023521, 1.0303003);
+const mat3 AP1_TO_DWG = mat3(0.7413, 0.0185, 0.0170, 0.2010, 0.9286, 0.0910, 0.0577, 0.0529, 0.8920);
+const mat3 REC2020_TO_SRGB = mat3(1.6604910, -0.1245505, -0.0181508, -0.5876411, 1.1328999, -0.1005789, -0.0728499,
+                                  -0.0083494, 1.1187297);
+
+vec3 fetch(uint base, uint n, ivec3 p) { return lut[base + uint(p.x) + n * (uint(p.y) + n * uint(p.z))].rgb; }
+vec3 tetra(uint base, uint nu, vec3 v) {
+    int n = int(nu);
+    vec3 z = clamp(v, 0.0, 1.0) * float(n - 1);
+    ivec3 i0 = ivec3(floor(z));
+    ivec3 i1 = min(i0 + ivec3(1), ivec3(n - 1));
+    vec3 f = z - vec3(i0);
+    vec3 c000 = fetch(base, nu, i0), c111 = fetch(base, nu, i1);
+    if (f.r >= f.g) {
+        if (f.g >= f.b) {
+            vec3 a = fetch(base, nu, ivec3(i1.x, i0.y, i0.z)), b = fetch(base, nu, ivec3(i1.x, i1.y, i0.z));
+            return c000 + f.r * (a - c000) + f.g * (b - a) + f.b * (c111 - b);
+        } else if (f.r >= f.b) {
+            vec3 a = fetch(base, nu, ivec3(i1.x, i0.y, i0.z)), b = fetch(base, nu, ivec3(i1.x, i0.y, i1.z));
+            return c000 + f.r * (a - c000) + f.b * (b - a) + f.g * (c111 - b);
+        } else {
+            vec3 a = fetch(base, nu, ivec3(i0.x, i0.y, i1.z)), b = fetch(base, nu, ivec3(i1.x, i0.y, i1.z));
+            return c000 + f.b * (a - c000) + f.r * (b - a) + f.g * (c111 - b);
+        }
+    } else {
+        if (f.b >= f.g) {
+            vec3 a = fetch(base, nu, ivec3(i0.x, i0.y, i1.z)), b = fetch(base, nu, ivec3(i0.x, i1.y, i1.z));
+            return c000 + f.b * (a - c000) + f.g * (b - a) + f.r * (c111 - b);
+        } else if (f.b >= f.r) {
+            vec3 a = fetch(base, nu, ivec3(i0.x, i1.y, i0.z)), b = fetch(base, nu, ivec3(i0.x, i1.y, i1.z));
+            return c000 + f.g * (a - c000) + f.b * (b - a) + f.r * (c111 - b);
+        } else {
+            vec3 a = fetch(base, nu, ivec3(i0.x, i1.y, i0.z)), b = fetch(base, nu, ivec3(i1.x, i1.y, i0.z));
+            return c000 + f.g * (a - c000) + f.r * (b - a) + f.b * (c111 - b);
+        }
+    }
+}
+vec3 diEncode(vec3 x) {  // DaVinci Intermediate
+    vec3 lo = x * 10.44426855;
+    vec3 hi = (log2(x + 0.0075) + 7.0) * 0.07329248;
+    return mix(hi, lo, lessThanEqual(x, vec3(0.00262409)));
+}
+vec3 screenFit(vec3 rgb) {  // gamut_mapping cost stand-in (see header)
+    mat3 toLms = mat3(fitM[0]), lmsToOut = mat3(fitM[1]), outToLms = mat3(fitM[2]);
+    vec4 ych = rawrGamutCheckYrg(rawrLmsToYch(toLms * rgb));
+    vec3 bright = lmsToOut * rawrYchToLms(ych);
+    bright += vec3(max(-min(min(bright.r, bright.g), bright.b), 0.0));
+    vec4 b = rawrLmsToYch(outToLms * bright);
+    float Y = clamp((ych.x + b.x) / 2.0, 0.0, 1.0);
+    float chroma = min(ych.y, rawrYchMaxChroma(lmsToOut, 1.0, Y, ych.z, ych.w));
+    return clamp(lmsToOut * rawrYchToLms(vec4(Y, chroma, ych.zw)), 0.0, 1.0);  // linear sRGB
+}
+vec3 oetf(vec3 x) {
+    x = clamp(x, 0.0, 1.0);
+    return mix(1.055 * pow(x, vec3(1.0 / 2.4)) - 0.055, 12.92 * x, lessThanEqual(x, vec3(0.0031308)));
+}
+
+void main() {
+    uvec2 p = gl_GlobalInvocationID.xy;
+    if (p.x >= pc.width || p.y >= pc.height) return;
+    uint i = p.y * pc.width + p.x;
+    uvec2 h = inPx[i];
+    vec3 ap1 = vec3(unpackHalf2x16(h.x), unpackHalf2x16(h.y).x);
+    vec3 rec2020;
+    if (MODE == 5u) rec2020 = tetra(0u, pc.lutSize, diEncode(AP1_TO_DWG * ap1));
+    else {
+        rec2020 = AP1_TO_REC2020 * ap1;
+        if (MODE == 1u) rec2020 = rawrSigmoidRender(prmSigmoid.sigmoid, rec2020);
+        else if (MODE == 2u) rec2020 = rawrFilmicRender(prmFilmic.filmic, rec2020);
+        else if (MODE == 3u) rec2020 = rawrBaseCurveRender(rec2020);
+        else if (MODE == 4u) rec2020 = rawrProfileCurveRender(rec2020);
+    }
+    vec3 srgbLinear = FIT == 1u ? screenFit(rec2020) : REC2020_TO_SRGB * rec2020;
+    vec3 encoded = oetf(srgbLinear);
+    if (LOOK == 1u) encoded = tetra(pc.lookBase, 33u, encoded);
+    outPx[i] = packUnorm4x8(vec4(encoded, 1.0));
+}

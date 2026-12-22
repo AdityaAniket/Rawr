@@ -93,6 +93,8 @@ static void writeFixture(const std::string& path, bool subIfd = false, bool baye
     raw.as_shot_neutral[2] = 0.5;
     raw.calibration_illuminant1 = 21;
     raw.calibration_illuminant2 = 17;
+    raw.noise_profile_count = 6;
+    for (int i = 0; i < 6; ++i) raw.noise_profile[i] = double(i + 1);
     tinydng_cfa cfa{};
     cfa.present = 1;
     cfa.pattern_dim[0] = cfa.pattern_dim[1] = 2;
@@ -124,6 +126,45 @@ static void writeFixture(const std::string& path, bool subIfd = false, bool baye
     if (!output) throw std::runtime_error("Cannot write DNG fixture");
 }
 
+// Adds BlackLevelDeltaV (one value per row) and BlackLevelDeltaH (one per column) to the root IFD, as DNGs converted from
+// some cameras record their black level (BlackLevel itself is then zero or absent).
+static void addBlackDeltas(std::vector<uint8_t>& bytes, const std::vector<int>& perRow, const std::vector<int>& perColumn) {
+    using Entry = std::array<uint8_t, 12>;
+    const auto offset = littleEndian(bytes.data() + 4, 4);
+    const auto count = littleEndian(bytes.data() + offset, 2);
+    std::vector<Entry> entries(count);
+    for (uint32_t index = 0; index < count; ++index)
+        std::copy_n(bytes.data() + offset + 2 + index * 12, 12, entries[index].begin());
+    const auto next = littleEndian(bytes.data() + offset + 2 + count * 12, 4);
+    const auto store = [&](uint32_t tag, const std::vector<int>& values) {
+        if (bytes.size() % 2) bytes.push_back(0);
+        const auto at = uint32_t(bytes.size());
+        for (int value : values) {
+            append(bytes, uint32_t(value), 4);  // SRATIONAL numerator
+            append(bytes, 1, 4);                // denominator
+        }
+        std::vector<uint8_t> raw;
+        append(raw, tag, 2);
+        append(raw, 10, 2);
+        append(raw, uint32_t(values.size()), 4);
+        append(raw, at, 4);
+        Entry entry;
+        std::copy(raw.begin(), raw.end(), entry.begin());
+        entries.push_back(entry);
+    };
+    store(50715, perColumn);
+    store(50716, perRow);
+    std::sort(entries.begin(), entries.end(), [](const Entry& left, const Entry& right) {
+        return littleEndian(left.data(), 2) < littleEndian(right.data(), 2);
+    });
+    if (bytes.size() % 2) bytes.push_back(0);
+    const auto ifd = uint32_t(bytes.size());
+    append(bytes, uint32_t(entries.size()), 2);
+    for (const auto& entry : entries) bytes.insert(bytes.end(), entry.begin(), entry.end());
+    append(bytes, next, 4);
+    for (size_t index = 0; index < 4; ++index) bytes[4 + index] = uint8_t(ifd >> (8 * index));
+}
+
 static bool rejected(const std::string& path) {
     try {
         rawrcam::renderer::DngSource source(path);
@@ -148,6 +189,8 @@ int main() {
     rawrcam::renderer::DngSource root(path);
     CHECK(root.read(0, 0, 32, 32) == std::vector<uint16_t>(32 * 32, 1000));
     CHECK(root.wb == (std::array<float, 3>{1, 1, 2}));
+    CHECK(root.noiseProfileCount == 8);
+    CHECK(root.noiseProfile == (std::array<double, 8>{1, 2, 3, 4, 3, 4, 5, 6}));
     const auto subIfdPath = directory + "/subifd.dng";
     writeFixture(subIfdPath, true);
     try {
@@ -166,6 +209,25 @@ int main() {
     CHECK(rejected(unsupportedPath));
     writeFixture(unsupportedPath, true, true, false);
     CHECK(rejected(unsupportedPath));
+    // Per-row and per-column black offsets join the black level: even rows 126 and odd rows 130, even columns 2 and odd columns 4.
+    const auto deltaPath = directory + "/delta.dng";
+    writeFixture(deltaPath);
+    {
+        std::ifstream input(deltaPath, std::ios::binary);
+        std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+        std::vector<int> rows(32), columns(32);
+        for (int index = 0; index < 32; ++index) {
+            rows[index] = index % 2 ? 130 : 126;
+            columns[index] = index % 2 ? 4 : 2;
+        }
+        addBlackDeltas(bytes, rows, columns);
+        std::ofstream output(deltaPath, std::ios::binary);
+        output.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+        CHECK(bool(output));
+    }
+    rawrcam::renderer::DngSource withDeltas(deltaPath);
+    CHECK(withDeltas.black[0] == 128 && withDeltas.black[1] == 130 && withDeltas.black[2] == 132 && withDeltas.black[3] == 134);
+    CHECK(root.black[0] == 0 && root.black[3] == 0);
     std::puts("renderer_dng_source_test ok");
     return 0;
 }

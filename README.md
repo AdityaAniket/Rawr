@@ -6,7 +6,7 @@
 
 > **Rawr 17U - unofficial modified version of Rawr.**
 > Based on Rawr 0.5.2 by adityawarmanfw (GPL-3.0-only, see `NOTICE` and `LICENSE`), synced with its main
-> branch up to #204 (its capture elements UI, #188 and #193, is the Original layout):
+> branch up to #227 (its capture elements UI, #188 and #193, is the Original layout):
 > [github.com/adityawarmanfw/rawr](https://github.com/adityawarmanfw/rawr)
 >
 > Modified by Paulo Gonçalves ([@utalpt](https://github.com/utalpt)), November 2026. Not affiliated with
@@ -55,7 +55,7 @@
 
 Everything the fork adds, kept here also once Ed has taken it into Rawr: those items say *(Already in
 Rawr: Ed's #N)*, with the pull request it came in. Entry by entry, with how each was checked:
-[CHANGELOG.md](CHANGELOG.md). Synced with Ed's main up to #216 (14 Dec 2026; his capture elements UI, #188 and #193, is the Original layout; his #209-#213 took in this fork's own changes). Where each feature lives in the code,
+[CHANGELOG.md](CHANGELOG.md). Synced with Ed's main up to #227 (18 Dec 2026; his capture elements UI, #188 and #193, is the Original layout; his #209-#213 took in this fork's own changes, and his #225 is MEM in his screen, built on this fork's). Where each feature lives in the code,
 its commits and whether it is generic or 17U-only: [Porting notes](#porting-notes-for-ed-and-other-forks).
 
 **Photo: 50 and 200 MP**
@@ -78,6 +78,10 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   ignoreLostCompanion workaround.)*
 - **Focus after a 1x 50 MP single frame:** the lens is held at its distance for a few frames after the
   still, so the viewfinder no longer jumps. *(Already in Rawr: Ed's #141.)*
+- **A press during a lens switch is not lost:** the shutter pressed while the camera is still switching lenses
+  waits for the new lens (up to 3 s) and takes the photo (it was taken on the closing camera and lost); that first
+  photo is a single frame. A 50 MP photo taken before the new lens has its exposure waits for it (up to 2 s) instead
+  of being dropped.
 - **HDR+ Bracketed** (Settings > Photo > Multiframe > Merge Algorithm, off by default): Ed's merge, which he removed
   from his main earlier, brought back and reworked by Steve (his v26 patch) on top of Ed's HDR+ Quality: a burst
   exposed darker so bright areas do not clip, brightened back, plus frames right after the shutter (brighter ones for
@@ -86,8 +90,9 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
 - **Photo aspect ratios:** 3:2 (35 mm), 5:4, 1:1, 16:9, 2.39:1 Scope and XPan 65:24, from the picker in
   the top bar. The JPEG and its gain map are cropped, the DNG stays full; 3:2 and 16:9 fill the screen width
   in the viewfinder, like 16:9 video. *(Already in Rawr: Ed's #201.)*
-- **Digital zoom:** pinch the viewfinder for up to 16x on the lens in use (Settings > Viewfinder & controls > Pinch to
-  zoom), each lens with its own zoom. The JPEG is the zoomed area; the DNG stays the whole frame with the zoom in its
+- **Digital zoom:** pinch the viewfinder for up to 16x on the lens in use (Settings > Display & Control > Pinch to
+  zoom), each lens with its own zoom. The JPEG is the zoomed area (its Ultra HDR gain map resized without false
+  colour in clipped highlights, after apos-fandango's fix in his Rawr X14U); the DNG stays the whole frame with the zoom in its
   EXIF. In HEVC and APV video the zoom set before recording is recorded (not in RAW video, not with gyro
   stabilisation); with **Pinch while recording** (Settings > Display & Control, in testing) the recording follows
   the pinch too, without gyro stabilisation (at 4K60 a few frames can drop when the zoom leaves 1x: 27 of 660 in our
@@ -110,14 +115,26 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   app and feedback; tested on xiaomi.eu builds 309 and 312 only - on other builds, HyperOS 4 among them, it may not
   work): a **1x LOFIC** lens (Settings > Photo > Capture > LOFIC Lens, off by default) whose photo merges
   the LOFIC Long and Short of one frame into a 16-bit DNG and a JPEG through the Renderer, and a separate **LOFIC
-  Camera** screen with his three setups. In Auto the photo takes its own exposure for the two readouts: shutter
-  until the Short's highlights sit 0.75 EV under its clip, ISO above 50 only when the shutter is at its limit, and
-  that limit from the gyroscope (up to 1/8 s when the phone is still, the camera's own when it is moving). A photo
+  Camera** screen with his three setups. **Auto exposure** by Anton Tretiakov (PR #19, in testing): on the
+  **1x LOFIC** lens, Rawr AE meters the viewfinder at Long white so continuous AF can see detail on bright
+  subjects. At the shutter the LOFIC solver uses both readouts. Auto and I use the same Slowest Shutter limit as
+  1x DCG (1/15 s by default); the gyroscope picks the steadiest frame.
+  The solver aims 0.65 EV below Short clipping, shortening the scene-key shutter by up to two stops in Matrix,
+  Centre and Average (up to five stops in Highlight) in Auto and I, and chooses analog ISO by weighing shadow noise
+  against the cost of moving detail from Long to Short. S keeps the selected shutter time, I keeps the selected ISO,
+  and Spot metering uses the viewfinder exposure. Each switched frame must match its own capture request
+  and sensor result before it can enter the stack. In the first seconds after opening the camera or switching to
+  this lens the viewfinder's exposure is still settling, and a photo without a tap can focus short of a bright
+  subject: wait a few seconds or tap to focus. The DNG
+  adjustment accounts for the difference between the captured exposure and the displayed brightness. A photo
   is four consecutive pairs stacked onto the steadiest one, the Long and the Short with the same alignment, averaged
   only where they agree within the noise (less noise in smooth areas, no ghosts, detail untouched). The viewfinder shows the Long and the Short merged, so highlights above
   the Long's clip keep their colour. Noise model, merge gain and merge band from measurements on the 17U. The DNG
-  is 16-bit float by default in Anton's layout (black 8, white 64000, finer steps in the shadows than integers);
-  with Settings "LOFIC DNG as 16-bit float" off it follows the layout Ed specified, 16-bit integers with black 1024
+  is 16-bit float by default in Anton's layout (black 8, full scale 64000). For dim frames above +6 EV
+  BaselineExposure, Rawr can lower the declared white by up to three unused stops to avoid posterization
+  in Lightroom Mobile. It checks the brightest stored sample and adjusts BaselineExposure and NoiseProfile
+  together, preserving the pixel data. The Renderer carries gain above 64× into render exposure.
+  With Settings "LOFIC DNG as 16-bit float" off it follows the layout Ed specified, 16-bit integers with black 1024
   and white 65535. Both keep the noise under black and have lens shading corrected in their values. **Second
   phase** by Anton Tretiakov (@designation-zero, PR #17, in testing): where a colour clips in the Long, it is rebuilt
   from the colours still clean in the Long instead of the noisier Short, with a merge ramp that follows the noise;
@@ -125,8 +142,11 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   counts the frames stacked. In Anton's measurements on the 17U at ISO 797, the green's noise in the band where
   the Long clips went from 546-1061 to 248-263 Long DN. While a photo is taken the viewfinder keeps its brightness
   (no flash or flicker), and the camera's exposure stepping on this lens is smoothed over about a second. The JPEG
-  is exposed as the camera metered the shot plus 1.1 EV, with less shadow lift, a lighter denoise and the camera's
-  capture sharpening (in testing); it is named RAWR_<time>_LOFIC_R.jpg.
+  is exposed as the camera metered the shot plus 1.1 EV, with lighter denoise and the camera's capture
+  sharpening (in testing). The 1x LOFIC lens starts with its own AgX Blender Base look. Both LOFIC cameras use
+  that lens's photo profile and Photo Dynamic Range settings at shutter press (Off, Global or Local). The
+  Renderer fits the unedited Black and White EV of built-in AgX looks to each merged DNG. The JPEG is named
+  RAWR_<time>_LOFIC_R.jpg.
 - **Long exposure up to 120 s** (Settings > Lenses > a lens > Advanced; 25 s before; asked for by dvrn.drmz): the 17U takes 30, 60 and 120 s
   in full. The countdown ends with the photo (the 17U reports a frame's start when it ends, so the countdown ran
   about 25 s past a 30 s photo), and the notification reads "Taking photos" while the exposure runs.
@@ -141,6 +161,16 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   scene comes out a little brighter than the viewfinder, more when the viewfinder's exposure was at its limit. The
   shutter is a stop square during a run and the screen dims; ASTRO moves to the 1x with focus at infinity. Checked
   on the 17U: 4 frames of 8 s at ISO 640 in a dark room.
+- **NIGHT > STAR TRAILS** (in testing; from apos-fandango's Rawr X14U and this fork): from apos-fandango (release
+  x14u-2026.12.19), the whole star trails engine and its session - 10 s frames added one by one to a running combine
+  (brightness from every frame, colour from the frame where a star was brightest), frames put back in place by the
+  ground, smeared frames left out, planes, satellites and hot pixels taken out - and the sky measured at the press
+  (his night probe and trails plan). From this fork: the session on this fork's photo path; ISO from 800 in a dark
+  sky down to 50 for a city sky, then shorter frames; TIME 10, 20, 30 min, 1 h or until stopped, with the run's real
+  length shown (each frame takes about 1.8 s more to save); the trails building on the picture; the 1x at infinity;
+  OIS off for the run; the frames as DNGs in Documents/Rawr Night, out of the galleries. On the 17U, under street
+  lights: 60 x 10 s with none rejected; the sky probe then picked ISO 80 (sky at 3% of white in the RAW, 35% at ISO
+  800). A fine zigzag in the trails was seen once on the 17U and is not settled yet.
 - **LONG** (in testing; from apos-fandango's Rawr X14U: his CPU stacker, native/astro_stack, and his Smooth /
   Light trails plans): long exposure as its own tab. EFFECT: SMOOTH averages the frames (moving water, clouds and
   crowds blur), TRAILS keeps the brightest of each frame (light and star trails); LENGTH sets how long. In daylight
@@ -148,14 +178,17 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   always, frames of 1/4 s to 4 s on a tripod; TRAILS in a bright scene says TOO BRIGHT. Clipped highlights fade
   into the average (this fork). On the 17U: SMOOTH handheld, 30 frames of 1/18 s stacked in 3.5 s.
 - **DRIVE key** (Photo; the modes after apos-fandango's Rawr X14U, which has a burst, a timed burst and bracketing of
-  its own, in its Burst mode): SINGLE, BURST, INTERVAL and BRACKET in one key, each with its settings in a row across
-  the picture. Here BURST and INTERVAL are recorded through the RAW video's writer instead.
+  its own, in its Burst mode): SINGLE, BURST, INTERVAL, BRACKET, DOUBLE and DIPTYCH in one key (a tray of six in
+  Studio), each with its settings in a row across the picture. Here BURST and INTERVAL are recorded through the RAW video's writer instead.
   **BURST** (in testing): a tap takes 10 to 300 RAW frames at 10, 15 or 30 fps into one .rraw file, so a burst is not
   bound by memory (on the 17U, 300 frames at 30 fps, every frame kept).
-  **INTERVAL** (in testing): one RAW frame every 1 to 60 s into one .rraw, for time-lapses. A long press on DRIVE
+  **INTERVAL** (in testing): one RAW frame every 1 to 60 s into one .rraw, for time-lapses, with its own FRAMES
+  count up to 600 or ∞, until the shutter is tapped again (600 and ∞ as in apos-fandango's TIMED BURST); a burst or
+  an interval stops by itself when less than 1 GB is free. A long press on DRIVE
   opens the **burst viewer** (this fork's, reading the .rraw): the frames as small pictures, SAVE
   DNG for one frame, and STACK (aligned and averaged) or TRAILS (lighten) over a range of up to 100 frames into one
-  16-bit DNG, with apos-fandango's stacker.
+  16-bit DNG, with apos-fandango's stacker. It also lists the RAW videos, to look at a frame, save it as a DNG or
+  stack a range; recordings deleted with a file manager are left out.
 - **BRACKET** (in testing; the idea from Oleg Seknin (Telegram); designed after apos-fandango's Rawr X14U bracketing: the
   frame and step choices, ISO held, the white balance held for the set and a ruler that slides the set; each photo
   an ordinary one here): a set of ordinary photos around the meter, 3 to
@@ -166,18 +199,49 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   (apos-fandango's StackJni and DNG converter additions): JPG (exposure fusion with deghosting), DNG (one linear
   16-bit DNG with the whole range, for raw editors), BOTH or OFF. On the 17U, 5 photos 2 EV apart: the JPEG in
   28.8 s, the DNG in 3.5 s with 4 EV more highlight room. Not on the 50 MP lenses.
+- **DOUBLE and DIPTYCH** (DRIVE): two presses, two ordinary photos, then a third made from their RAW. DOUBLE is a
+  double exposure (the mean of both, the first brought to the second's white balance, blown highlights kept white),
+  with the first photo as a ghost over the viewfinder while the second is framed; DIPTYCH puts the middle half of each
+  side by side with a thin black line between, the parts left out shaded while framing. The session follows
+  apos-fandango's STAR TRAILS session (from his Rawr X14U). Not on the 50 MP and 200 MP lenses. On the 17U the
+  combine took 47 ms.
+- **AUTO TRIGGER** (in testing; Photo; the TIMER key's menu or Settings > Display & Control): the shutter fires by
+  itself on **Motion** (part of the frame changes) or **Lightning** (the whole frame flashes brighter), each Low,
+  Medium or High. Each viewfinder RAW frame is read as a 16x12 grid with the exposure taken out and compared with a
+  slowly following background; a cell counts only past several times its own frame-to-frame noise; flickering,
+  clipped and near-black cells are left out; a light switched on or off restarts the background; it starts watching
+  3 s after it is armed, not in NIGHT or LONG. Lightning builds the photo on the frame that fired. On the 17U, every
+  hand pass fired in the last Motion rounds and a blind lowered and raised did not; 7 of 7 Lightning photos show
+  the flash. Not tried yet on a real thunderstorm.
+- **TIMER menu:** the TIMER key opens the self-timer (3, 5, 10 s) and AUTO TRIGGER, in Studio as two trays of keys.
 - **PANO** (in testing; from apos-fandango's Rawr X14U: his pano set, guide overlay and on-phone stitch with
   OpenCV): the fifth tab, Wide or 3x3; each frame takes itself when the phone holds still on the next place, and
   the phone stitches them into one JPEG beside the frames. On the 17U: a Wide set of about 180 degrees stitched
   into 10640 x 3170 with no visible seams; 3x3 not yet tested. OpenCV makes the APK about 76 MB.
-- **Hot pixels** (in testing; Tom's report on Telegram): bursts of frames of 1/8 s or longer (Rexture, HDR+, HDR+
+- **Hot pixels** (in testing; Tom's report on Telegram): bursts of frames of 1/30 s or longer (Rexture, HDR+, HDR+
   Bracketed) compare their first, middle and last frame for pixels far brighter than all their same-colour
   neighbours (a star moves between them, a hot pixel doesn't; one lit in two of the three counts, so flickering ones
   too), check the reference frame alone as well, and replace them in every frame before the merge; the 17U's camera
-  reports none. Single photos of 1/8 s or longer get the hot pixels the bursts found on that camera plus their own
+  reports none. Single photos of 1/30 s or longer get the hot pixels the bursts found on that camera plus their own
   (one pixel far above every neighbour, or two touching ones), in the JPEG only. On the 17U: 5293 found in a 4 x 8 s
   shot at ISO 640, about 80% fewer coloured dots in the JPEG; in a dark room at 1/4 s, ISO 800, no visible dots left
   in a single photo, Rexture and HDR+, two faint ones in HDR+ Bracketed, a charger's LEDs untouched.
+  Multi-frame photos also look for warm pixels, a few steps over black, which one frame's noise hides and the merge
+  showed as coloured dots: the burst's frames are averaged as the sensor gave them, checked on that mean, and
+  repaired in every frame before the merge (on the 17U, 3.2x, ISO 800, a dark room: Rexture at 1/4 s from about 38
+  coloured dots to 5).
+- **Photo frames** (BER Nard's request on Telegram): a frame drawn on the finished photo, with the model,
+  the shot's settings, one's own text and a logo. Nine designs in three kinds - text over the photo (OVERLAY,
+  STAMP), a strip added to it (BAR, BAR DARK, CINEMA, FILM EDGE), a margin all round (BORDER, PLAIN, INSTANT) -
+  shown already drawn on the last photo taken (the **P.FRAME** key in Photo's Fn row, or Settings > Photo > JPEG >
+  Photo frame); a tap uses one, a second tap opens its editor: position, alignment, size, colour; switches for the
+  model line, lens parameters, date and time, look and coordinates; the model line starts as the name the phone gives
+  and can be rewritten; one's own text with {date}, {lens} and {look}; a logo to the left of the text - Rawr's mark
+  (Ed's launcher glyph, the default), one's own image, or none; "Save as my frame" keeps a design (My frames). The
+  frame is drawn after the JPEG is saved - by default a second file named -FRAME beside the original - keeping the
+  photo's EXIF and its Ultra HDR gain map. On photos, merged HDR brackets, merged panoramas and what the Renderer
+  develops; DNGs are never changed; JPEGs over 52 MP get no frame. No brand marks ship with the app. Holding a frame
+  on the Frames screen shows it large. On the 17U: 0.5-0.7 s for a 12.6 MP photo.
 - **Flash and torch** (in testing; from apos-fandango's Rawr X14U): a button beside the timer. Photo: OFF / AUTO /
   ON / TORCH (AUTO and ON meter with a pre-flash and fire on a single-frame photo; with multiframe on, Ed's #202
   merges a burst of flash-lit frames, asked at 30 fps on the 17U so the sensor keeps the viewfinder's mode); Video:
@@ -193,13 +257,14 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   readouts `DCG`, `DSG`, `DAG` (14-bit, with a per-lens ISO cap).
 - **Tele optical zoom from 75 to 100 mm:** the periscope moves to any focal length in between (one tele
   button, named by the zoom the optics are at, 3.2x to 4.3x), from a **TELE** cell in the exposure row. Settings
-  > Viewfinder & controls > Tele Zoom Control picks the control: **Bar** (presets and a FOCAL tape above the exposure row),
+  > Display & Control > Tele Zoom Control picks the control: **Bar** (presets and a FOCAL tape above the exposure row),
   **Tape** (the FOCAL tape alone) or
   **Wheel**, **Dial** or **Rocker** on the viewfinder's edge, reused from the
   [Telezoom](https://github.com/utalpt/x17u-telezoom) module; **Tele Zoom Always On** keeps it on screen while
   the tele is selected (held sideways with the bottom layout kept, an edge style sits at the picture's edge by the thumb and gives way to what opens over the picture's foot). The tele opens at 75 mm (3.2x); Settings > Lenses lists its modes as
-  "Tele Normal", "Tele DCG"... (7 instead of 14: the 3.2x ones were the 4.3x ones at rest, spotted by @rifandaadam). EXIF and DNG name the real focal length. The
-  vendor tags were found by Anton Tretiakov (@designation_zero).
+  "Tele Normal", "Tele DCG"... (7 instead of 14: the 3.2x ones were the 4.3x ones at rest, spotted by @rifandaadam). EXIF and DNG name the real focal length, and
+  its aperture follows the zoom (f/2.39 at 75 mm to f/2.96 at 100 mm, from the stock camera's EXIF; Steve's table,
+  with 80 and 95 mm added here). The vendor tags were found by Anton Tretiakov (@designation_zero).
 
   <img src="docs/assets/screens/tele-zoom-controls.jpg" alt="Tele Zoom Control: Bar, Tape, Wheel, Dial, Rocker" width="540">
 
@@ -218,25 +283,34 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   the lenses and the tele's optics (75-100 mm) to 16x digital on the tele, changing lens on the way (the picture
   jumps a little there), and on in HEVC / APV recordings on the lens in use (gyro stabilisation applies while at
   1x; zoomed in, the lens OIS takes over).
-  Asked for by rayfon. Settings > Viewfinder & controls > Photography Kit (also on the settings home; both only
+  Asked for by rayfon. Settings > Display & Control > Photography Kit (also on the settings home; both only
   while a grip is attached) chooses what the dial, lever, red button and half press do (the lever can also step
   lenses or move only the tele's optics). Without USB permission the shutter and lever work as keys.
 - **Leitzphone ring:** the ring around the camera of the 17 Ultra Leitzphone zooms like the stock camera, focuses
-  manually or sets EV, shutter, ISO or the tele's optics (Settings > Viewfinder & controls > Focus ring, only on
+  manually or sets EV, shutter, ISO or the tele's optics (Settings > Display & Control > Focus ring, only on
   phones that have it), with speed and direction settings (reversed by default). The ring's reading comes from the fork author's Tele
   Zoom (utalpt/x17u-telezoom). Asked for by Psychofedex.
 - Each lens can keep its own frame count, look, tone and film.
-- **Tap focus holds for** (Settings > Viewfinder & controls): 2, 4, 6, 10, 20 or 30 s, or until the next tap, before
+- **Tap focus holds for** (Settings > Display & Control): 2, 4, 6, 10, 20 or 30 s, or until the next tap, before
   continuous AF takes over again (4 s, as before, by default). From apos-fandango's Rawr X14U (dd8556fa).
 - **AF-L holds the lens by distance** once it has focused, where the camera reports a calibrated focus distance
   (some Xiaomi cameras drop an AF lock after a few seconds and refocus). From apos-fandango's Rawr X14U (f0b4127a,
-  the native part).
+  the native part); also from him (7faaa4f8, 3e49437a, 91ead44f), the held distance now survives a failed photo and
+  a trip to Settings.
+- **METER > Spot** (Rawr AE; from apos-fandango's Rawr X14U, b061d563, the Spot part; in both viewfinders, the rail
+  and the quick drawer this fork's): a tap meters a small spot where it focuses, shown by the AE circle. The long
+  press still meters a spot without moving focus (his long press, AF-L, not taken).
+- **Pick lists everywhere:** a key with several values opens them to pick from, as FORMAT does (a tray of keys in
+  Studio and Minimal, a list at the key elsewhere), never a key tapped round and round: the NIGHT, LONG and DRIVE
+  rows' chips, MTR, SHUT, HL, PEAK LVL, WAVE MODE, LENS BAR, BTN SIZE, video RES and FPS, photo FILE, the other
+  layouts' elements, RACK FOCUS's time and, in Settings, S/I Toggle, Tele Zoom Control and Auto Trigger.
 - Manual ISO shows the standard numbers on the third stops (80, 160, 320, 640, 1250 instead of 79, 159,
   317, 635, 1270).
 - **Top sheet:** the quick panel (AE / metering, highlights, detail, frames per lens) and the eye panels
   (MONITORING, VF CONTROLS) as one sheet docked at the top of the viewfinder, with tabs and one row of chips;
   a swipe down from the top third or the eye button opens it, and the scopes move out of its way (portrait and
-  landscape). Exposure row with tap-to-set slider bar, RESET and UNDO; camera controls persist across restarts.
+  landscape). Exposure row with tap-to-set slider bar, RESET (which also puts MTR back to Matrix and SHUT to Auto)
+  and UNDO; a double tap on MTR or SHUT resets that one; camera controls persist across restarts.
 - AgX quick card with advanced grids, long-press help on controls; a dot marks a changed value on the film,
   AgX and tone cards.
 - **Multi-lens camera** (just for fun, 17 Ultra): the MULTI button at the end of the photo lens bar (hidden by default: Fn > EDIT shows it) shows the 0.6x, 1x
@@ -248,6 +322,11 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
 **Film**
 - **Film sheet:** turning FILM on opens the stocks as cards in tabs (presets, negative, cinema, slide, print
   paper, filter, grain, halation), with the tab's settings above them; tap a card to use it.
+- **FLX Film Lab stocks:** from Felix Jablonka's FLX Film Lab (CC BY-SA 4.0, profiles from the makers' data sheets,
+  used unmodified), through Andrea Volpato's spektrafilm model like the other stocks - not LUTs: Konica Centuria 100
+  and 1600 and Impresa 50, Agfa Optima II 100 and Portrait XPS 160, Kodachrome 25 and 19 black-and-white films in a
+  **B&W** tab, with the Multigrade RC and FB papers and 2302 print film (a black-and-white film prints on Multigrade
+  RC by itself). Their colour print filtration solved by this fork (native/spektrafilm/tools/flx).
 - **Hold a card to compare** without changing anything: the viewfinder splits down the middle, the look in
   use on the left and the held card on the right, with a line and both names. Halation cards fill the whole
   viewfinder, and grain cards open a **grain loupe** (the middle of the frame x4, the grain rendered at about
@@ -286,7 +365,8 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   > Layout, one page for the four layouts: Studio, Minimal, Classic or Original, the buttons, and the colours); what is in
   use takes the theme's accent (EMBER red by default, LEICA, MONO, STEEL, SAGE, AMBER, GREEN, BLUE or your own), also
   in the settings' icons and titles. Held sideways, the bottom layout kept or a panel beside the picture. The gallery
-  button shows the newest photo or video, also in Video. **STAB** (Video) sets the gyro stabilisation.
+  button shows the newest photo or video, also in Video. **STAB** (Video) sets the gyro stabilisation (with the RAW
+  codec it reads RAW: RAW video is not stabilised).
 - **Mode tabs** (apos-fandango's NIGHT, LONG and PANO modes; the fixed tabs this fork's): PHOTO, VIDEO, NIGHT, LONG and PANO, no scrolling strip; held sideways they fit in the
   side panel. The NIGHT, LONG and DRIVE rows sit across the picture where the FILM sheet opens; a long press on any
   of their chips explains it, a double tap puts it back to its first value. Long names (film cards, the LOOK name,
@@ -296,7 +376,13 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   pointed at Rawr over adb (user guide, How-to). *(Already in Rawr: Ed's #210.)*
 - **Gallery button:** the newest Rawr photo or video that is really there (not in the trash, not a file deleted
   outside the gallery, only Rawr's own folders); a merged photo shows its JPEG; with none, a tap opens the phone's
-  gallery.
+  gallery. A tap opens the photo as camera apps do, with the rest of the camera roll (Ami's report on Ed's
+  Telegram); galleries without that keep the old way. **Gallery app** (Settings > Display & Control; Solarvors's
+  report on Telegram): the app it opens - Automatic (the one Android uses for photos), a gallery, or any app that opens
+  photos.
+- **Fn key drawn as a key:** people took Fn's flat disc for a part of the LOOK key it shares a capsule with, and did
+  not find the options behind it. It is now a disc standing in a dark well, lit from above, pressed in while Fn is
+  open, with a hairline groove between it and LOOK.
 - **Minimal capture screen** (Settings > Display & Control > Layout > Minimal; the idea and drawing of iG0Lka_ru
   (Telegram)): Studio with less around the picture. The exposure values in one slim line, the name beside the value;
   the row above the picture in a drawer, opened from a handle above the picture (a tap or a pull down; a swipe down on
@@ -322,10 +408,10 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   key in the row above the picture (off by default: Fn > EDIT, the + on MEM, then EDIT again). The list shows all each place holds; a tap
   applies it to the lens in use, a long press saves, renames (up to 8 letters, shown on the key) or deletes. BACK (also a
   long press on the key) returns to the settings before the first place; RESET sets auto exposure, EV 0, auto white
-  balance and AF. Not in
-  Classic or Original: Original stays Ed's screen as he ships it, so it keeps up with his updates; Studio and Minimal
-  are where this fork tries new things.
-- **Tap again for the next variant** (Settings > Viewfinder & controls, off by default; iG0Lka_ru's request, as
+  balance and AF. In Original it is Ed's own MEM (his #225, built on this one): a MEM page for the drawers and a MEM key
+  for the tray, on the same five places, which are saved with the other settings and go into a backup. Not in Classic.
+  *(Already in Rawr: Ed's #225.)*
+- **Tap again for the next variant** (Settings > Display & Control, off by default; iG0Lka_ru's request, as
   Oppo's camera does): a tap on the lens in use steps through its variants instead of opening the list (the double
   tap option does it with two taps; one or the other).
 - **Full screen** (Settings > Display & Control, on by default): the status bar hidden on the capture screen.
@@ -337,7 +423,7 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
 - **Classic capture screen (Original until .29), values under the picture and a panel beside it held sideways:** in portrait the exposure
   values are labelled tiles under the picture, each opening its value tape in place of the lens row, and FILM, LOOK
   and WB open in the room of those tiles and the lens row; held sideways the controls stay under the picture
-  with their labels turned (Settings > Viewfinder & controls > Keep the bottom layout in landscape, on by default;
+  with their labels turned (Settings > Display & Control > Keep the bottom layout in landscape, on by default;
   asked for by KavasCr on Telegram), or, with that off, form one panel beside the picture, laid out upright for either side, with the sheets over the picture, a camera switch on the lens row and,
   in Open Gate video, a large time code with the recording time left; the controls stay while recording Open Gate;
   the video codec at a tap in the top bar, from a list (HEVC, HDR10, DV, APV, RAW; a long press opens Settings > Video > Codec); an optional double tap on the lens in use for its next
@@ -361,19 +447,25 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   recording, the start tone played before the microphone opens. Asked for by @iG0Lka_ru. On phones whose system
   asks for the sound (some regions require it), **Follow System Shutter Rule** decides whether that wins over
   the switch (on by default); found and written by Steve.
-- **Voice Shutter** (Settings > Viewfinder & controls, off by default): say "Capture", "Cheese" or "Say cheese" to take a photo in
+- **Voice Shutter** (Settings > Display & Control, off by default): say "Capture", "Cheese" or "Say cheese" to take a photo in
   Photo mode. An offline recognizer (Vosk's small English model, Apache-2.0) runs on the phone, only while the
   viewfinder is open; nothing is recorded or sent. Only the exact word fires (look-alikes such as "cheers" do
   not), so the pronunciation matters: "Capture" and "Say cheese" are the more reliable ones. Written by Steve.
 - **Watch Remote** (Settings > Display & Control, off by default): the viewfinder on a paired Wear OS watch, which
   takes photos, through **Rawr Remote**, the watch app (`rawr17u-remote-wear-<version>.apk` on the release,
   installed on the watch). Written by Steve.
-- **Settings by intent:** Photo, Look, RAW development, Video, Viewfinder & controls, Lenses, System, About, with a
+- **Settings by intent:** Photo, Look, RAW development, Video, Display & Control, Lenses, System, About, with a
   **search** whose index is generated at build time from the settings pages (a result opens its page with
-  the setting highlighted). The controls for photo and video are under Viewfinder & controls, Storage and Backup &
+  the setting highlighted). The controls for photo and video are under Display & Control, Storage and Backup &
   restore under System, the Renderer under RAW development; About, with Credits, on the home. The lens editor keeps
   the basics on the lens page and the sensor tuning under Advanced. *(Already in Rawr: Ed's #199 and #203, the
   search.)*
+- **The fork's settings in the backup:** Ed's backup (his #226: the zip picked directly, restore by section, libraries
+  added to instead of replaced) holds the app's settings; what this fork adds keeps its choices apart - the dock's
+  layout, the photo frames and My frames, the stabilisation options, the codec key, the grip, the Leitzphone ring,
+  flash, burst and night options. They now go into the zip with the Interface section and come back on restore (the
+  ones tied to a model's lenses only from the same model), after which Rawr starts again to read them. A Rawr without
+  this skips the extra entries.
 
 **White balance**
 - **WB strip** (portrait): PICK, AUTO, MANUAL, the camera's presets, SENSOR and the TEMP / TINT rails in a
@@ -401,7 +493,8 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   30 fps it also goes to 1/50 and 1/30, which record at 30 fps, as the 17 Ultra's camera app does.
 - **RAW video (testing)** (Settings > Video > Codec: RAW): the sensor's RAW frames, losslessly compressed (lossless
   JPEG / LJ92, as in compressed CinemaDNG) on the GPU with Vulkan compute (CPU NEON fallback, bit-identical; the
-  first frame of each take is decoded back and checked), written with the sound to one `.rraw` file (the recording starts at once: its buffers grow while it runs); each frame
+  first frame of each take is decoded back and checked), written with the sound to one `.rraw` file (the recording starts at once: its buffers grow while it runs; the sound
+  stamped by the recording clock, so editors that place it by its stamps keep it whole); each frame
   carries its black and white levels, neutral, ISO and shutter, and the camera's lens shading map whenever it changes
   (the CinemaDNG conversion applies it as a GainMap, so the lens vignetting is corrected, and adds the lens distortion as
   WarpRectilinear where the camera reports one, the 0.6x on the 17U, with Settings' video distortion correction on;
@@ -423,7 +516,10 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   the 17U.
 - **Recording start at 30 fps and below:** the viewfinder runs at the recording's frame rate, so the 17U no longer
   stops the camera for about a quarter of a second at the press, which cost the first frames; the Dolby Vision
-  encoder is prepared while framing, as HEVC's and APV's are.
+  encoder is prepared while framing, as HEVC's and APV's are. The HEVC encoder is kept ready by the-marox's encoder
+  pool (his PR #8), now on by default on the 17U too (at 4K60 the first second's longest wait for the encoder went from
+  41-253 ms to 3 ms). Video opens at its frame rate, so the 1x viewfinder no longer jumps sideways 0.3 s after opening
+  at 60 fps.
 - **60 fps sensor modes:** the blank rows they pad are left out of the viewfinder, metering and recording
   (`image.cropEdgesHighFps`), on the rear lenses and the front camera. *(Already in Rawr: Ed's #150.)*
 - **Open Gate** at 60 fps records 3408x2560 (4:3), the same box as the viewfinder; 4096x3072 at 30 fps.
@@ -436,12 +532,22 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   (it took five passes), so it has the gyro stabilisation and Level horizon too.
 - **Auto exposure while recording** in the fast path: Rawr AE measures a small image of every frame (the exposure
   stayed where a 4K recording began).
-- **Gyro stabilisation** (Standard, Strong) and **Level horizon**, built on apos-fandango's gyro integrator
-  from the Rawr X14U fork, in 4K and 1080p, with the film on too. The frame also turns against the hand's quick
-  roll, taken from the gyro (up to 30 fps without Level horizon), with the gyro sample 8 ms ahead of the frame;
-  Strong zooms 1.1x whenever the frame turns, to leave room for the sideways shake (on the 17U, walking in 4K:
-  sideways shake left 62% instead of 97%, roll 42% instead of 77%). The lens OIS is turned off only while the gyro
-  stabilisation is applied; STAB on the recording line shows which one is steadying the picture (GYRO, OIS or OFF).
+- **Stabilisation** (in testing; Standard, Strong; mikebilly's PR #18 and this fork): mikebilly's gyro stabiliser - the
+  phone's rotation followed in 3D, each frame resampled with sub-pixel steps and corrected band by band for the rolling
+  shutter, the roll steadied too; Standard zooms 1.20x and Strong 1.25x for room; the viewfinder shows the stabilised
+  picture before and while recording. It replaces the stabiliser the fork had, whose gyro tracking was apos-fandango's
+  (Rawr X14U). Also his: **Optical + image stabilisation** (lens OIS on and the picture's own motion measured; off by
+  default: on the 17U it drew 8.6 W against 5.3-5.5 W). From this fork, on top: **Level horizon** in any of the four ways
+  the phone is held (Vladislav Fedorov's report, Telegram), also with Optical + image stabilisation; film in video on
+  the sub-pixel steps; a lighter resampling pass (a 190 s 4K60 10-bit take at 5.5 W, 2 of 11,400 frames dropped); the
+  viewfinder before REC matching the take at 1080p and with highlight reconstruction, denoise, defringe or a DCP on;
+  OIS off already in the viewfinder, so a take does not jump as it starts; and **Lighter stabilisation** for long takes
+  (2-pixel steps, no zoom, the roll not steadied). On the 17U, 4K60 Standard, a seated simulated walk: 17-26% of the
+  sideways motion and 16-27% of the up-down left. STAB on the recording line shows which one is steadying the picture
+  (GYRO, OIS or OFF).
+- **Open Gate with stabilisation** (itzdfplayer's request, Telegram): with Stabilisation on, Open Gate records a
+  centred crop with the pixels kept 1:1 - Standard 3712x2784, Strong 3328x2496 on the main lens - so the stabiliser has
+  room; with it off, the whole sensor as before. RAW video is never cropped.
 - **Recording figures as bars** (GPU, CPU, power, heat, the clip's size, free storage), none shown twice; held
   sideways, every figure in one column in the margin away from the shutter, nothing over the picture; in Open
   Gate, in the panel in place of the PHOTO / VIDEO strip.
@@ -458,12 +564,20 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   metadata) and the same two rendered by OpenDRT (HLG ODRT, PQ ODRT; OpenDRT v1.1.0 by Jed Smith, GPL-3.0, ported
   from Klipp's Kotlin port), 10-bit Rec.2020 with the BT.2020 matrix, ready to watch. OpenDRT keeps the highlights
   the plain curves clip. **Dolby Vision 8.4** (codec DV, on phones with a hardware Dolby Vision encoder) with the
-  HLG profiles: the phone's encoder adds the Dolby Vision data to every frame; other players show the HLG.
+  HLG profiles: the phone's encoder adds the Dolby Vision data to every frame; other players show the HLG. In the
+  Studio screen's LOG row the four HDR profiles are greyed and marked HDR unless the codec key is on their format (DV
+  for the HLG pair, HDR10 for the PQ pair), and leaving DV or HDR10 puts LOG back as it was.
 - **Change lens while recording** (in testing): HEVC and APV, 1080p, 4K and Open Gate, rear lenses and front, in
   the same file; the picture holds still for 0.6-0.8 s per switch. In Open Gate the tele is resampled up 0.4% to fill
   the frame.
 - **Front camera in the video** (in testing; the FRONT key, Settings > Video > Front camera > FRONT button, on by default): PIP, a box at the top of
   the recording, or DUAL, half of the picture as the stock dual video, drawn on the GPU in the picture's own encoding.
+
+- **RACK FOCUS** (Video, with manual focus): A and B store two focus points, a third key glides between them over
+  1 to 10 s, easing in and out, also while recording, with no haptic buzz during the glide.
+- **The new lens starts at the last lens's exposure** in Video (Rawr AE, Auto): its ISO scaled by the two
+  apertures, so the first frames after a switch are not too bright or off in tone (Rawr AE took over in 0.29-0.37 s
+  on the 17U, 0.45-0.56 s before).
 
 **Galaxy S23 Ultra**
 - Faster lens switching (median 2.6 s to 0.6-0.7 s) and app launch: the camera stays open across lens
@@ -531,7 +645,7 @@ Credits are in the commits and in the code comments.
 | Zoom like the stock camera (grip lever / dial, Leitzphone ring, zoom while recording) | `MainActivity.kt` (gripStockZoom, ringTurn), `integration/LeitzRing.kt`, `GripSettings.kt`, `cpp/camera/DigitalZoom.h` (videoLiveZoom), `native/video_pipeline` VideoDemosaic (setLiveZoom), `video/VideoRecorder.cpp` | 73fd9eed, 5d1aadb0, dde3e046, a2d75ab6 | Lens zoom factors from the lens ids ("0.6 ...", "1x ..."); ring: 17U Leitzphone |
 | 1x 50>25 | `cpp/capture/ReducedRaw`, `StillBinnedCorner.h`, `profiles/xiaomi_17_ultra.json`, `LensProfileCodec.kt` | be1747d0 | Generic (lens profile photo output Half) |
 | LOFIC lens and LOFIC Camera | `cpp/imaging/LoficGrab`, `jni/LoficJni.cpp`, `kotlin/.../lofic/*` | 537375aa, 4f2e0d98, 75853e98 | 17U; needs Anton Tretiakov's LOFIC RAW root module |
-| LOFIC exposure at the shutter, gyroscope shutter limit, merged viewfinder | `lofic/LoficSaver.kt` (autoExposure), `lofic/LoficMotion.kt`, `cpp/imaging/LoficViewfinderMerge.h`, `native/raw_ingress/shaders/raw10_unpack.comp` (mergeLofic), `pipeline/RawCpuUploadPool.cpp` (gpuUnpack), `FrameSubmitCoordinator.cpp` (loficView) | de0fa778 | 17U; needs the same module |
+| LOFIC exposure at the shutter, gyro frame selection, merged viewfinder | `lofic/LoficSaver.kt` (optimalExposure), `lofic/LoficMotion.kt`, `cpp/imaging/LoficViewfinderMerge.h`, `native/raw_ingress/shaders/raw10_unpack.comp` (mergeLofic), `pipeline/RawCpuUploadPool.cpp` (gpuUnpack), `FrameSubmitCoordinator.cpp` (loficView) | de0fa778 | 17U; needs the same module |
 | LOFIC multi-frame (consecutive pairs, stacked) | `cpp/imaging/LoficStack.h`, `cpp/imaging/LoficGrab` (follow), `jni/LoficJni.cpp` (stack*), `lofic/LoficSaver.kt` (Burst, moreFrames) | e9a448c4 | 17U; needs the same module |
 | Digital zoom | `cpp/camera/DigitalZoom.h`, `encoding/jpeg/JpegAspectCrop.h` (zoomCrop, resizePlanes), `JpegCaptureWriter.cpp`, `native/video_pipeline` (videoZoomRect), `settings/model/DigitalZoomSettings.kt`, `ui/CaptureViewfinder.kt`, `ui/FocusControls.kt` | c180a45b | Generic (checked on the 17U only) |
 | Capture screen: values under the picture, panel beside it held sideways, recording clock, camera switch, codec shortcut, surfaces | `ui/ClassicCaptureLayout.kt` (ValuesBelowPicture, turnedPanel), `ui/CaptureControls.kt` (RecordingClock), `ui/LensGroups.kt` (CameraSideSwitch), `ui/CaptureTopBar.kt`, `ui/VideoTimingMonitor.kt`, `ui/CaptureTokens.kt` (CaptureFlat), `settings/model/LensDoubleTapSettings.kt` | 6eca3142, 96a073fc | Generic (checked on the 17U only) |
@@ -544,7 +658,9 @@ Credits are in the commits and in the code comments.
 | Photo aspect ratios | `model/PhotoAspect.kt`, `encoding/jpeg/JpegAspectCrop.h`, `JpegCaptureWriter.cpp`, `CaptureTopBar.kt` | 485a3603 | Generic |
 | Video aspect ratios (cinema) | `video/VideoAspect.kt`, `video_pipeline/VideoCrop.h`, `SessionEngine.cpp` | 57372f10, 6026a5b5 | Generic |
 | 4K60 10-bit fast path | `cpp/video/VideoFastPath`, `shaders/video_fast_yuv.comp`, `VideoRecorder.cpp` | 70181e75 | Generic shaders; tuned on the 17U |
-| Gyro stabilisation, Level horizon | `geometry/Stabilizer.h`, `jni/StabilizerJni.cpp`, `video/StabilizerSensor.kt` | 507f4e87, d6251961 | Generic (apos-fandango's gyro integrator) |
+| Stabilisation (mikebilly's PR #18), Level horizon, Lighter | `geometry/Stabilizer.h`, `StabilizerTuning.h`, `cpp/video/VideoFastPath` (warp, turn and tight passes), `shaders/video_fast_yuv.comp`, `VideoRecorder.cpp` (stabilizerReach), `video/StabilizerSensor.kt` | b4dacfc9 (mikebilly's PR #18 with the fork's part), 225e781b, fe7d3542, 1b6735c8 | Generic (mikebilly's stabiliser; figures from the 17U) |
+| Photo frames | `frame/PhotoFrame.kt` (designs, drawing, EXIF and gain map), `frame/FrameActivity.kt`, hooks in `CaptureViewModel.kt`, `BracketHdr.kt`, `PanoMerger.kt`, `RendererOutputPublisher.kt` | d510f9bc | Generic |
+| The fork's settings in Ed's backup | `settings/preferences/ForkBackup.kt`, three hooks in `SettingsBackupStore.kt`, one in `SettingsActivity.kt` | f9bfc55a, a6cf79ac | Generic (lists the fork's preference files) |
 | Linear DNG export (Renderer) | `convert/DngConverter.cpp` (writeLinearDng), `jni/RendererJni.cpp` (linearDng), `renderer/RendererExportCoordinator.kt` (exportLinearDng) | caa82332 | Generic |
 | Clean recording view, DND while recording | `ClassicCaptureLayout.kt` (and the recording rate of the scopes) | 36752802 | Generic |
 | Top sheet | `ui/ViewfinderQuickRail.kt`, `CaptureViewfinder.kt` | 1f66f6e1 | Generic |
@@ -563,8 +679,14 @@ Credits are in the commits and in the code comments.
 | DRIVE: BURST, INTERVAL, burst viewer | `burst/BurstDrive.kt`, `burst/BurstViewerActivity.kt`, `cpp/video/RawVideoWriter` (setBurst), `RawVideoConvert` (thumbnail, readRows, mergeDng), `jni/RawVideoJni.cpp` | bd190927, 86adaa69, 723d6da9 | Generic (needs the RAW video path) |
 | BRACKET, HDR merge, preview | `burst/BurstDrive.kt`, `burst/BracketHdr.kt`, `NativeCaptureScreenController` (startBracket, previewBracket), `pano/StackJni.cpp` and `convert/DngConverter` (mergeBracketDng; apos-fandango's), `pipeline/BracketPreview.h` | f6dee68e, 64c1dc03, d1a1f630 | Generic |
 | PANO | `pano/PanoMode.kt`, `pano/PanoMerger.kt`, `ui/PanoOverlay.kt`, `cpp/pano/PanoStitch*` (apos-fandango's, OpenCV built at configure time) | 63685046 (apos-fandango main 98b070c) | Generic; adds OpenCV to the APK |
+| STAR TRAILS | `native/astro_stack` Trails (apos-fandango's, whole), `capture/single/TrailsSession` (his), `NativeCaptureScreenController` (runTrails, trailsProbe), `night/NightPlanner.kt` (trailsForProbe), `SessionFrameCallbacks.cpp` (nightProbe; his) | 8aa04337 (apos-fandango, release x14u-2026.12.19), 948e7a0f, abd3a5ae | Generic |
+| DOUBLE, DIPTYCH | `capture/single/CombineSession`, `CombineMath`, `burst/CombineDrive.kt`, `ui/CombineLayer.kt` | 31f85663 | Generic (Bayer RAW) |
+| AUTO TRIGGER, TIMER menu | `capture/single/AutoTrigger*`, `FrameSubmitCoordinator.cpp`, `model/AutoTriggerSetting.kt`, `ui/ShutterTimerMenu.kt`, `ui/AutoTriggerBadge.kt`; Lightning anchor in `MultiframeCaptureCoordinator.cpp` and `FrozenBurst.h` | d78f6813, f42c27f6, 01d67b37 | Generic |
+| RACK FOCUS | `ui/RackFocus.kt` | fc727210 | Generic where manual focus exists |
+| METER Spot | `ui/SpotMeter.kt`, `settings/model/SettingsModels.kt` | b1d9b4a6 (apos-fandango b061d563) | Generic |
+| Pick lists | `ui/Choices.kt`, NightPanel / top bars / elements | 3f3e7e8f | Generic |
 | Five mode tabs, chip help and reset | `ui/CaptureControls.kt` (ModeSelectorStrip), `ui/NightPanel.kt` (chipHelp, chipReset, RangeRuler) | 31a85366, 1cb8b3c3, e1875718 | Generic |
-| Hot pixels (from 1/8 s) | `merge_rexture/shaders/rx_hot_detect.comp`, `rx_hot_conceal.comp`, `AndroidBurstCoordinator.cpp` (concealHotPixels; Rexture, HDR+, HDR+ Bracketed), `MergeProcessor.cpp`, `develop/HotPixelMemory.cpp`, `develop/HotPixelConceal.cpp` (findIsolatedHotPixels), `capture/single/SingleFrameCaptureDevelop.cpp` | 734923a5, 1612bf1c, fd226784, 14f81de2, cdbb1376, e94a5c5a, 858a54f4 | Generic (bursts and single photos) |
+| Hot pixels (from 1/30 s; warm pixels in merges) | `merge_rexture/shaders/rx_hot_detect.comp`, `rx_hot_conceal.comp`, `AndroidBurstCoordinator.cpp` (concealHotPixels; Rexture, HDR+, HDR+ Bracketed), `MergeProcessor.cpp`, `develop/HotPixelMemory.cpp`, `develop/HotPixelConceal.cpp` (findIsolatedHotPixels), `capture/single/SingleFrameCaptureDevelop.cpp` | 734923a5, 1612bf1c, fd226784, 14f81de2, cdbb1376, e94a5c5a, 858a54f4 | Generic (bursts and single photos) |
 | Flash and torch | `CameraRequestControls.cpp`, `NativeCameraController.cpp`, `FlashSettings.kt`, `FlashTopBarButton` in `CaptureTopBar.kt` | 9a15b6cd (apos-fandango 88a36648 and later) | Generic where the camera has a flash unit |
 | Focus peaking ALWAYS, PEAK LVL | `integration/OverlayTriggerManager.kt`, `RawDevelopRecorder.cpp` (focusDetailScale), `ui/ViewfinderQuickRail.kt` | a224913b (apos-fandango 13ca6b92), aabfb47e | Generic |
 | Codec list, diagnostics journals | `video/VideoCodecSettings.kt`, `CaptureTopBar.kt`; `storage/ArtifactDiagnosticExporter.kt`, `video/NativeVideoRecorder.kt` | 2068a36e, 7d50647d | Generic |

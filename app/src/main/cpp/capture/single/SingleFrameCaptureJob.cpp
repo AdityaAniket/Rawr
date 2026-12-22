@@ -1,4 +1,6 @@
 #include "capture/single/SingleFrameCaptureJob.h"
+#include "capture/single/TrailsSession.h"
+#include "capture/single/CombineSession.h"
 
 #include <android/log.h>
 #include <unistd.h>
@@ -77,6 +79,10 @@ void SingleFrameCaptureJob::consumeAcquisition() {
     }
     if (auto ready = acquisition_.takeReady()) {
         journal_.reloadRaw(*ready);
+        // NIGHT STAR TRAILS (from apos-fandango's Rawr X14U): an armed run also adds the frame to its running combine.
+        TrailsSession::instance().offer(*ready);
+        // Rawr 17U fork: DRIVE on DOUBLE / DIPTYCH keeps the set's two frames (CombineSession).
+        CombineSession::instance().offer(*ready);
         emit("RAW_STILL_CAPTURE_SNAPSHOT_READY requestId=" + std::to_string(ready->frame->requestId) +
              " timestampNs=" + std::to_string(ready->frame->timestampNs) +
              " copyMs=" + std::to_string(ready->copyResult.copyMs) + " scheduling=after_preview_fence");

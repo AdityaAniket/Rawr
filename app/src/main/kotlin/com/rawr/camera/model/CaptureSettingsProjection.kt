@@ -4,7 +4,9 @@ import com.rawr.camera.settings.model.*
 
 internal fun SettingsValues.toRenderProfileQuickState(): RenderProfileQuickState {
     if (isLogActive) return RenderProfileQuickState(
-        options = VideoLogProfile.entries.map { RenderProfileQuickOption(RenderProfileSelection.Log(it), it.label) },
+        options = VideoLogProfile.entries.map {
+            RenderProfileQuickOption(RenderProfileSelection.Log(it), it.label, enabled = hdrProfileSelectable(it))
+        },
         selectedId = RenderProfileSelection.Log(videoLogProfile), log = true
     )
     val usable = userLutProfiles.filter { it.stages.isNotEmpty() }
@@ -20,8 +22,30 @@ internal fun SettingsValues.toRenderProfileQuickState(): RenderProfileQuickState
             ?: selectedAgxLook()?.let { RenderProfileSelection.SavedAgx(it.id) }.takeIf { isAgxActive() }
             ?: RenderProfileSelection.Agx(regularAgxPreset()).takeIf { regularRenderProfile() == ColorRenderProfile.AgX }
             ?: RenderProfileSelection.BuiltIn(regularRenderProfile().takeIf { it in builtIns } ?: ColorRenderProfile.RawrBase),
-        agx = if (isAgxActive()) AgxQuickState(activeAgxValues(), activeAgxDefaults()) else null
+        agx = if (isAgxActive()) AgxQuickState(activeAgxValues(), activeAgxDefaults()) else null,
+        look = if (lookEngineEnabled) effectiveLook() else null,
+        looks = if (lookEngineEnabled) lookLibrary.enabled.map { LookQuickItem(it.id, it.name, it.look.filmOn, it.builtIn) } else emptyList(),
+        activeLookId = if (lookEngineEnabled) lookLibrary.resolve(activeLookId).id else null,
+        lookModified = lookEngineEnabled && isLookModified(),
+        lookBuiltIn = lookEngineEnabled && activeSavedLook()?.builtIn == true,
+        savedLook = if (lookEngineEnabled) activeSavedLook()?.look else null
     )
+}
+
+/**
+ * Rawr 17U fork (Paulo, Dec 17: an HDR profile was taken for a log one - they sit in the LOG row and their clips are
+ * not log). The four HDR profiles are picked with the codec key: the HLG pair while it is on DV, the PQ pair while it
+ * is on HDR10 (HEVC with LOG on and a PQ profile); otherwise they show greyed in the LOG row. The log profiles and the
+ * profile in use are always selectable. A phone with no Dolby Vision encoder has no DV to pick, so its HLG pair
+ * stays selectable here.
+ */
+internal fun SettingsValues.hdrProfileSelectable(profile: VideoLogProfile): Boolean {
+    if (!profile.isHdr || (videoLogEnabled && profile == videoLogProfile)) return true
+    val codecs = com.rawr.camera.video.VideoCodecSettings
+    return if (profile.transfer == LutTransfer.Hlg)
+        codecs.codec == com.rawr.camera.video.VideoCodecSettings.Codec.DolbyVision || !codecs.hasHardwareDolbyVisionEncoder()
+    else codecs.codec == com.rawr.camera.video.VideoCodecSettings.Codec.Hevc && videoLogEnabled &&
+        videoLogProfile.transfer == LutTransfer.Pq
 }
 
 // Look page film edits: preset switching + numeric scrubs apply
@@ -30,22 +54,23 @@ internal fun SettingsValues.toRenderProfileQuickState(): RenderProfileQuickState
 // so the preset reads Modified instead of silently deselecting.
 internal fun SettingsValues.toFilmSimQuickState(): FilmSimQuickState {
     val base = selectedFilmPreset()
-    val look = filmSimLook
+    val look = filmValues()
     fun param(control: FilmControl.Numeric): FilmSimQuickParam {
         val spec = FilmSimSpecs.forParameter(control.parameter)
         val clamped = look.numericValue(control.parameter).coerceIn(spec.minimum, spec.maximum)
+        val base = filmNumericBase(control.parameter)
         val epsilon = 0.5f / Math.pow(10.0, spec.decimals.coerceIn(0, 3).toDouble()).toFloat()
         return FilmSimQuickParam(
             key = control.parameter.name,
             shortLabel = FilmSimCatalog.shortLabel(control),
             value = clamped,
-            defaultValue = spec.defaultValue,
+            defaultValue = base,
             minimum = spec.minimum,
             maximum = spec.maximum,
             step = spec.step,
             decimals = spec.decimals,
             displayValue = formatFilmStripValue(clamped, spec.minimum, spec.decimals),
-            isDefault = kotlin.math.abs(clamped - spec.defaultValue) <= epsilon
+            isDefault = kotlin.math.abs(clamped - base) <= epsilon
         )
     }
     fun discrete(control: FilmControl.Discrete): FilmSimQuickDiscrete? {
@@ -66,9 +91,9 @@ internal fun SettingsValues.toFilmSimQuickState(): FilmSimQuickState {
         )
     return FilmSimQuickState(
         activePresetName = base?.name ?: "Custom",
-        selectedPresetId = selectedFilmPresetId,
+        selectedPresetId = filmPresetId(),
         modified = isFilmPresetModified(),
-        presets = (FilmFactoryPresets.all + filmPresets).map { FilmSimQuickOption(it.id, it.name) },
+        presets = (filmPresets + FilmFactoryPresets.all).map { FilmSimQuickOption(it.id, it.name) },
         sections = CaptureFilmCatalog.sections,
         params = CaptureFilmCatalog.controls.filterIsInstance<FilmControl.Numeric>().associate { control ->
             control.parameter.name to param(control)

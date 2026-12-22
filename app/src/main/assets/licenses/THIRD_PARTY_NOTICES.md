@@ -114,6 +114,11 @@ Aedan Diez's `spektrafilm-ofx`, which builds on Andrea Volpato's `spektrafilm`:
   **CC BY-SA 4.0**. Copyright (c) 2026 Andrea Volpato. Derivative profile data
   remains under CC BY-SA 4.0. CC BY-SA 4.0 is one-way compatible with GPLv3.
   Full text: https://github.com/andreavolpato/spektrafilm/blob/main/SPEKTRAFILM_LICENSE.txt
+- **Additional film and paper profiles** (Konica, Agfa, Polaroid, Kodachrome 25 and the
+  black-and-white films and papers, after Provia 100F and 2393 in the stock lists) come
+  from Felix Jablonka's FLX Film Lab (https://github.com/felixjablonka/flx-film-lab, 627f70d),
+  built from the manufacturers' data sheets, licensed **CC BY-SA 4.0**, used unmodified.
+  Their print filtration was solved by this fork (`native/spektrafilm/tools/flx/README.md`).
 - **Spectral upsampling direction**: Johannes Hanika's Hanatos 2025 models and
   the hanatos/vkdt project — https://github.com/hanatos/vkdt
 - **Alternate spectral reconstruction**: Mallett & Yuksel 2019 —
@@ -130,11 +135,11 @@ Aedan Diez's `spektrafilm-ofx`, which builds on Andrea Volpato's `spektrafilm`:
 |---|---|
 | `app/src/main/assets/spektrafilm/SpektraHanatos2025Spectra.f32` | `d615aaedaf269d07b14a351c0c9d54dc7c1df55e9da5f96246e4a737e0fe320f` |
 | `app/src/main/assets/spektrafilm/SpektraOutputGamutCompression.f32` | `d633700344a0e47f6729e14d20418b7048695ea22fecc59dc30f23f66f3956f6` |
-| `native/spektrafilm/generated/SpektraGeneratedProfileCurves.cpp` | `4e500d952b2b586da3862b7b32802075a77bdf81722f8ce58dea73a558fcc3f4` |
-| `native/spektrafilm/generated/SpektraGeneratedProfileCounts.h` | `d3fa7033fe4b506bef4c8075a1498c1d62490d35c5e0e397972e42a123806da2` |
+| `native/spektrafilm/generated/SpektraGeneratedProfileCurves.cpp` | `da8dfe775a1a7f94fc39b81fa9e7429f70c71cc1ad4b2a039c257d5b3b9c5e8d` |
+| `native/spektrafilm/generated/SpektraGeneratedProfileCounts.h` | `bcfcf93c80b1d991fea27309e33b29a1de45f7fc3dc6b9da09bc7212577c55ab` |
 
 These hashes were reproduced by running `tools/generate_profile_curves.py` at
-commit `86476af`, consuming `Resources/data/profiles/*.json` and
+commit `86476af` with the FLX Film Lab additions (`native/spektrafilm/tools/flx/README.md`), consuming `Resources/data/profiles/*.json` and
 `Resources/data/luts/spectral_upsampling/irradiance_xy_tc.npy`. To regenerate:
 check out `86476af`, install `numpy`/`scipy`/`colour-science`, and run the CLI
 declared in the upstream `CMakeLists.txt` (`--output`, `--counts-output`,

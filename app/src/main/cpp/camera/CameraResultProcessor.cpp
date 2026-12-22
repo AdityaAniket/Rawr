@@ -15,6 +15,7 @@
 namespace rawrcam::camera {
 void CameraResultProcessor::reset() {
     resultState_.reset();
+    loficRecovery_ = {};
     metadataLogCount_ = frameOrdinal_ = 0;
     callbackAuditCount_ = rejectAuditCount_ = acceptAuditCount_ = 0;
 }
@@ -70,9 +71,17 @@ CameraResultActions CameraResultProcessor::process(const CameraRequest* requestC
             const float green = 0.5f * (g[1] + g[2]);
             neutral = {g[0] > 0 ? green / g[0] : 0.0f, 1.0f, g[3] > 0 ? green / g[3] : 0.0f};
         }
+        const imaging::LoficRequest command{
+            provenance ? provenance->requestSerial : 0,
+            requestObservation.exposureTimeNs.value_or(provenance ? provenance->requestedExposureTimeNs : 0),
+            requestObservation.sensitivity.value_or(provenance ? provenance->requestedSensitivity : 0),
+            provenance && provenance->loficCapture};
+        frame->loficExposureTransient = loficRecovery_.transient(
+            command.capture, command.exposureNs, command.iso, frame->exposureTimeNs, frame->sensitivity,
+            resultState_.sensitivityReportedPerRequest().value_or(1.0));
         imaging::LoficGrab::instance().offerResult(int64_t(frame->timestampNs), frame->sensitivity,
                                                    frame->exposureTimeNs, neutral, frame->lensShadingMap,
-                                                   frame->lensShadingMapWidth, frame->lensShadingMapHeight);
+                                                   frame->lensShadingMapWidth, frame->lensShadingMapHeight, command);
     }
     if (frame) {
         frame->requestedExposureTimeNs = requestObservation.exposureTimeNs;
@@ -100,6 +109,17 @@ CameraResultActions CameraResultProcessor::process(const CameraRequest* requestC
     }
     ++frameOrdinal_;
     auto observation = readCameraControlResult(result, control.capabilities, cameraContext->geometry);
+#if defined(__ANDROID__) && !defined(NDEBUG)
+    if (frame->loficExposureTransient || (cameraContext && cameraContext->rawPacked14 &&
+                                         imaging::LoficGrab::instance().wanted())) {
+        diag("LOFIC_RESULT ts=" + std::to_string(frame->timestampNs) +
+             " serial=" + std::to_string(provenance ? provenance->requestSerial : 0) +
+             " transient=" + std::to_string(frame->loficExposureTransient) +
+             " af=" + std::to_string(observation.afState ? int(*observation.afState) : -1) +
+             " focusD=" + std::to_string(observation.focusDistance.value_or(-1.0f)) +
+             " t=" + std::to_string(frame->exposureTimeNs) + " iso=" + std::to_string(frame->sensitivity));
+    }
+#endif
     actions.requestAfMode = requestObservation.afMode;
     actions.resultAfMode = observation.afMode;
     actions.resultLensState = observation.lensState;

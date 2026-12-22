@@ -164,7 +164,7 @@ internal class RendererExportCoordinator(
                         .put("utcOffsetMinutes", TimeZone.getDefault().getOffset(exportMillis) / 60_000)
                         .put("deviceMake", Build.MANUFACTURER)
                         .put("deviceModel", com.rawr.camera.integration.DeviceNames.marketingModel())
-                        .put("filmDescription", if (decoded.filmSimEnabled) decoded.filmSimLook.describeFilm() else "")
+                        .put("filmDescription", if (decoded.filmOn()) decoded.filmValues().describeFilm() else "")
                         .put("rendererDisplayName", decoded.captureRendererDisplayName())
                         .apply { if (sourceTaken != null) put("sourceTakenMillis", sourceTaken) })
                 }.toString()

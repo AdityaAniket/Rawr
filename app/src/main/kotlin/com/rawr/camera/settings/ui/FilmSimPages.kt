@@ -5,15 +5,25 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.rawr.camera.settings.architecture.*
 import com.rawr.camera.settings.model.*
 import kotlin.math.roundToInt
 
+/**
+ * The look the selected preset started from. Sliders measure "changed" against it (the same
+ * look Revert restores), so a stock or imported preset isn't flagged as edited just because it
+ * differs from the global defaults. Null (Custom) falls back to the global default.
+ */
+internal val LocalFilmBaseLook = compositionLocalOf<FilmSimLook?> { null }
+
 @Composable
 internal fun FilmSimSubPageScreen(state: SettingsUiState, section: FilmSimSection, dispatch: SettingsDispatch) {
-    val look = state.values.filmSimLook
+    val look = state.values.filmValues()
+    CompositionLocalProvider(LocalFilmBaseLook provides state.values.selectedFilmPreset()?.look) {
     SettingsPageContainer(testTag = SettingsTestTags.filmSubPage(section.name)) {
         when (section) {
             FilmSimSection.Film -> FilmSubPageFilm(look, dispatch)
@@ -28,11 +38,13 @@ internal fun FilmSimSubPageScreen(state: SettingsUiState, section: FilmSimSectio
             FilmSimSection.Presets -> FilmSimPresetGroup(state, dispatch)
         }
     }
+    }
 }
 
 @Composable
 internal fun FilmSimDetailScreen(state: SettingsUiState, detail: FilmSimDetail, dispatch: SettingsDispatch) {
-    val look = state.values.filmSimLook
+    val look = state.values.filmValues()
+    CompositionLocalProvider(LocalFilmBaseLook provides state.values.selectedFilmPreset()?.look) {
     SettingsPageContainer(testTag = SettingsTestTags.filmDetail(detail.name)) {
         when (detail) {
             FilmSimDetail.GrainEmulsion -> GrainEmulsionPage(look, dispatch)
@@ -40,6 +52,7 @@ internal fun FilmSimDetailScreen(state: SettingsUiState, detail: FilmSimDetail, 
             FilmSimDetail.HalationCoupling -> HalationCouplingPage(look, dispatch)
             FilmSimDetail.GlareShaping -> GlareShapingPage(look, dispatch)
         }
+    }
     }
 }
 
@@ -166,7 +179,7 @@ private fun FilmSubPageDiffusion(look: FilmSimLook, dispatch: SettingsDispatch) 
 
 @Composable
 private fun FilmSubPageOutput(state: SettingsUiState, dispatch: SettingsDispatch) {
-    val look = state.values.filmSimLook
+    val look = state.values.filmValues()
     SettingsGroup(title = "Output") {
         SelectorDropdownRow(state, ChoiceSelectorKind.FilmOutputSpace, dispatch, title = "Output color space")
     }
@@ -305,7 +318,7 @@ private fun HalationCouplingPage(look: FilmSimLook, dispatch: SettingsDispatch) 
 
 @Composable
 private fun FilmSubPageScanner(state: SettingsUiState, dispatch: SettingsDispatch) {
-    val look = state.values.filmSimLook
+    val look = state.values.filmValues()
     SettingsGroup {
         SettingsSwitchRow(
             title = "Scanner",
@@ -403,7 +416,7 @@ internal fun FilmSimSlider(spec: FilmSimNumericSpec, value: Float, onValueChange
         step = spec.step,
         decimals = spec.decimals,
         value = value,
-        defaultValue = spec.defaultValue,
+        defaultValue = LocalFilmBaseLook.current?.numericValue(spec.parameter) ?: spec.defaultValue,
         valueFormatter = { formatFilmSimValue(spec, it) },
         onValueChange = onValueChange
     )

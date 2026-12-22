@@ -171,7 +171,7 @@ std::string SessionEngine::pollJpegWriteCompletion() {
 void SessionEngine::setPersistZslRingEnabled(bool enabled) {
     std::lock_guard<std::mutex> lock(mu_);
     capture_.multiframe().setPersistZslRingEnabled(enabled);
-    LOGI("ZSL_RING enabled=%s", enabled ? "true" : "false");
+    LOGI("ZSL_RING_PERSIST enabled=%s", enabled ? "true" : "false");
 }
 void SessionEngine::setExperimentalMultiframeEnabled(bool enabled) {
     std::lock_guard<std::mutex> lock(mu_);
@@ -295,9 +295,7 @@ uint32_t SessionEngine::prepareExperimentalMultiframe(uint32_t maxFrames, uint32
     try {
         if (controller->captureRextureLongFrames(requestId, *base, collector->expected())) {
             // Up to two capped handheld exposures, plus preview requests already in flight.
-            const int64_t maxSingleNs = std::min<int64_t>(250'000'000, 4 * base->exposureTimeNs);
-            const int64_t waitMs = 650 + static_cast<int64_t>(collector->expected()) * (maxSingleNs / 1'000'000 + 150);
-            frames = collector->take(std::chrono::steady_clock::now() + std::chrono::milliseconds(waitMs));
+            frames = collector->take(std::chrono::steady_clock::now() + std::chrono::milliseconds(650));
         }
     } catch (const std::exception& e) {
         LOGW("MULTIFRAME_REXTURE_LONG_FRAME_ACQUIRE_FAIL %s", e.what());

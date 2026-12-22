@@ -38,6 +38,7 @@
 #include "jni/DevelopSettingsReader.h"
 #include "tonemap/ColorRenderProfile.h"
 #include "renderer/ExifTranspose.h"
+#include "renderer/LoficRenderExposure.h"
 #include "renderer/RendererEngine.h"
 #include "renderer/SceneKeyMeter.h"
 #include "vulkan/VulkanDispatch.h"
@@ -77,6 +78,12 @@ struct Session {
           cache(path + ".linear" + cfa.key() + (source.block > 1 ? "-b" + std::to_string(source.block) : "")),
           files(dir), lib(library), sourcePath(path), assets(e->NewGlobalRef(a)) {}
 };
+// The GPU engine of the picture that was just replaced, kept for the next one: creating the Vulkan instance, device and
+// pipelines is most of the cost of switching pictures. Every cache inside the engine is keyed by the picture's own paths,
+// so it cannot show another picture's pixels. Dropped as soon as the renderer closes (see close).
+std::mutex spareMutex;
+std::unique_ptr<rawrcam::renderer::RendererEngine> spareEngine;
+std::string spareFiles, spareLib;
 std::mutex handlesMutex;
 std::unordered_map<jlong, std::shared_ptr<Session>> handles;
 std::atomic<jlong> next{1};
@@ -89,7 +96,13 @@ std::shared_ptr<Session> get(jlong id) {
 // Editor shadow-lift mode: the camera's auto-key curve for that mode, from
 // the stored key when the camera metered, else from this DNG's own meter.
 // No override keeps the captured adaptive tone exactly.
-void resolveAdaptiveTone(Session& s, rawrcam::renderer::RenderOptions& o) {
+void resolveAdaptiveTone(Session& s, rawrcam::renderer::RenderOptions& o, float loficExtraEv) {
+    // The look engine's Dynamic Range stage (from the recipe's look) replaces both, as at capture.
+    if (o.context.look) {
+        o.context.tonemapParams.adaptiveTone = {};
+        o.context.tonemapParams.localTone = {};
+        return;
+    }
     // Local tone mapping replaces the adaptive curve, as at capture.
     if (rawr::local_tone::fusionActive(o.context.tonemapParams.localTone.shadowsEv)) {
         o.context.tonemapParams.adaptiveTone = {};
@@ -115,6 +128,12 @@ void resolveAdaptiveTone(Session& s, rawrcam::renderer::RenderOptions& o) {
             o.shading, s.source.wb,
             rawrcam::renderer::measureSceneKey(s.source, o.shading, s.source.wb,
                                                rawrcam::color::math::cameraToWorkingColumnMajor(s.source.cameraToSrgb))};
+    if (loficExtraEv > 0 && s.measuredKey->key) {
+        const auto& key = *s.measuredKey->key;
+        tone.adaptiveTone = rawrcam::renderer::loficAutoKey(key.keyEv, key.highlightEv, tone.aePostGain,
+                                                           loficExtraEv, policy);
+        return;
+    }
     tone.adaptiveTone = s.measuredKey->key ? rawrcam::color::autoKeyCurve(s.measuredKey->key->keyEv,
                                                                           s.measuredKey->key->highlightEv,
                                                                           std::max(tone.aePostGain, 1.0e-6f), policy)
@@ -140,6 +159,7 @@ rawrcam::renderer::RenderOptions options(JNIEnv* env, jstring recipe, int workin
     // Capture sharpening runs on the full-resolution demosaic cache
     // (RendererEngine::captureSharpened), never on the resampled preview.
     c.captureSharpenIterations = 0;
+    c.captureSharpenFineDetail = false;
     c.denoiseStrength = developSettings.denoiseStrength;
     c.denoiseDetail = developSettings.denoiseDetail;
     c.denoiseForceY = developSettings.denoiseForceY;
@@ -227,6 +247,7 @@ rawrcam::renderer::RenderOptions options(JNIEnv* env, jstring recipe, int workin
     o.dualAutoContrast = json.flag("dualAutoContrast", true);
     o.dualContrastPercent = std::clamp(float(json.number("dualContrastPercent", 20)), 0.f, 100.f);
     o.waveform = json.flag("rendererWaveform", false);
+    o.scope = std::clamp(int(json.number("rendererScope", 2)), 1, 4);
     // Retired renderer control: ignore flags in older drafts/capture recipes.
     o.quadfix = false;
     o.quadfixFastMedian = false;
@@ -331,9 +352,15 @@ Java_com_rawr_camera_renderer_RendererNative_render(JNIEnv* e, jobject, jlong id
                                                     jint fd, jintArray crop, jint fullWidth, jint fullHeight) {
     try {
         auto s = get(id);
-        if (!s->engine)
-            s->engine = std::make_unique<rawrcam::renderer::RendererEngine>(s->files, s->lib,
-                                                                            AAssetManager_fromJava(e, s->assets));
+        if (!s->engine) {
+            {
+                std::lock_guard<std::mutex> lock(spareMutex);
+                if (spareEngine && spareFiles == s->files && spareLib == s->lib) s->engine = std::move(spareEngine);
+            }
+            if (!s->engine)
+                s->engine = std::make_unique<rawrcam::renderer::RendererEngine>(s->files, s->lib,
+                                                                                AAssetManager_fromJava(e, s->assets));
+        }
         s->activeEngine.store(s->engine.get());
         auto& engine = *s->engine;
         engine.cancelled = false;
@@ -397,6 +424,7 @@ Java_com_rawr_camera_renderer_RendererNative_render(JNIEnv* e, jobject, jlong id
         // meter finds no key: as a floor it overexposed longer exposures.
         // A LOFIC merge in 16-bit integers (02/12 on) is metered the same way.
         // A multi-lens DNG (meterSceneKey) too: one exposure for the three lenses, each brought to the target here.
+        float loficExtraEv = 0.0f;
         if (!s->source.rawr && (s->source.info().sample_format == TINYDNG_SAMPLEFORMAT_IEEEFP ||
                                 s->source.loficMerge() || o.meterSceneKey)) {
             if (!s->measuredKey || s->measuredKey->shading != o.shading || s->measuredKey->whiteBalance != s->source.wb)
@@ -408,7 +436,7 @@ Java_com_rawr_camera_renderer_RendererNative_render(JNIEnv* e, jobject, jlong id
             auto& tone = o.context.tonemapParams;
             if (s->measuredKey->key && std::isfinite(s->measuredKey->key->keyEv)) {
                 constexpr float kMaxGain = 64.0f;
-                const float base = std::clamp(float(tone.aePostGain), 1.0e-6f, kMaxGain);
+                float base = std::clamp(float(tone.aePostGain), 1.0e-6f, kMaxGain);
                 // Rawr 17U fork: a multi-lens DNG is brought to the key the camera's own photos get: dim scenes
                 // keep the camera's night look (rawr_ae, from the DNG's exposure), plus the EV it was taken with.
                 float keyOffsetEv = 0.0f;
@@ -459,6 +487,12 @@ Java_com_rawr_camera_renderer_RendererNative_render(JNIEnv* e, jobject, jlong id
                     loficBiasEv = propFloat("debug.rawr.lofic_key_ev", 0.0f, -4.0f, 4.0f);
                     loficMetered = propFloat("debug.rawr.lofic_anchor", 1.0f, 0.0f, 1.0f) >= 0.5f;
                     loficAnchorEv = propFloat("debug.rawr.lofic_anchor_ev", 1.1f, -4.0f, 4.0f);
+                    // A LOFIC baseline can include nearly 8 stops of sensor headroom
+                    // in addition to the viewfinder's 6 stops. Recipes cap aePostGain at 64.
+                    const auto& raw = s->source.info().raw;
+                    if (!o.meterSceneKey && loficMetered && base == kMaxGain && raw.has_baseline_exposure &&
+                        std::isfinite(raw.baseline_exposure) && raw.baseline_exposure > 6.0)
+                        base = std::exp2(std::min(float(raw.baseline_exposure), 14.0f));
                     __android_log_print(ANDROID_LOG_INFO, "RawrRenderer",
                                         "LOFIC_DNG_KEY base=%.2f biasEv=%.2f metered=%d anchorEv=%.2f",
                                         double(base), double(loficBiasEv), int(loficMetered), double(loficAnchorEv));
@@ -488,14 +522,14 @@ Java_com_rawr_camera_renderer_RendererNative_render(JNIEnv* e, jobject, jlong id
                                                  : std::max(1.0f, std::min(keyed, brightCap));
                 tone.aePostGain = std::clamp(wanted, (o.meterSceneKey || loficDown) ? 0.125f : 1.0f,
                                              o.meterSceneKey ? 8.0f : kMaxGain);  // multi-lens: 3 EV at most
-                // Past the gain limit the rest goes to the render exposure (after
-                // the shadow lift in tonemap.comp), at most 3 EV; with local tone
-                // mapping on (the import's default) at most 1 EV: its shadow lift
-                // does the rest and its highlight protection (2 EV) keeps the
-                // window in range (r8: 0 EV left the AE shots at median 60/255).
-                const float extraEv = std::clamp(std::log2(wanted / float(tone.aePostGain)), 0.0f,
-                                                 o.meterSceneKey ? 0.0f :
-                                                 rawr::local_tone::fusionActive(tone.localTone.shadowsEv) ? 1.0f : 3.0f);
+                // Carry metered LOFIC exposure through the gain limit independently
+                // of shadow lift. Keep the existing limits on scene-keyed imports.
+                const bool meteredMerge = loficDown && loficMetered && !o.meterSceneKey;
+                const float residual = std::max(0.0f, std::log2(wanted / float(tone.aePostGain)));
+                const float keyedLimit = o.meterSceneKey ? 0.0f :
+                    rawr::local_tone::fusionActive(tone.localTone.shadowsEv) ? 1.0f : 3.0f;
+                const float extraEv = meteredMerge ? residual : std::min(residual, keyedLimit);
+                if (meteredMerge) loficExtraEv = extraEv;
                 tone.exposureEV += extraEv;
                 if (o.context.ultraHdrEnabled)
                     o.context.gainmapParams.hdrExposure =
@@ -510,7 +544,11 @@ Java_com_rawr_camera_renderer_RendererNative_render(JNIEnv* e, jobject, jlong id
                                     double(extraEv));
             }
         }
-        resolveAdaptiveTone(*s, o);
+        resolveAdaptiveTone(*s, o, loficExtraEv);
+        // A black level with a fraction (per-row and per-column offsets folded into it) changes every decoded value, so
+        // it is part of the cache identity; whole-number levels keep the existing names.
+        for (double level : s->source.black)
+            if (level != std::floor(level)) path += "-bl" + std::to_string(level);
         const auto proxyPath = path + ".proxy";
         if (o.bayerBin2x) path += "-natural2x-f32-v1";
         // Calibration participates in both binning and demosaic cache identity.
@@ -521,7 +559,15 @@ Java_com_rawr_camera_renderer_RendererNative_render(JNIEnv* e, jobject, jlong id
         if (o.quadfix) path += o.quadfixFastMedian ? "-qf-pad-v2-fast" : "-qf-pad-v2";
         const uint64_t expected = uint64_t(s->source.info().width / (o.bayerBin2x ? 2 : 1)) *
             (s->source.info().height / (o.bayerBin2x ? 2 : 1)) * 8;
-        const bool prepared = std::filesystem::exists(path) && std::filesystem::file_size(path) == expected;
+        const auto cacheReady = [&](const std::string& file) {
+            std::error_code ignored;
+            return std::filesystem::exists(file, ignored) && std::filesystem::file_size(file, ignored) == expected;
+        };
+        // The sharpened copy replaces the plain demosaic once it exists, so either one means the picture is prepared.
+        const bool prepared = cacheReady(path) ||
+            (o.develop.captureSharpenIterations > 0 &&
+             cacheReady(rawrcam::renderer::RendererEngine::captureSharpenedPath(
+                 path, o.develop.captureSharpenIterations, o.develop.captureSharpenFineDetail, o.shading)));
         if (o.overview && !prepared) {
             o.quickProxy = true;
             o.bayerBin2x = false;
@@ -550,7 +596,8 @@ Java_com_rawr_camera_renderer_RendererNative_render(JNIEnv* e, jobject, jlong id
             engine.stage = 3;
             path = engine.captureSharpened(s->source, path, s->source.info().width / (o.bayerBin2x ? 2u : 1u),
                                            s->source.info().height / (o.bayerBin2x ? 2u : 1u),
-                                           o.develop.captureSharpenIterations);
+                                           o.develop.captureSharpenIterations, o.develop.captureSharpenFineDetail,
+                                           o.shading);
             captureSharpenMs = engine.lastCaptureSharpenMs();
             captureSharpenCached = engine.lastCaptureSharpenCached();
         }
@@ -604,7 +651,9 @@ Java_com_rawr_camera_renderer_RendererNative_render(JNIEnv* e, jobject, jlong id
         }
         if (!cached) {
             pixels = engine.render(s->source, path, o);
-            if (!o.overview && !isExport) {
+            // Only the whole fitted picture is kept: a zoomed tile or a scope render would overwrite it with pixels that
+            // are never asked for again, and cost a multi-megabyte write each time.
+            if (!o.overview && !isExport && !crop && !o.waveform) {
                 std::ofstream out(renderedPath + ".tmp", std::ios::binary);
                 out.write(reinterpret_cast<const char*>(pixels.data()), std::streamsize(pixels.size()));
                 out.close();
@@ -671,6 +720,7 @@ Java_com_rawr_camera_renderer_RendererNative_render(JNIEnv* e, jobject, jlong id
             c.highlightReconstructionMs = completion.highlightReconstructionMs;
             c.refinementMs = completion.refinementMs;
             c.tonemapMs = completion.tonemapMs;
+            c.lookStageMs = completion.lookStageMs;
             c.denoiseMs = completion.denoiseMs;
             c.gainmapMs = completion.gainmapMs;
             // Stage labels and the defringe/highlight-tone tail, as on still captures.
@@ -887,7 +937,38 @@ extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_renderer_RendererNative_c
     auto it = handles.find(id);
     if (it != handles.end()) if (auto* engine = it->second->activeEngine.load()) engine->cancelled = true;
 }
+// Closes a picture's session to open another: its engine is handed to the next session instead of being destroyed.
+extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_renderer_RendererNative_retire(JNIEnv* e, jobject, jlong id) {
+    std::shared_ptr<Session> retired;
+    {
+        std::lock_guard<std::mutex> lock(handlesMutex);
+        auto it = handles.find(id);
+        if (it != handles.end()) {
+            retired = std::move(it->second);
+            handles.erase(it);
+        }
+    }
+    if (!retired) return;
+    std::unique_ptr<rawrcam::renderer::RendererEngine> previous;
+    if (retired->engine) {
+        retired->activeEngine.store(nullptr);
+        std::lock_guard<std::mutex> lock(spareMutex);
+        previous = std::move(spareEngine);
+        spareEngine = std::move(retired->engine);
+        spareFiles = retired->files;
+        spareLib = retired->lib;
+    }
+    previous.reset();
+    e->DeleteGlobalRef(retired->assets);
+}
 extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_renderer_RendererNative_close(JNIEnv* e, jobject, jlong id) {
+    {
+        std::unique_ptr<rawrcam::renderer::RendererEngine> dropped;
+        {
+            std::lock_guard<std::mutex> lock(spareMutex);
+            dropped = std::move(spareEngine);
+        }
+    }
     std::shared_ptr<Session> retired;
     {
         std::lock_guard<std::mutex> lock(handlesMutex);

@@ -87,6 +87,24 @@ object VideoCodecSettings {
         formatRequestState.value = FormatRequest(value, from, System.nanoTime())
     }
 
+    /**
+     * Rawr 17U fork: LOG as it was before DV or HDR10 took the LOG key for an HDR profile (on or off, and the log
+     * profile's name), so leaving DV / HDR10 puts it back. Before, LOG was only turned off and kept the HDR profile.
+     */
+    fun rememberLogBeforeHdr(context: Context, enabled: Boolean, profile: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean("log_before_hdr_on", enabled).putString("log_before_hdr_profile", profile).apply()
+    }
+
+    /** The remembered state, read once (cleared): null when none was kept. */
+    fun takeLogBeforeHdr(context: Context): Pair<Boolean, String>? {
+        val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val profile = p.getString("log_before_hdr_profile", null) ?: return null
+        val on = p.getBoolean("log_before_hdr_on", false)
+        p.edit().remove("log_before_hdr_on").remove("log_before_hdr_profile").apply()
+        return on to profile
+    }
+
     fun setCodec(context: Context, value: Codec) {
         codecState.value = value
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("codec", value.name).apply()

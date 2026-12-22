@@ -60,6 +60,10 @@ struct DngCaptureContext {
     // frame's NoiseProfile (S, O), so raw developers see the merge's noise
     // rather than a single frame's.
     std::optional<std::array<double, 2>> noiseVarianceScale;
+    // Merged DNGs: write the NoiseProfile measured from the stored mosaic (DngNoiseMeasure.h) instead of the
+    // reference frame's sensor profile, which describes one frame (and on some devices not even that). The
+    // scale above and the sensor profile remain the fallback when the mosaic cannot be measured.
+    bool measureNoiseProfile = false;
     bool reconstructedGeometry = false;       // merged CFA is a synthesized output grid, not sensor-pixel geometry
     // The app's own lens-shading decision for this capture (develop setting
     // lensShadingCorrectionEnabled). It no longer gates the DNG: the stored CFA
@@ -75,7 +79,6 @@ struct DngCaptureContext {
     // the legacy byte layout. Wired to the capture settings UI (follow-up);
     // JNI still constructs the default until then.
     DngCompression compression = DngCompression::LosslessJpeg;
-    // Pre-converted 16-bit RGB payload (direct from GPU readback) or RGBA16F fallback.
     std::shared_ptr<const std::vector<uint8_t>> linearRgb16;
     std::shared_ptr<const std::vector<uint8_t>> linearRgba16f;
     uint32_t linearWidth = 0;

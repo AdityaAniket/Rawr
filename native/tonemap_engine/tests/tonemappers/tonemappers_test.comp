@@ -1,0 +1,32 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Test kernel: runs one tone mapper (shaders/tonemappers/*.glsl) on a list of scene-linear Rec.2020 colours.
+// mode 0: sigmoid, 1: filmic rgb, 2: base curve (Custom curve), 3: Profile curve (DNG SDK).
+layout(local_size_x = 64) in;
+#include "../../shaders/tonemappers/sigmoid.glsl"
+#include "../../shaders/tonemappers/gamut_mapping.glsl"
+#include "../../shaders/tonemappers/filmic.glsl"
+#include "../../shaders/tonemappers/basecurve.glsl"
+#include "../../shaders/tonemappers/profilecurve.glsl"
+layout(std430, binding = 0) readonly buffer In { vec4 inPx[]; };
+layout(std430, binding = 1) writeonly buffer Out { vec4 outPx[]; };
+layout(std140, binding = 2) readonly buffer SigmoidParams { RawrSigmoid sigmoid; } prmSigmoid;
+layout(std140, binding = 2) readonly buffer FilmicParams { RawrFilmic filmic; } prmFilmic;
+layout(std140, binding = 2) readonly buffer BaseCurveParams { RawrBaseCurve baseCurve; } prmBaseCurve;
+#define RAWR_BASECURVE prmBaseCurve.baseCurve
+#include "../../shaders/tonemappers/basecurve.glsl"
+layout(std430, binding = 2) readonly buffer ProfileCurveParams { RawrProfileCurve profileCurve; } prmProfileCurve;
+#define RAWR_PROFILECURVE prmProfileCurve.profileCurve
+#include "../../shaders/tonemappers/profilecurve.glsl"
+layout(push_constant) uniform PC { uint n; uint mode; } pc;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.n) return;
+    vec3 v = inPx[i].xyz;
+    vec3 o;
+    if (pc.mode == 0u) o = rawrSigmoidRender(prmSigmoid.sigmoid, v);
+    else if (pc.mode == 1u) o = rawrFilmicRender(prmFilmic.filmic, v);
+    else if (pc.mode == 2u) o = rawrBaseCurveRender(v);
+    else o = rawrProfileCurveRender(v);
+    outPx[i] = vec4(o, 1.0);
+}

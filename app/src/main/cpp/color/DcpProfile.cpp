@@ -438,19 +438,8 @@ std::optional<std::array<double, 9>> forwardFromColorMatrix(const std::array<dou
     return mul(adapt, mul(*cameraToXyz, diag));
 }
 
-namespace {
-// sRGB -> XYZ(D50), the DNG-spec / Bradford-adapted primaries.
-constexpr std::array<double, 9> kSrgbD50{0.4360747, 0.3850649, 0.1430804, 0.2225045, 0.7168786,
-                                         0.0606169, 0.0139322, 0.0971045, 0.7141733};
-}  // namespace
-
 bool isSrgbPlaceholderMatrix(const metadata::Matrix3x3& m) {
-    // HALs quantise the placeholder to 1/64 steps (max error ~0.004).
-    constexpr double kTolerance = 0.01;
-    if (!m.valid) return false;
-    for (size_t i = 0; i < 9; ++i)
-        if (std::abs(double(m.rowMajor[i]) - kSrgbD50[i]) > kTolerance) return false;
-    return true;
+    return m.valid && math::isSrgbPlaceholderForwardMatrix(m.rowMajor);
 }
 
 bool hasPlaceholderForwardMatrix(const metadata::StaticColorCalibration& color) {

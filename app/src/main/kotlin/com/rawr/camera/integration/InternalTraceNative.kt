@@ -6,6 +6,5 @@ object InternalTraceNative {
     }
 
     external fun recordZslArtifactPublished(success: Boolean, bytes: Long)
-
     external fun copyInAppLogcat(): String
 }

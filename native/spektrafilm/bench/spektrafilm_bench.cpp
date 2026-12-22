@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "../tools/vk_bench_common.hpp"
+#include "film_look_file.hpp"
 #include "spektrafilm/SpektraFilm.h"
 #include "spektrafilm/SpektraFilmProfile.h"
 
@@ -68,6 +69,8 @@ int main(int argc, char** argv) {
     float grainMicro = -1.0f;    // grainMicroStructureScale
     int filmFormat = -1;       // 0..7 (Standard 8 .. IMAX 70)
     float diffusionBias = 1.0f;  // untiled preview diffusion downsample bias
+    bool haveLookFile = false;  // --look FILE: whole look from a rawr-look JSON
+    spektrafilm_native::FilmLook lookFile{};
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--spirv-dir") == 0 && i + 1 < argc) {
             spirvDir = argv[++i];
@@ -150,6 +153,10 @@ int main(int argc, char** argv) {
             grainMicro = static_cast<float>(std::atof(argv[++i]));
         } else if (std::strcmp(argv[i], "--film-format") == 0 && i + 1 < argc) {
             filmFormat = std::atoi(argv[++i]);
+        } else if (std::strcmp(argv[i], "--look") == 0 && i + 1 < argc) {
+            lookFile = readFilmLookFile(argv[++i]);
+            lookFile.outputRole = 0;
+            haveLookFile = true;
         } else if (std::strcmp(argv[i], "--diffusion-bias") == 0 && i + 1 < argc) {
             diffusionBias = static_cast<float>(std::atof(argv[++i]));
         }
@@ -211,15 +218,18 @@ int main(int argc, char** argv) {
     auto engine = std::make_unique<spektrafilm_native::SpektraFilm>(
         [&] {
             spektrafilm_native::SpektraFilmCreateInfo ci{};
-            ci.look.rgbToRawMethod = method;
+            if (haveLookFile) ci.look = lookFile;
+            ci.look.rgbToRawMethod = haveLookFile ? ci.look.rgbToRawMethod : method;
             // Baked enables match the measured look (arena sizing).
-            ci.look.grainEnabled = grain || prodGrain;
-            ci.look.grainModel = prodGrain ? 1 : 0;
-            ci.look.halationEnabled = halation;
-            ci.look.cameraDiffusionEnabled = diffusion;
-            ci.look.printDiffusionEnabled = printDiffusion;
-            ci.look.scannerEnabled = scanner;
-            ci.look.dirCouplersAmount = dir ? 0.5f : 0.0f;
+            if (!haveLookFile) {
+                ci.look.grainEnabled = grain || prodGrain;
+                ci.look.grainModel = prodGrain ? 1 : 0;
+                ci.look.halationEnabled = halation;
+                ci.look.cameraDiffusionEnabled = diffusion;
+                ci.look.printDiffusionEnabled = printDiffusion;
+                ci.look.scannerEnabled = scanner;
+                ci.look.dirCouplersAmount = dir ? 0.5f : 0.0f;
+            }
             if (dirFlat) {
                 ci.look.dirCouplersAmount = 1.0f;
                 ci.look.dirCouplersDiffusionUm = 0.0f;
@@ -360,7 +370,8 @@ int main(int argc, char** argv) {
 
     spektrafilm_native::SpektraFilmRecordInfo ri{};
     ri.commandBuffer = cmd;
-    ri.look.rgbToRawMethod = method;
+    if (haveLookFile) ri.look = lookFile;
+    else ri.look.rgbToRawMethod = method;
     if (negBleach) {
         ri.look.negativeBleachBypassAmount = 0.5f;
     }

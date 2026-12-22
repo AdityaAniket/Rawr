@@ -69,11 +69,12 @@ bool SingleFrameCaptureDevelop::start(const std::shared_ptr<const rawrcam::imagi
         // DNG writer is never mutated; without a map the demosaic reads
         // the shared bytes directly (no copy).
         std::shared_ptr<const std::vector<uint8_t>> demosaicRaw(capturedHandle, &captured.raw16);
-        // Rawr 17U fork (Dec 10): frames of 1/8 s or longer also get the hot pixels that long bursts of this camera
-        // proved (HotPixelMemory); the camera's own map is empty on the 17 Ultra.
+        // Rawr 17U fork (Dec 10): frames of 1/30 s or longer also get the hot pixels that long bursts of this camera
+        // proved (HotPixelMemory); the camera's own map is empty on the 17 Ultra. From 1/30 s, not 1/8 s (Dec 17, Tom's
+        // report: the 3.2x still showed them; on the 17U, 3.2x Normal at 1/15 ISO 800, 9 white dots were left).
         std::vector<int32_t> hotMap = captured.metadata.hotPixelMap;
         std::size_t learned = 0, found = 0;
-        if (captured.metadata.exposureTimeNs >= 125'000'000LL) {
+        if (captured.metadata.exposureTimeNs >= 33'000'000LL) {
             const auto known = develop::HotPixelMemory::sites(camera.cameraId, captured.width, captured.height);
             learned = known.size() / 2;
             hotMap.insert(hotMap.end(), known.begin(), known.end());

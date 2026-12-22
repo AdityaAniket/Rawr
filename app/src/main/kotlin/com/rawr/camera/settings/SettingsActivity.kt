@@ -12,9 +12,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import com.rawr.camera.MainActivity
+import com.rawr.camera.i18n.I18n
+import com.rawr.camera.i18n.tr
 import com.rawr.camera.settings.architecture.ImportLutStage
 import com.rawr.camera.settings.architecture.OpenLensEditor
 import com.rawr.camera.settings.architecture.OpenSection
@@ -26,7 +31,10 @@ import com.rawr.camera.settings.model.SettingsSection
 import com.rawr.camera.settings.preferences.BackupSection
 import com.rawr.camera.settings.preferences.GpuDriverFileStore
 import com.rawr.camera.settings.preferences.LutProfileFileStore
+import com.rawr.camera.settings.preferences.PreparedBackup
 import com.rawr.camera.settings.ui.AndroidLensHardware
+import com.rawr.camera.settings.ui.BackupDialog
+import com.rawr.camera.settings.ui.BackupDialogRequest
 import com.rawr.camera.settings.ui.SettingsRoute
 import com.rawr.camera.storage.PickFile
 import com.rawr.camera.storage.launchPicker
@@ -89,6 +97,11 @@ class SettingsActivity : ComponentActivity() {
             pendingLutTargetProfileId = null
         }
 
+    /** The backup dialog on show, if any; drawn over Settings in [setContent]. */
+    private var backupDialog by mutableStateOf<BackupDialogRequest?>(null)
+    /** Title and details of a finished restore that has more to say than a toast can show. */
+    private var restoreNotice by mutableStateOf<Pair<String, String>?>(null)
+
     private val backupExportSelection = BackupExportSelection()
     private val backupExportFolderPicker =
         registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
@@ -101,9 +114,9 @@ class SettingsActivity : ComponentActivity() {
             if (tree != null) exportDiagnosticsBundle(tree)
         }
 
-    private val backupImportFolderPicker =
-        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
-            if (tree != null) pickBackupInFolder(tree)
+    private val backupImportPicker =
+        registerForActivityResult(PickFile()) { uri ->
+            if (uri != null) confirmRestore(displayNameOf(uri), uri)
         }
 
     private val lensHardware by lazy { AndroidLensHardware(this) }
@@ -135,10 +148,24 @@ class SettingsActivity : ComponentActivity() {
                     onPickSaveDirectory = ::pickSaveDirectory,
                     onExportDiagnosticsBundle = { launchFolderPicker(diagnosticsFolderPicker) },
                     onExportBackup = ::chooseExportSections,
-                    onImportBackup = { launchFolderPicker(backupImportFolderPicker) },
+                    onImportBackup = ::pickBackup,
                     onRequestSaveNotificationPermission = ::requestSaveNotificationPermission,
                     lensHardware = lensHardware
                 )
+                backupDialog?.let { request -> BackupDialog(request) { backupDialog = null } }
+                // A toast shows two lines at most, which cut the "skipped" part off; the result gets a dialog.
+                restoreNotice?.let { notice ->
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { restoreNotice = null },
+                        title = { androidx.compose.material3.Text(notice.first) },
+                        text = { androidx.compose.material3.Text(notice.second) },
+                        confirmButton = {
+                            androidx.compose.material3.TextButton(onClick = { restoreNotice = null }) {
+                                androidx.compose.material3.Text(tr("OK"))
+                            }
+                        }
+                    )
+                }
             }
         }
     }
@@ -146,6 +173,15 @@ class SettingsActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         backupExportSelection.save(outState)
         super.onSaveInstanceState(outState)
+    }
+
+    override fun onDestroy() {
+        // A dialog still open is lost with the activity (rotation, theme change): let go of the staged backup.
+        backupDialog?.let { request ->
+            backupDialog = null
+            request.onCancel()
+        }
+        super.onDestroy()
     }
 
     override fun onResume() {
@@ -220,34 +256,27 @@ class SettingsActivity : ComponentActivity() {
         }
     }
 
-    /** Checkbox dialog over [offered]; LUT profiles stay opt-in. */
+    /** Shows the backup dialog (the app's own, in [setContent]); [restoring] adds the "add to mine" switch. */
     private fun chooseSections(
         title: String,
         action: String,
         offered: List<BackupSection>,
+        summary: List<String> = emptyList(),
+        subtitle: String? = null,
+        isOn: (BackupSection) -> Boolean = { it.defaultOn },
+        restoring: Boolean = false,
         onCancel: () -> Unit = {},
-        onChosen: (Set<BackupSection>) -> Unit
+        onChosen: (Set<BackupSection>, Boolean) -> Unit
     ) {
-        val checked = offered.map { it.defaultOn }.toBooleanArray()
-        android.app.AlertDialog.Builder(this)
-            .setTitle(title)
-            .setMultiChoiceItems(offered.map { it.label }.toTypedArray(), checked) { _, which, on -> checked[which] = on }
-            .setNegativeButton(android.R.string.cancel) { _, _ -> onCancel() }
-            .setOnCancelListener { onCancel() }
-            .setPositiveButton(action) { _, _ ->
-                val chosen = offered.filterIndexed { i, _ -> checked[i] }.toSet()
-                if (chosen.isEmpty()) {
-                    onCancel()
-                    Toast.makeText(this, "Nothing selected", Toast.LENGTH_SHORT).show()
-                } else {
-                    onChosen(chosen)
-                }
-            }.show()
+        // Only a restore can add to what is on the phone, and only a restore replaces anything.
+        backupDialog = BackupDialogRequest(
+            title, subtitle, action, offered, summary, isOn, restoring, restoring, onCancel, onChosen
+        )
     }
 
     private fun chooseExportSections() {
-        chooseSections("Export backup", "Choose folder", BackupSection.entries) {
-            backupExportSelection.sections = it
+        chooseSections(tr("Export backup"), tr("Choose folder"), BackupSection.entries) { sections, _ ->
+            backupExportSelection.sections = sections
             launchFolderPicker(backupExportFolderPicker)
         }
     }
@@ -266,7 +295,7 @@ class SettingsActivity : ComponentActivity() {
                             DocumentsContract.createDocument(contentResolver, parent, "application/zip", displayName)
                         ) { "Unable to create backup file" }
                     try {
-                        contentResolver.openOutputStream(target, "wt")!!.use { viewModel.backupStore.export(values, sections, it) }
+                        contentResolver.openOutputStream(target, "wt")!!.use { viewModel.backupStore.export(values, sections, it, I18n.language) }
                     } catch (t: Throwable) {
                         runCatching { DocumentsContract.deleteDocument(contentResolver, target) }
                         throw t
@@ -283,37 +312,17 @@ class SettingsActivity : ComponentActivity() {
         }, "rawr-backup-export").start()
     }
 
-    /** Lists the zips in the picked folder, newest first, and restores the one the user taps. */
-    private fun pickBackupInFolder(tree: android.net.Uri) {
-        val backups =
-            runCatching {
-                val children =
-                    DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-                val columns =
-                    arrayOf(
-                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                        DocumentsContract.Document.COLUMN_LAST_MODIFIED
-                    )
-                contentResolver.query(children, columns, null, null, null)?.use { c ->
-                    buildList {
-                        while (c.moveToNext()) {
-                            val name = c.getString(1) ?: continue
-                            if (!name.endsWith(".zip", true)) continue
-                            add(Triple(name, c.getLong(2), DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0))))
-                        }
-                    }
-                }.orEmpty().sortedByDescending { it.second }
-            }.getOrElse { emptyList() }
-        if (backups.isEmpty()) {
-            Toast.makeText(this, "No backup zip in that folder", Toast.LENGTH_LONG).show()
-            return
-        }
-        android.app.AlertDialog.Builder(this)
-            .setTitle("Restore backup")
-            .setItems(backups.map { it.first }.toTypedArray()) { _, which -> confirmRestore(backups[which].first, backups[which].third) }
-            .show()
+    /** Opens the system file picker on the backup zip itself, no folder step. */
+    private fun pickBackup() {
+        backupImportPicker.launchPicker(this, arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
     }
+
+    private fun displayNameOf(uri: android.net.Uri): String =
+        runCatching {
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "backup"
 
     private fun confirmRestore(name: String, uri: android.net.Uri) {
         val store = viewModel.backupStore
@@ -329,23 +338,54 @@ class SettingsActivity : ComponentActivity() {
                     store.discard(contents)
                     return@runOnUiThread
                 }
+                val info = contents.info
                 chooseSections(
-                    "Restore $name",
-                    "Restore",
+                    tr("Restore"),
+                    tr("Restore"),
                     BackupSection.entries.filter { it in contents.sections },
+                    summary = backupSummary(info, ::tr) { java.text.DateFormat.getDateTimeInstance(
+                        java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(java.util.Date(it)) },
+                    subtitle = name,
+                    isOn = { restoreDefault(it, info) },
+                    restoring = true,
                     onCancel = { store.discard(contents) }
-                ) { sections ->
+                ) { sections, add ->
                     Thread({
                         // LUT files are installed here, off the main thread.
+                        var prepared: PreparedBackup? = null
                         val result = runCatching {
-                            val restored = store.prepare(contents, sections)
+                            val restored = store.prepare(contents, sections, add, viewModel.editor.state.value)
+                            prepared = restored
                             kotlinx.coroutines.runBlocking {
                                 viewModel.editor.updateAndAwaitPersistence(restored::merge)
                             }
+                            restored
                         }
+                        // LUT files installed for a restore that then failed would stay on the phone for good.
+                        result.onFailure { prepared?.discard() }
                         runOnUiThread {
-                            result.onSuccess {
-                                Toast.makeText(this, "Backup restored", Toast.LENGTH_SHORT).show()
+                            result.onSuccess { restored ->
+                                val language = restored.language
+                                // A language this version does not offer (or an imported file) is left alone.
+                                if (language != null && language != I18n.CUSTOM && language in I18n.choices(this)) {
+                                    I18n.select(this, language)
+                                }
+                                val now = viewModel.editor.state.value
+                                val needLut = now.lookLibrary.looks
+                                    .filter { it.look.missingLutIds(now.userLutProfiles.map { p -> p.id }).isNotEmpty() }.map { it.name }
+                                val message = restoreMessage(restored.report, ::tr, needLut)
+                                // Rawr 17U fork: the fork's own preferences came back too (ForkBackup): the app starts
+                                // again to read them. With a report to read first, it asks for that instead.
+                                val forkRestored = com.rawr.camera.settings.preferences.ForkBackup.restored
+                                if (forkRestored && !restored.report.isEmpty) {
+                                    Toast.makeText(this, tr("Close and reopen Rawr to load the restored layout"), Toast.LENGTH_LONG).show()
+                                }
+                                if (restored.report.isEmpty && needLut.isEmpty()) {
+                                    Toast.makeText(this, if (forkRestored) message + "\n" + tr("Rawr restarts to load it") else message, Toast.LENGTH_SHORT).show()
+                                    com.rawr.camera.settings.preferences.ForkBackup.restartAfterRestore(this)
+                                } else {
+                                    restoreNotice = message.substringBefore('\n') to message.substringAfter('\n')
+                                }
                             }.onFailure {
                                 Toast.makeText(this, it.message ?: "Unable to restore backup", Toast.LENGTH_LONG).show()
                             }

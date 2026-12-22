@@ -497,7 +497,10 @@ void writeHeader(Writer& w, CaptureJob& job) {
       job.jpeg.develop.highlightCompression, job.jpeg.develop.multiframeChromaDenoise, job.dng.compression,
       job.mergedDng.compression);
     w(job.dng.deviceDisplayModel, job.mergedDng.deviceDisplayModel);
-    w(job.jpeg.develop.captureSharpenIterations);
+    // One word: the iterations, bit 31 = fine detail (older journals read as Richardson-Lucy).
+    std::uint32_t sharpening = job.jpeg.develop.captureSharpenIterations |
+                               (job.jpeg.develop.captureSharpenFineDetail ? develop::kCaptureSharpenFineDetailBit : 0u);
+    w(sharpening);
     const auto& context = job.frame.metadata.cameraContext
                               ? job.frame.metadata.cameraContext
                               : (job.metadata.empty() ? nullptr : job.metadata.front().cameraContext);
@@ -869,8 +872,12 @@ CaptureJob loadImpl(const std::string& path,
             r(job.dng.compression, job.mergedDng.compression);
         if (hasDisplayModel)
             r(job.dng.deviceDisplayModel, job.mergedDng.deviceDisplayModel);
-        if (hasSharpening)
-            r(job.jpeg.develop.captureSharpenIterations);
+        if (hasSharpening) {
+            std::uint32_t sharpening = 0;
+            r(sharpening);
+            job.jpeg.develop.captureSharpenFineDetail = (sharpening & develop::kCaptureSharpenFineDetailBit) != 0;
+            job.jpeg.develop.captureSharpenIterations = sharpening & ~develop::kCaptureSharpenFineDetailBit;
+        }
         if (hasDistortion) {
             std::optional<geometry::LensDistortionModel> distortion;
             r(distortion);

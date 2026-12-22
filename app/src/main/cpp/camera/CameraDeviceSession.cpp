@@ -180,15 +180,19 @@ ANativeWindow* CameraDeviceSession::addDrainedReader(uint32_t width, uint32_t he
                     AImage_getWidth(image, &width);
                     AImage_getHeight(image, &height);
                     AImage_getTimestamp(image, &timestampNs);
-                    if (AImage_getPlaneData(image, 0, &data, &length) == AMEDIA_OK && data && width > 0) {
+                    if (AImage_getPlaneData(image, 0, &data, &length) == AMEDIA_OK && data &&
+                        width >= 4 && width % 4 == 0 && height > 0 && length > 0) {
                         const size_t rowBytes = size_t(width) / 4u * 5u;
                         const uint32_t rows = imaging::filledRows(
                             data, rowBytes, uint32_t(std::min<int64_t>(height, int64_t(length) / int64_t(rowBytes))));
                         imaging::LoficGrab::instance().offerShort(timestampNs, data, uint32_t(width), rows);
                     }
                 }
-                // Rawr 17U fork, LOFIC viewfinder (phase 2): every Short is kept for the upload of its Long.
-                if (imaging::LoficGrab::viewfinderMergeEnabled()) {
+                // Metering requires exact timestamps and is independent of display fusion.
+                auto& grab = imaging::LoficGrab::instance();
+                const bool previewMerge = imaging::LoficGrab::viewfinderMergeEnabled();
+                const bool liveMeter = grab.liveMeterWanted();
+                if (previewMerge || liveMeter) {
                     uint8_t* data = nullptr;
                     int length = 0;
                     int32_t width = 0, height = 0;
@@ -196,10 +200,14 @@ ANativeWindow* CameraDeviceSession::addDrainedReader(uint32_t width, uint32_t he
                     AImage_getWidth(image, &width);
                     AImage_getHeight(image, &height);
                     AImage_getTimestamp(image, &timestampNs);
-                    if (AImage_getPlaneData(image, 0, &data, &length) == AMEDIA_OK && data && width > 0 && height > 0) {
+                    if (AImage_getPlaneData(image, 0, &data, &length) == AMEDIA_OK && data &&
+                        width >= 4 && width % 4 == 0 && height > 0 && length > 0) {
                         const size_t rowBytes = size_t(width) / 4u * 5u;
                         const uint32_t rows = uint32_t(std::min<int64_t>(height, int64_t(length) / int64_t(rowBytes)));
-                        imaging::LoficGrab::instance().keepViewfinderShort(timestampNs, data, rowBytes, rows);
+                        if (liveMeter)
+                            grab.offerMeterShort(timestampNs, data, rowBytes, uint32_t(width), rows);
+                        if (previewMerge)
+                            grab.keepViewfinderShort(timestampNs, data, rowBytes, rows);
                     }
                 }
                 // Rawr 17U fork, adaptive LOFIC exposure: the Short's highlight headroom, every 15th frame (0.5 s).
@@ -453,6 +461,40 @@ std::optional<LensRoute> CameraDeviceSession::select(const LensRoute& requested,
                  " reason=placeholder_forward_matrix");
             borrowed = true;
             break;
+        }
+        // No real calibration for this sensor anywhere (vivo V2562 and OPPO PKJ110 front cameras: ColorMatrix and
+        // ForwardMatrix are all sRGB placeholders, and the ISP's per-frame matrix is identity). Camera RGB shown
+        // as sRGB is visibly dull, so use the phone's main back camera calibration as a generic one. Its
+        // CameraCalibration is that unit's own sensor trim, so it is reset to identity.
+        if (!borrowed) {
+            ACameraIdList* list = nullptr;
+            if (ACameraManager_getCameraIdList(manager_, &list) == ACAMERA_OK && list) {
+                for (int i = 0; i < list->numCameras && !borrowed; ++i) {
+                    const std::string id = list->cameraIds[i];
+                    if (id == route.cameraId) continue;
+                    ACameraMetadata* donorChars = nullptr;
+                    if (!ok(ACameraManager_getCameraCharacteristics(manager_, id.c_str(), &donorChars)) || !donorChars)
+                        continue;
+                    std::string donorError;
+                    auto donor = metadata::readCameraContextMetadata(donorChars, id, route.lensId, generation_,
+                                                                     route.stream.width, route.stream.height,
+                                                                     &donorError);
+                    ACameraMetadata_free(donorChars);
+                    if (!donor || donor->lensFacing != ACAMERA_LENS_FACING_BACK) continue;
+                    color::repairPlaceholderForwardMatrices(donor->color);
+                    if (color::hasPlaceholderForwardMatrix(donor->color) || !donor->color.forwardMatrix1.valid)
+                        continue;
+                    metadata::Matrix3x3 identity{};   // rowMajor defaults to identity
+                    identity.valid = true;
+                    donor->color.calibrationTransform1 = identity;
+                    donor->color.calibrationTransform2 = identity;
+                    parsed->color = donor->color;
+                    diag("CAMERA_COLOR_BORROWED cameraId=" + route.cameraId + " lens=" + route.lensId + " from=" + id +
+                         " reason=generic_main_camera");
+                    borrowed = true;
+                }
+                ACameraManager_deleteCameraIdList(list);
+            }
         }
         if (!borrowed)
             diag("CAMERA_COLOR_PLACEHOLDER_UNRESOLVED cameraId=" + route.cameraId + " lens=" + route.lensId);

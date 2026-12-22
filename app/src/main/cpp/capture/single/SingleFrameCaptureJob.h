@@ -16,6 +16,7 @@ class SingleFrameCaptureJob final {
     bool deferredSnapshotBusy() const noexcept { return acquisition_.busy(); }
     bool copyingCameraImage() const noexcept { return acquisition_.copyingCameraImage(); }
     uint64_t requestRawStillCapture(encoding::dng::DngCaptureContext, JpegCaptureRequest);
+    void adoptReady(SingleFrameSnapshot snapshot) { acquisition_.adoptReady(std::move(snapshot), requestId_); }
     void expectOptimizedFrame(uint64_t id, std::chrono::milliseconds extraWait) {
         acquisition_.expectOptimizedFrame(id, extraWait);
     }

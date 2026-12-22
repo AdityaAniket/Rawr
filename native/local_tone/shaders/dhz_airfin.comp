@@ -1,0 +1,31 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// One workgroup: airlight A = mean RGB of the selected pixels, made colourless (the mean of its channels on all
+// three: the white atmospheric veil of Tarel & Hautiere 2009 for white-balanced input; darktable keeps the
+// colour, which turns dark pixels next to highlights blue), distance_max = -1.125 ln(crit_haze),
+// t_min = clamp(exp(-distance distance_max), 1/1024, 1) (hazeremoval.c).
+layout(local_size_x = 256) in;
+#include "dhz_common.glsl"
+
+shared vec4 red[256];
+
+void main() {
+    uint lid = gl_LocalInvocationIndex, groups = pc.mode;
+    vec4 sum = vec4(0.0);
+    for (uint g = lid; g < groups; g += 256u) sum += partial[g];
+    red[lid] = sum;
+    barrier();
+    for (uint off = 128u; off > 0u; off >>= 1u) {
+        if (lid < off) red[lid] += red[lid + off];
+        barrier();
+    }
+    if (lid == 0u) {
+        vec4 s = red[0];
+        vec3 a = s.a > 0.0 ? s.rgb / s.a : vec3(0.0);
+        st.A = vec4(vec3((a.r + a.g + a.b) * (1.0 / 3.0)), 0.0);
+        float crit = st.crit;
+        float dmax = crit > 0.0 ? -1.125 * log(crit) : 44.3614196;  // ln(FLT_MAX) / 2
+        st.distanceMax = dmax;
+        st.tmin = clamp(exp(-pc.distance * dmax), 1.0 / 1024.0, 1.0);
+    }
+}

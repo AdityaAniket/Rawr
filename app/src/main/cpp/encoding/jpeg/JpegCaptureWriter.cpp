@@ -131,11 +131,16 @@ inline float halfToFloat(std::uint16_t h) noexcept {
     return out;
 }
 
-inline std::uint16_t halfToUnorm16(std::uint16_t h) noexcept {
-    const float v = halfToFloat(h);
-    if (!(v > 0.0f)) return 0u;
-    if (v >= 1.0f) return 65535u;
-    return static_cast<std::uint16_t>(v * 65535.0f + 0.5f);
+inline const std::uint16_t* halfToUnorm16Lut() noexcept {
+    static const std::uint16_t* lut = [] {
+        auto* table = new std::uint16_t[65536];
+        for (std::uint32_t i = 0; i < 65536u; ++i) {
+            const float v = halfToFloat(static_cast<std::uint16_t>(i));
+            table[i] = !(v > 0.0f) ? 0u : (v >= 1.0f ? 65535u : static_cast<std::uint16_t>(v * 65535.0f + 0.5f));
+        }
+        return table;
+    }();
+    return lut;
 }
 
 
@@ -341,10 +346,11 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
                             ihdr.bit_depth = 16;
                             rgb.resize(pixelCount * 6u);
                             const auto* src16 = reinterpret_cast<const std::uint16_t*>(pixels);
+                            const std::uint16_t* lut = halfToUnorm16Lut();
                             for (std::size_t i = 0; i < pixelCount; ++i) {
-                                const std::uint16_t r = halfToUnorm16(src16[i * 4u + 0u]);
-                                const std::uint16_t g = halfToUnorm16(src16[i * 4u + 1u]);
-                                const std::uint16_t b = halfToUnorm16(src16[i * 4u + 2u]);
+                                const std::uint16_t r = lut[src16[i * 4u + 0u]];
+                                const std::uint16_t g = lut[src16[i * 4u + 1u]];
+                                const std::uint16_t b = lut[src16[i * 4u + 2u]];
                                 rgb[i * 6u + 0u] = static_cast<unsigned char>(r >> 8);
                                 rgb[i * 6u + 1u] = static_cast<unsigned char>(r & 0xFFu);
                                 rgb[i * 6u + 2u] = static_cast<unsigned char>(g >> 8);

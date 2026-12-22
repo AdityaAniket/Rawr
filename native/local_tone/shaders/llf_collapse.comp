@@ -1,0 +1,14 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Collapse one level in place: A_l = up(out_l+1) + A_l, out_top = the input's
+// Gaussian residual (Burt & Adelson 1983 pyramid collapse).
+layout(local_size_x = 16, local_size_y = 8) in;
+#include "llf_common.glsl"
+
+void main() {
+    LlfLevel a = lv[pc.level], c = lv[pc.level + 1u];
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(a.w) || p.y >= int(a.h)) return;
+    uint i = uint(p.y) * a.w + uint(p.x);
+    A[a.a + i] += llfUpOut(c, p);
+}

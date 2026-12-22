@@ -86,7 +86,8 @@ fun SettingsScreen(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = if (embedded) WindowInsets(0) else ScaffoldDefaults.contentWindowInsets,
         topBar = {
-            TopAppBar(
+            // Rextone has its own header with back and the look's name.
+            if ((state.presentation.destination as? SettingsDestination.Section)?.section != SettingsSection.Rextone) TopAppBar(
                 title = { Text(tr(destinationTitle(state.presentation.destination))) },
                 windowInsets = if (embedded) WindowInsets(0) else TopAppBarDefaults.windowInsets,
                 navigationIcon = {
@@ -201,14 +202,14 @@ private fun SettingsHome(
         com.rawr.camera.integration.GripUsbReader.attached(gripContext)
     }
     // Rawr 17U fork: grouped by what the user wants to do. Photo, Look, RAW development and System are hubs
-    // (SettingsHubs.kt) linking to Ed's pages; Video, Viewfinder & controls and Lenses open their page directly.
+    // (SettingsHubs.kt) linking to Ed's pages; Video, Display & Control and Lenses open their page directly.
     val entries =
         listOf(
             SettingsHomeEntry(SettingsSection.PhotoHub, Icons.Rounded.CameraAlt, "Photo", "Capture, multiframe, DNG, JPEG"),
             SettingsHomeEntry(SettingsSection.LookHub, Icons.Rounded.Tune, "Look", "Tone & colour, film simulation, dynamic range, LUT"),
             SettingsHomeEntry(SettingsSection.RawHub, Icons.Rounded.Image, "RAW development", "Demosaic, denoise, sharpening, lens corrections, Renderer"),
             SettingsHomeEntry(SettingsSection.VideoEncoder, Icons.Rounded.Videocam, "Video", "Encoder, format and bitrate"),
-            SettingsHomeEntry(SettingsSection.DisplayControls, Icons.Rounded.MonitorHeart, "Viewfinder & controls", "Display, controls (zoom, focus, remote), style"),
+            SettingsHomeEntry(SettingsSection.DisplayControls, Icons.Rounded.MonitorHeart, "Display & Control", "Display, controls (zoom, focus, remote), style"),
             SettingsHomeEntry(SettingsSection.Lens, Icons.Rounded.Description, "Lenses", "The lens buttons and each lens's setup"),
             SettingsHomeEntry(SettingsSection.SystemHub, Icons.Rounded.Science, "System", "Storage, language, experimental, debug, backup"),
             SettingsHomeEntry(SettingsSection.About, Icons.Rounded.Info, "About", "Version, credits, licences")

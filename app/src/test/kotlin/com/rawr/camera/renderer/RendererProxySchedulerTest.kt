@@ -133,4 +133,30 @@ class RendererProxySchedulerTest {
         assertEquals(a.overviewKey, b.overviewKey)
         assertNotEquals(a.overviewKey, a.copy(job = a.job.copy(megapixels = 12.5)).overviewKey)
     }
+
+    @Test fun anOverviewAnotherSessionCancelledIsAskedAgain() = runTest {
+        val requests = MutableStateFlow(request())
+        var overviews = 0
+        val failures = mutableListOf<String?>()
+        RendererProxyScheduler(backgroundScope, requests, {
+            overviews++
+            if (overviews == 1) throw IllegalStateException("Cancelled")
+        }, {}, { failures += it.message })
+        runCurrent(); advanceTimeBy(150); runCurrent()
+        assertEquals(2, overviews)
+        assertEquals(listOf<String?>("Cancelled"), failures)
+    }
+
+    @Test fun cancelledRetriesStopAfterFiveAndOtherFailuresAreNotRetried() = runTest {
+        val requests = MutableStateFlow(request())
+        var cancelled = 0
+        RendererProxyScheduler(backgroundScope, requests, { cancelled++; throw IllegalStateException("Cancelled") }, {}, {})
+        runCurrent(); advanceTimeBy(2000); runCurrent()
+        assertEquals(6, cancelled)
+        val other = MutableStateFlow(request())
+        var failed = 0
+        RendererProxyScheduler(backgroundScope, other, { failed++; throw IllegalStateException("Out of memory") }, {}, {})
+        runCurrent(); advanceTimeBy(2000); runCurrent()
+        assertEquals(1, failed)
+    }
 }

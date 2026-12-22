@@ -40,16 +40,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rawr.camera.architecture.CaptureDispatch
-import com.rawr.camera.architecture.CycleOutputFormat
-import com.rawr.camera.architecture.LockWhiteBalance
 import com.rawr.camera.architecture.SetExposureCandidate
 import com.rawr.camera.architecture.SetExposureMode
 import com.rawr.camera.architecture.SetFocusMode
-import com.rawr.camera.architecture.SetManualFocus
 import com.rawr.camera.architecture.SetWhiteBalanceMode
-import com.rawr.camera.model.CaptureOutputFormat
 import com.rawr.camera.model.CaptureUiState
-import com.rawr.camera.model.DiscreteExposureCapability
 import com.rawr.camera.model.ExposureMode
 import com.rawr.camera.model.ExposureParameter
 import com.rawr.camera.model.FocusMode
@@ -58,7 +53,10 @@ import com.rawr.camera.model.RenderProfileSelection
 import com.rawr.camera.model.WhiteBalanceMode
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import org.json.JSONObject
+import com.rawr.camera.mem.MemApplier
+import com.rawr.camera.mem.MemSlot
+import com.rawr.camera.mem.MemStore
+import com.rawr.camera.ui.drawers.MemSession
 
 /**
  * Rawr 17U fork: MEM, saved sets of photo settings (an idea of iG0Lka_ru (Telegram), Dec 8: like a camera's custom
@@ -66,131 +64,70 @@ import org.json.JSONObject
  * shows all it holds. A tap applies one to the lens in use, a long press on an empty one saves the settings in use, on a
  * used one opens Save here / Rename / Delete. BACK (also a long press on the MEM key; iG0Lka_ru, Dec 9) returns to
  * the settings in use before the first place was applied; RESET (Paulo, Dec 9) sets auto exposure at EV 0, auto white
- * balance and AF, leaving the look and the file as they are. A place holds the exposure mode with shutter, ISO and EV, the white
- * balance, the focus mode (with the MF position), the look and DNG/JPEG; never the lens. Photo only.
+ * balance and AF, leaving the look and the file as they are. Photo only.
+ *
+ * Since Ed's MEM (his #225, Dec 17, built on this fork's) the places, BACK's settings and applying them are his
+ * (com.rawr.camera.mem: MemSlot, MemStore, MemApplier), so Studio, Minimal and Original share the same five places.
+ * This object keeps the fork's tray and key on top of them. Places saved before #225 move into his store once.
  */
 internal object MemSlots {
-    const val COUNT = 5
-    const val NAME_MAX = 8
+    const val COUNT = MemStore.COUNT
+    const val NAME_MAX = MemSlot.NAME_MAX
     private const val PREFS = "rawr_mem_slots"
 
-    data class Slot(
-        val name: String,
-        val exposureMode: ExposureMode,
-        val shutterId: String,
-        val isoId: String,
-        val evId: String,
-        val shutterLabel: String,
-        val isoLabel: String,
-        val evLabel: String,
-        val wbMode: WhiteBalanceMode,
-        val wbTempK: Int,
-        val wbTint: Int,
-        val focusMode: FocusMode,
-        val mfNormalized: Float,
-        val lookKey: String,
-        val lookLabel: String,
-        val dng: Boolean,
-        val jpeg: Boolean
-    ) {
-        fun toJson(): String = JSONObject().apply {
-            put("name", name); put("exposureMode", exposureMode.name)
-            put("shutterId", shutterId); put("isoId", isoId); put("evId", evId)
-            put("shutterLabel", shutterLabel); put("isoLabel", isoLabel); put("evLabel", evLabel)
-            put("wbMode", wbMode.name); put("wbTempK", wbTempK); put("wbTint", wbTint)
-            put("focusMode", focusMode.name); put("mf", mfNormalized.toDouble())
-            put("lookKey", lookKey); put("lookLabel", lookLabel); put("dng", dng); put("jpeg", jpeg)
-        }.toString()
+    /** Ed's MEM for the capture screen in use (ClassicCaptureLayout sets it). */
+    var session by mutableStateOf<MemSession?>(null)
+    /** Whether Rawr's auto exposure is on (ClassicCaptureLayout), saved with a place as Ed's MEM does. */
+    var rawrAe by mutableStateOf(false)
 
-        /** The first line: exposure and white balance. */
-        val exposureLine: String get() {
-            val parts = mutableListOf<String>()
-            when (exposureMode) {
-                ExposureMode.Manual -> { parts += shutterLabel; parts += "ISO $isoLabel" }
-                ExposureMode.ShutterPriority -> { parts += "S $shutterLabel"; parts += "EV $evLabel" }
-                ExposureMode.IsoPriority -> { parts += "I ISO $isoLabel"; parts += "EV $evLabel" }
-                ExposureMode.Auto -> { parts += "AUTO"; parts += "EV $evLabel" }
-            }
-            parts += if (wbMode == WhiteBalanceMode.ManualTempTint) "${wbTempK}K" + (if (wbTint != 0) " ${if (wbTint > 0) "+" else ""}$wbTint" else "")
-                else if (wbMode == WhiteBalanceMode.Auto) "AWB" else wbMode.shortLabel
-            return parts.joinToString(" · ")
-        }
-
-        /** The second line: focus, look and file. */
-        val restLine: String get() = listOf(
-            when (focusMode) { FocusMode.Mf -> "MF"; FocusMode.AfLock -> "AF-L"; FocusMode.Af -> "AF" },
-            lookLabel.uppercase(),
-            if (dng && jpeg) "DNG+J" else if (dng) "DNG" else "JPEG"
-        ).joinToString(" · ")
-
-        companion object {
-            fun fromJson(text: String): Slot? = runCatching {
-                val o = JSONObject(text)
-                Slot(
-                    o.optString("name"), ExposureMode.valueOf(o.getString("exposureMode")),
-                    o.getString("shutterId"), o.getString("isoId"), o.getString("evId"),
-                    o.optString("shutterLabel"), o.optString("isoLabel"), o.optString("evLabel"),
-                    WhiteBalanceMode.valueOf(o.getString("wbMode")), o.getInt("wbTempK"), o.getInt("wbTint"),
-                    FocusMode.valueOf(o.getString("focusMode")), o.getDouble("mf").toFloat(),
-                    o.getString("lookKey"), o.optString("lookLabel"), o.getBoolean("dng"), o.getBoolean("jpeg")
-                )
-            }.getOrNull()
-        }
-    }
-
-    var slots by mutableStateOf<List<Slot?>>(List(COUNT) { null })
-        private set
+    val slots: List<MemSlot?> get() = session?.store?.slots ?: List(COUNT) { null }
     var open by mutableStateOf(false)
     /** The looks as the capture screen last had them (CaptureLayout), for the MEM key's value. */
     var profiles by mutableStateOf(RenderProfileQuickState())
     /** How the capture screen picks a look (CaptureLayout), for BACK from the MEM key. */
     var selectProfile: (RenderProfileSelection) -> Unit = {}
     /** The settings in use before the first place was applied, for BACK. */
-    var before by mutableStateOf<Slot?>(null)
-        private set
-    private var loaded = false
+    val before: MemSlot? get() = session?.store?.before?.value
+    private var migrated = false
 
+    /** Moves places saved before Ed's #225 (one key per place on this phone) into his store, once. */
     fun load(context: Context) {
-        if (loaded) return
-        loaded = true
+        if (migrated) return
+        val store = session?.store ?: return
+        migrated = true
         val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        slots = List(COUNT) { i -> p.getString("slot_$i", null)?.let(Slot::fromJson) }
-        before = p.getString("before", null)?.let(Slot::fromJson)
+        val old = List(COUNT) { i -> p.getString("slot_$i", null)?.let(MemSlot::fromJson) }
+        if (old.any { it != null } && store.slots.all { it == null }) {
+            old.forEachIndexed { i, s -> if (s != null) store.save(i, s) }
+            store.setOff() // saving marks a place as in use; after the move none is
+        }
+        if ((0 until COUNT).any { p.contains("slot_$it") })
+            p.edit().apply { (0 until COUNT).forEach { remove("slot_$it") } }.apply()
     }
 
-    private fun storeBefore(context: Context, slot: Slot?) {
-        before = slot
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
-            if (slot == null) remove("before") else putString("before", slot.toJson())
-        }.apply()
+    fun lookLabel(key: String, profiles: RenderProfileQuickState): String =
+        profiles.options.firstOrNull { it.id.key == key }?.label ?: if (key == profiles.selectedId.key) LookSheetState.label else key
+
+    fun exposureLine(slot: MemSlot, state: CaptureUiState): String = slot.exposureLine(state.capabilities)
+    /** Focus, look and file; the file in full (DNG+JPG, as the FILE key shows it), not Ed's short DNG+J (Paulo, Dec 17). */
+    fun restLine(slot: MemSlot, profiles: RenderProfileQuickState): String = listOf(
+        when (slot.focusMode) { FocusMode.Mf -> "MF"; FocusMode.AfLock -> "AF-L"; FocusMode.Af -> "AF" },
+        lookLabel(slot.lookKey, profiles).uppercase(),
+        if (slot.dng && slot.jpeg) "DNG+JPG" else if (slot.dng) "DNG" else "JPG"
+    ).joinToString(" · ")
+
+    fun back(state: CaptureUiState, profiles: RenderProfileQuickState): MemSlot? {
+        val s = session ?: return null
+        val slot = s.store.before.value ?: return null
+        return if (s.applier.off(state, profiles, rawrAe)) slot else null
     }
 
-    /** Called before a place is applied: keeps what is in use, once, until BACK or RESET. */
-    fun rememberBefore(context: Context, state: CaptureUiState, profiles: RenderProfileQuickState) {
-        if (before == null) storeBefore(context, capture(state, profiles, ""))
-    }
-
-    fun back(context: Context, state: CaptureUiState, dispatch: CaptureDispatch, profiles: RenderProfileQuickState,
-             onSelectProfile: (RenderProfileSelection) -> Unit): Slot? {
-        val slot = before ?: return null
-        apply(slot, state, dispatch, profiles, onSelectProfile)
-        storeBefore(context, null)
-        return slot
-    }
-
-    fun reset(context: Context, state: CaptureUiState, dispatch: CaptureDispatch) {
+    fun reset(state: CaptureUiState, dispatch: CaptureDispatch) {
         if (state.exposureControl.mode != ExposureMode.Auto) dispatch(SetExposureMode(ExposureMode.Auto))
-        nearest(state.capabilities.ev, "ev:0", false)?.let { dispatch(SetExposureCandidate(ExposureParameter.Ev, it)) }
+        MemSlot.nearestId(state.capabilities.ev, "ev:0", false)?.let { dispatch(SetExposureCandidate(ExposureParameter.Ev, it)) }
         if (state.whiteBalanceMode != WhiteBalanceMode.Auto) dispatch(SetWhiteBalanceMode(WhiteBalanceMode.Auto))
         if (state.focus.mode != FocusMode.Af) dispatch(SetFocusMode(FocusMode.Af))
-        storeBefore(context, null)
-    }
-
-    private fun store(context: Context, i: Int, slot: Slot?) {
-        slots = slots.toMutableList().also { it[i] = slot }
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
-            if (slot == null) remove("slot_$i") else putString("slot_$i", slot.toJson())
-        }.apply()
+        session?.store?.let { it.clearBefore(); it.setOff() }
     }
 
     fun toggle() {
@@ -198,46 +135,18 @@ internal object MemSlots {
         if (open) { DockTray.close(); SliderBar.close(); DockLayout.claim("mem") }
     }
 
-    fun capture(state: CaptureUiState, profiles: RenderProfileQuickState, name: String): Slot {
-        val c = state.exposureControl
-        val caps = state.capabilities
-        val format = CaptureOutputFormat.from(state.dngEnabled, state.jpegEnabled)
-        return Slot(
-            name = name,
-            exposureMode = c.mode,
-            shutterId = c.requestedShutterId, isoId = c.requestedIsoId, evId = c.requestedEvId,
-            shutterLabel = caps.shutter.candidate(c.requestedShutterId)?.displayLabel ?: "—",
-            isoLabel = caps.iso.candidate(c.requestedIsoId)?.displayLabel ?: "—",
-            evLabel = caps.ev.candidate(c.requestedEvId)?.displayLabel ?: "0",
-            wbMode = state.whiteBalanceMode, wbTempK = state.whiteBalanceTemperatureK, wbTint = state.whiteBalanceTint,
-            focusMode = state.focus.mode, mfNormalized = state.focus.mfNormalized,
-            lookKey = profiles.selectedId.key,
-            lookLabel = profiles.options.firstOrNull { it.id == profiles.selectedId }?.label ?: LookSheetState.label,
-            dng = format.dng, jpeg = format.jpeg
-        )
+    fun save(i: Int, state: CaptureUiState, profiles: RenderProfileQuickState) {
+        session?.store?.save(i, MemSlot.capture(state, profiles, rawrAe, ""))
     }
 
-    fun save(context: Context, i: Int, state: CaptureUiState, profiles: RenderProfileQuickState) =
-        store(context, i, capture(state, profiles, slots[i]?.name.orEmpty()))
+    fun rename(i: Int, name: String) { session?.store?.rename(i, name) }
 
-    fun rename(context: Context, i: Int, name: String) {
-        val slot = slots[i] ?: return
-        store(context, i, slot.copy(name = name.trim().take(NAME_MAX)))
-    }
+    fun delete(i: Int) { session?.store?.delete(i) }
 
-    fun delete(context: Context, i: Int) = store(context, i, null)
-
-    /** The place whose settings are the ones in use now (shown on the MEM key), if any. */
+    /** The place in use now (shown on the MEM key), if any; as Ed's MEM shows it. */
     fun matching(state: CaptureUiState, profiles: RenderProfileQuickState): Int? {
-        val now = capture(state, profiles, "")
-        return slots.indexOfFirst { s ->
-            s != null && s.exposureMode == now.exposureMode &&
-                (s.exposureMode == ExposureMode.Auto || s.exposureMode == ExposureMode.IsoPriority || s.shutterLabel == now.shutterLabel) &&
-                (s.exposureMode == ExposureMode.Auto || s.exposureMode == ExposureMode.ShutterPriority || s.isoLabel == now.isoLabel) &&
-                (s.exposureMode == ExposureMode.Manual || s.evLabel == now.evLabel) &&
-                s.wbMode == now.wbMode && (s.wbMode != WhiteBalanceMode.ManualTempTint || (s.wbTempK == now.wbTempK && s.wbTint == now.wbTint)) &&
-                s.focusMode == now.focusMode && s.lookKey == now.lookKey && s.dng == now.dng && s.jpeg == now.jpeg
-        }.takeIf { it >= 0 }
+        val store = session?.store ?: return null
+        return MemApplier.inUse(store.slots, store.mode, state, profiles, rawrAe, store.settling).index
     }
 
     fun keyValue(state: CaptureUiState): String = keyValue(state, profiles)
@@ -245,53 +154,26 @@ internal object MemSlots {
     fun keyValue(state: CaptureUiState, profiles: RenderProfileQuickState): String =
         matching(state, profiles)?.let { i -> slots[i]?.name?.takeIf { it.isNotBlank() }?.uppercase() ?: "${i + 1}" } ?: "—"
 
-    /** The id of the candidate nearest to [id] on this lens ("iso:200", "ss:8000000", "ev:-3"). */
-    private fun nearest(cap: DiscreteExposureCapability, id: String, log: Boolean): String? {
-        if (cap.candidate(id) != null) return id
-        val prefix = id.substringBefore(':', "")
-        val want = id.substringAfter(':', "").toDoubleOrNull() ?: return null
-        return cap.candidates.filter { it.id.substringBefore(':', "") == prefix }
-            .mapNotNull { c -> c.id.substringAfter(':', "").toDoubleOrNull()?.let { c.id to it } }
-            .minByOrNull { (_, v) -> if (log && v > 0 && want > 0) kotlin.math.abs(kotlin.math.ln(v / want)) else kotlin.math.abs(v - want) }
-            ?.first
-    }
-
-    private fun applyExposure(slot: Slot, state: CaptureUiState, dispatch: CaptureDispatch) {
-        val caps = state.capabilities
-        val m = slot.exposureMode
-        if (m == ExposureMode.Manual || m == ExposureMode.ShutterPriority)
-            nearest(caps.shutter, slot.shutterId, true)?.let { dispatch(SetExposureCandidate(ExposureParameter.Shutter, it)) }
-        if (m == ExposureMode.Manual || m == ExposureMode.IsoPriority)
-            nearest(caps.iso, slot.isoId, true)?.let { dispatch(SetExposureCandidate(ExposureParameter.Iso, it)) }
-        if (m != ExposureMode.Manual)
-            nearest(caps.ev, slot.evId, false)?.let { dispatch(SetExposureCandidate(ExposureParameter.Ev, it)) }
-    }
-
-    fun apply(
-        slot: Slot,
-        state: CaptureUiState,
-        dispatch: CaptureDispatch,
-        profiles: RenderProfileQuickState,
-        onSelectProfile: (RenderProfileSelection) -> Unit
-    ) {
-        if (state.exposureControl.mode != slot.exposureMode) dispatch(SetExposureMode(slot.exposureMode))
-        applyExposure(slot, state, dispatch)
-        if (slot.wbMode == WhiteBalanceMode.ManualTempTint) dispatch(LockWhiteBalance(slot.wbTempK, slot.wbTint))
-        else if (state.whiteBalanceMode != slot.wbMode) dispatch(SetWhiteBalanceMode(slot.wbMode))
-        if (state.focus.mode != slot.focusMode) dispatch(SetFocusMode(slot.focusMode))
-        if (slot.focusMode == FocusMode.Mf) dispatch(SetManualFocus(slot.mfNormalized))
-        if (slot.lookKey != profiles.selectedId.key)
-            profiles.options.firstOrNull { it.id.key == slot.lookKey }?.let { onSelectProfile(it.id) }
-        if (!state.capabilities.dngOnly) {
-            val formats = CaptureOutputFormat.entries
-            val from = formats.indexOf(CaptureOutputFormat.from(state.dngEnabled, state.jpegEnabled))
-            val to = formats.indexOfFirst { it.dng == slot.dng && it.jpeg == slot.jpeg }
-            if (from >= 0 && to >= 0) repeat((to - from).mod(formats.size)) { dispatch(CycleOutputFormat) }
-        }
+    /** Applies place [i] through Ed's MEM; false outside Photo. */
+    fun apply(i: Int, slot: MemSlot, state: CaptureUiState, profiles: RenderProfileQuickState): Boolean {
+        val s = session ?: return false
+        s.applier.apply(slot, state, profiles, rawrAe) ?: return false
+        s.store.use(i, settling = true)
+        return true
     }
 
     /** Applied again a moment later: a new exposure mode is taken by the camera on its next frame, and may seed values. */
-    fun reapplyExposure(slot: Slot, state: CaptureUiState, dispatch: CaptureDispatch) = applyExposure(slot, state, dispatch)
+    fun reapplyExposure(slot: MemSlot, state: CaptureUiState, dispatch: CaptureDispatch) {
+        val caps = state.capabilities
+        val m = state.exposureControl.mode
+        if (m != slot.exposureMode) return
+        if (m == ExposureMode.Manual || m == ExposureMode.ShutterPriority)
+            MemSlot.nearestId(caps.shutter, slot.shutterId, true)?.let { dispatch(SetExposureCandidate(ExposureParameter.Shutter, it)) }
+        if (m == ExposureMode.Manual || m == ExposureMode.IsoPriority)
+            MemSlot.nearestId(caps.iso, slot.isoId, true)?.let { dispatch(SetExposureCandidate(ExposureParameter.Iso, it)) }
+        if (m != ExposureMode.Manual)
+            MemSlot.nearestId(caps.ev, slot.evId, false)?.let { dispatch(SetExposureCandidate(ExposureParameter.Ev, it)) }
+    }
 }
 
 @Composable
@@ -307,7 +189,7 @@ internal fun MemTrayView(
     val haptics = LocalCaptureHaptics.current
     val help = LocalControlHelp.current
     val scope = rememberCoroutineScope()
-    remember { MemSlots.load(context) }
+    remember(MemSlots.session) { MemSlots.load(context) }
     var touched by remember { mutableIntStateOf(0) }
     var menuFor by remember { mutableStateOf<Int?>(null) }
     var renameFor by remember { mutableStateOf<Int?>(null) }
@@ -322,8 +204,8 @@ internal fun MemTrayView(
     LaunchedEffect(state.captureMode) { if (state.captureMode != com.rawr.camera.model.CaptureMode.Photo) MemSlots.open = false }
     val inUse = MemSlots.matching(state, profiles)
 
-    fun summary(slot: MemSlots.Slot) = (if (slot.name.isNotBlank()) slot.name + ": " else "") +
-        slot.exposureLine + " · " + slot.restLine
+    fun summary(slot: MemSlot) = (if (slot.name.isNotBlank()) slot.name + ": " else "") +
+        MemSlots.exposureLine(slot, latest.value) + " · " + MemSlots.restLine(slot, profiles)
 
     Column(
         modifier
@@ -342,9 +224,9 @@ internal fun MemTrayView(
         }
         Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             MemSlots.before?.let { b ->
-                MemAction("↩ BACK", b.exposureLine, "mem_back", Modifier.weight(1f)) {
+                MemAction("↩ BACK", MemSlots.exposureLine(b, state), "mem_back", Modifier.weight(1f)) {
                     haptics.selection()
-                    MemSlots.back(context, latest.value, dispatch, profiles, onSelectProfile)?.let { s ->
+                    MemSlots.back(latest.value, profiles)?.let { s ->
                         scope.launch { delay(500); MemSlots.reapplyExposure(s, latest.value, dispatch) }
                     }
                     help?.show("MEM: back to the settings before")
@@ -353,7 +235,7 @@ internal fun MemTrayView(
             }
             MemAction("⟲ RESET", "AUTO · EV 0 · AWB · AF", "mem_reset", Modifier.weight(1f)) {
                 haptics.selection()
-                MemSlots.reset(context, latest.value, dispatch)
+                MemSlots.reset(latest.value, dispatch)
                 help?.show("MEM: auto exposure, EV 0, auto white balance, AF")
                 MemSlots.open = false
             }
@@ -371,8 +253,8 @@ internal fun MemTrayView(
                             haptics.longPress()
                             touched++
                             if (slot == null) {
-                                MemSlots.save(context, i, latest.value, profiles)
-                                MemSlots.slots[i]?.let { help?.show("MEM ${i + 1} saved: " + summary(it)) }
+                                MemSlots.save(i, latest.value, profiles)
+                                help?.show("MEM ${i + 1} saved: " + summary(MemSlot.capture(latest.value, profiles, MemSlots.rawrAe, "")))
                             } else menuFor = i
                         }
                     ) {
@@ -382,8 +264,7 @@ internal fun MemTrayView(
                             return@captureCombinedClickable
                         }
                         haptics.selection()
-                        if (inUse == null) MemSlots.rememberBefore(context, latest.value, profiles)
-                        MemSlots.apply(slot, latest.value, dispatch, profiles, onSelectProfile)
+                        if (!MemSlots.apply(i, slot, latest.value, profiles)) return@captureCombinedClickable
                         scope.launch { delay(500); MemSlots.reapplyExposure(slot, latest.value, dispatch) }
                         help?.show("MEM ${i + 1}: " + summary(slot))
                         MemSlots.open = false
@@ -402,10 +283,10 @@ internal fun MemTrayView(
                             fontSize = 11.sp, maxLines = 1)
                         Text(tr("HOLD TO SAVE"), color = DockLayout.Label, fontFamily = CaptureMono, fontSize = 9.sp, maxLines = 1)
                     } else {
-                        Text(tr(slot.exposureLine), color = if (current) DockLayout.AccentText else DockLayout.Idle,
+                        Text(tr(MemSlots.exposureLine(slot, state)), color = if (current) DockLayout.AccentText else DockLayout.Idle,
                             fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, maxLines = 1,
                             modifier = Modifier.marqueeIfLong())
-                        Text(tr(slot.restLine), color = DockLayout.Label, fontFamily = CaptureMono, fontSize = 9.sp, maxLines = 1,
+                        Text(tr(MemSlots.restLine(slot, profiles)), color = DockLayout.Label, fontFamily = CaptureMono, fontSize = 9.sp, maxLines = 1,
                             modifier = Modifier.marqueeIfLong())
                     }
                 }
@@ -420,12 +301,12 @@ internal fun MemTrayView(
             text = {
                 Column {
                     TextButton(onClick = {
-                        MemSlots.save(context, i, latest.value, profiles)
-                        MemSlots.slots[i]?.let { help?.show("MEM ${i + 1} saved: " + summary(it)) }
+                        MemSlots.save(i, latest.value, profiles)
+                        help?.show("MEM ${i + 1} saved: " + summary(MemSlot.capture(latest.value, profiles, MemSlots.rawrAe, "")))
                         menuFor = null
                     }) { Text(tr("Save here")) }
                     TextButton(onClick = { renameFor = i; menuFor = null }) { Text(tr("Rename")) }
-                    TextButton(onClick = { MemSlots.delete(context, i); menuFor = null }) {
+                    TextButton(onClick = { MemSlots.delete(i); menuFor = null }) {
                         Text(tr("Delete"), color = Color(0xFFFF7A5C))
                     }
                 }
@@ -443,14 +324,14 @@ internal fun MemTrayView(
             text = {
                 OutlinedTextField(
                     value = text,
-                    onValueChange = { text = it.take(MemSlots.NAME_MAX) },
+                    onValueChange = { text = MemSlot.cleanName(it) },
                     singleLine = true,
                     placeholder = { Text(tr("Up to ${MemSlots.NAME_MAX} letters")) },
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
                     modifier = Modifier.testTag("mem_rename_field")
                 )
             },
-            confirmButton = { TextButton(onClick = { MemSlots.rename(context, i, text); renameFor = null }) { Text(tr("Save")) } },
+            confirmButton = { TextButton(onClick = { MemSlots.rename(i, text); renameFor = null }) { Text(tr("Save")) } },
             dismissButton = { TextButton(onClick = { renameFor = null }) { Text(tr("Cancel")) } }
         )
     }

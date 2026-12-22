@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cmath>
 #include <iomanip>
 #include <sstream>
 #include <string>
@@ -17,6 +18,7 @@ struct OutputParameters {
     std::string chromaDenoiseLabel;  // multiframe burst chroma denoise only
     std::uint32_t fccSteps = 1;
     std::uint32_t captureSharpenIterations = 0;
+    bool captureSharpenFineDetail = false;  // experimental fine-detail stage at the level's strength
     bool lscEnabled = false;
     bool highlightReconstructionEnabled = true;
     std::string highlightMethodLabel;  // "Inpaint Opposed", "color propagation"
@@ -44,6 +46,9 @@ struct ToneParameters {
     float adaptiveHighlightEv = 0.0f;
     // "- Label: value" AgX lines; empty unless the colour render profile is AgX.
     std::string agxControls;
+    // Look engine on: the look's own description (and the part that still runs under film) replaces the tone lines above.
+    std::string lookDescription;
+    std::string lookDescriptionFilm;
 };
 
 inline std::string highlightMethodLabel(std::uint32_t method) {
@@ -65,14 +70,23 @@ inline std::string formatOutputParameters(const OutputParameters& output) {
     const auto iterations = output.captureSharpenIterations;
     if (iterations == 0) {
         out << "off";
+    } else if (output.captureSharpenFineDetail) {
+        // Same level-to-strength map as develop::captureSharpenFineDetailStrength (this header stays engine-free).
+        const char* level = iterations >= 6 ? "Sharpest" : iterations >= 4 ? "Sharp" : iterations >= 3 ? "Medium" : "Low";
+        const char* strength = iterations >= 6 ? "1.30" : iterations >= 4 ? "1.00" : iterations >= 3 ? "0.75" : "0.50";
+        out << "Fine detail " << level << " (strength " << strength << ")";
     } else {
         const char* level = iterations == 2 ? "Low" : iterations == 3 ? "Medium" :
                             iterations == 4 ? "Sharp" : iterations == 6 ? "Sharpest" : "Custom";
         out << level << " (" << iterations << " iterations)";
     }
-    out << '\n'
-        << "- JPEG quality: " << output.jpegQuality << ", " << output.subsampling << '\n'
-        << "- Color profile: " << output.colorProfile << '\n';
+    out << '\n';
+    if (output.subsampling.find("PNG") != std::string::npos) {
+        out << "- Output format: " << output.subsampling << '\n';
+    } else {
+        out << "- JPEG quality: " << output.jpegQuality << ", " << output.subsampling << '\n';
+    }
+    out << "- Color profile: " << output.colorProfile << '\n';
     return out.str();
 }
 
@@ -112,6 +126,19 @@ inline std::string formatToneParameters(const ToneParameters& tone) {
         << "- Vibrance: " << signed1(tone.vibrance) << '\n'
         << "- AE post-gain: " << std::fixed << std::setprecision(2) << tone.aePostGain << "x\n"
         << "- Shoulder anchor (internal): 2.0 EV\n";
+    return out.str();
+}
+
+// "Look parameters:" for a look-engine capture: the render exposure, then the stages the look ran. Under film only the
+// stages in front of it (Local tone, Dehaze). Empty when the look engine is off.
+inline std::string formatLookParameters(const ToneParameters& tone, bool filmRendered) {
+    if (tone.lookDescription.empty()) return {};
+    std::ostringstream out;
+    out << "Look parameters:\n- Render exposure: " << std::showpos << std::fixed << std::setprecision(2) << tone.exposureEV
+        << std::noshowpos << " EV\n";
+    // The shot's auto-exposure gain is part of the exposure the look saw; the old tone block listed it too.
+    if (std::abs(tone.aePostGain - 1.0f) > 0.005f) out << "- Auto exposure gain: " << tone.aePostGain << "x\n";
+    out << (filmRendered ? tone.lookDescriptionFilm : tone.lookDescription);
     return out.str();
 }
 

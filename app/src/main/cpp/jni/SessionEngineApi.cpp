@@ -43,6 +43,10 @@ void setVideoStabCrop(EngineHandle h, uint32_t sixtyFourths) noexcept {
     if (h) engine(h)->setVideoStabCrop(sixtyFourths);
 }
 std::string videoStats(EngineHandle h) { return h ? engine(h)->videoStats() : std::string("{}"); }
+void setNightProbeActive(EngineHandle h, bool on) {
+    if (h) engine(h)->setNightProbeActive(on);
+}
+std::string nightProbe(EngineHandle h) { return h ? engine(h)->nightProbe() : std::string("{\"valid\":false}"); }
 void setVideoImageSettings(EngineHandle h, const rawrcam::video::VideoProcessingConfig& config) noexcept {
     if (h) engine(h)->setVideoImageSettings(config);
 }
@@ -358,9 +362,20 @@ void setQuickToneNativeValue(EngineHandle h, int target, float v) noexcept {
 void setColorRenderProfile(EngineHandle h, uint32_t v, std::string importedProfileId) noexcept {
     if (h) engine(h)->setColorRenderProfile(v, std::move(importedProfileId));
 }
+void setLookEngineEnabled(EngineHandle h, bool v) noexcept {
+    if (h) engine(h)->setLookEngineEnabled(v);
+}
 void setTonemapParameters(EngineHandle h, float a, float b, float c, float d, float e, float f, float g, float i,
                           float j) noexcept {
     if (h) engine(h)->setTonemapParameters(a, b, c, d, e, f, g, i, j);
+}
+void setLook(EngineHandle h, rawrcam::tonemap_integration::LookSpec spec) noexcept {
+    if (!h) return;
+    try {
+        engine(h)->setLook(std::move(spec));
+    } catch (const std::exception& e) {
+        LOGW("setLook failed: %s", e.what());
+    }
 }
 void setAgxParameters(EngineHandle h, const float* values) noexcept {
     if (h) engine(h)->setAgxParameters(values);

@@ -1,0 +1,79 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Base level -> base + 1 of the remapped images of this batch's 4 anchors
+// (anchor-relative: the Laplacian ignores the anchor offset), mass-normalised
+// [1 3 3 1] decimation. Each invocation walks a vertical strip of STRIP
+// outputs with the four horizontally decimated base rows in registers, so
+// every base row is remapped once per column pair; no shared memory. The
+// full-resolution remapped images are never stored. The same pass adds the
+// previous batch's base-level coefficients for the base pixels it covers
+// (u is read once per batch).
+layout(local_size_x = 64, local_size_y = 1) in;
+#include "llf_common.glsl"
+
+const int STRIP = 8;
+
+LlfLevel s, d;
+int ox;
+vec4 g0, hk;  // horizontal tap weights x mass (0 outside the image)
+uint x0;      // first tap column (clamped; hk is 0 for the clamped ones)
+bvec4 xin;
+
+// Horizontally decimated, mass-weighted remap of base row yy; u at columns 2 ox, 2 ox + 1.
+vec4 row(int yy, out vec2 u12) {
+    u12 = vec2(0.0);
+    if (yy < 0 || yy >= int(s.h)) return vec4(0.0);
+    uint r = s.g + uint(yy) * s.w;
+    int xl = 2 * ox - 1;
+    float u0 = xin.x ? G[r + uint(xl)] : 0.0;
+    float u1 = G[r + uint(xl + 1)];
+    float u2 = xin.z ? G[r + uint(xl + 2)] : u1;
+    float u3 = xin.w ? G[r + uint(xl + 3)] : u1;
+    u12 = vec2(u1, u2);
+    float my = M[s.my + uint(yy)];
+    return my * (hk.x * llfCurve(vec4(u0) - g0) + hk.y * llfCurve(vec4(u1) - g0) + hk.z * llfCurve(vec4(u2) - g0) +
+                 hk.w * llfCurve(vec4(u3) - g0));
+}
+
+void baseTerms(int yy, vec2 u12, uint a0, bool store) {
+    if (yy < 0 || yy >= int(s.h)) return;
+    for (int k = 0; k < 2; ++k) {
+        ivec2 p = ivec2(2 * ox + k, yy);
+        if (p.x >= int(s.w)) break;
+        float term = llfBaseTerm(k == 0 ? u12.x : u12.y, a0, d, pc.r1Prev, p);
+        uint i = s.a + uint(yy) * s.w + uint(p.x);
+        A[i] = store ? term : A[i] + term;
+    }
+}
+
+void main() {
+    s = lv[pc.level];
+    d = lv[pc.level + 1u];
+    ox = int(gl_GlobalInvocationID.x);
+    int oy0 = int(gl_GlobalInvocationID.y) * STRIP;
+    if (ox >= int(d.w) || oy0 >= int(d.h)) return;
+    g0 = llfAnchors();
+    int xl = 2 * ox - 1;
+    xin = bvec4(xl >= 0, true, xl + 2 < int(s.w), xl + 3 < int(s.w));
+    hk = vec4(xin.x ? 0.125 * M[s.mx + uint(xl)] : 0.0, 0.375 * M[s.mx + uint(xl + 1)],
+              xin.z ? 0.375 * M[s.mx + uint(xl + 2)] : 0.0, xin.w ? 0.125 * M[s.mx + uint(xl + 3)] : 0.0);
+    float mxd = M[d.mx + uint(ox)];
+    bool prev = (pc.flags & LLF_PREV) != 0u, store = (pc.flags & LLF_BASE_STORE) != 0u;
+    uint a0 = pc.anchor0 - 4u;
+    vec2 ua, ub, uc, ud;
+    vec4 r0 = row(2 * oy0 - 1, ua), r1 = row(2 * oy0, ub);
+    for (int k = 0; k < STRIP; ++k) {
+        int oy = oy0 + k;
+        if (oy >= int(d.h)) break;
+        vec4 r2 = row(2 * oy + 1, uc), r3 = row(2 * oy + 2, ud);
+        vec4 v = 0.125 * (r0 + r3) + 0.375 * (r1 + r2);
+        storeR(pc.r1 + uint(oy) * d.w + uint(ox), v / (mxd * M[d.my + uint(oy)]));
+        if (prev) {
+            baseTerms(2 * oy, ub, a0, store);
+            baseTerms(2 * oy + 1, uc, a0, store);
+        }
+        r0 = r2;
+        r1 = r3;
+        ub = ud;
+    }
+}

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Bundle
 import androidx.test.core.app.ApplicationProvider
+import com.rawr.camera.settings.restoreDefault
 import com.rawr.camera.settings.BackupExportSelection
 import com.rawr.camera.settings.architecture.SettingsEditor
 import com.rawr.camera.settings.model.*
@@ -89,11 +90,11 @@ class SettingsBackupStoreTest {
         val source = defaults.copy(locationTagging = true, lensProfiles = builtIn)
         val current = defaults.copy(lensProfiles = listOf(LensProfile("T", "3")), lastLensId = "T",
             saveLocationId = "storage.custom", customGpuDriverEnabled = true, customGpuDriverName = "driver")
-        for (mask in 1..7) {
+        for (mask in 1 until (1 shl BackupSection.entries.size)) {
             val sections = BackupSection.entries.filterIndexed { i, _ -> mask and (1 shl i) != 0 }.toSet()
             val result = store.prepare(store.read(export(source, sections)), sections).merge(current)
             val expected = current.copy(
-                locationTagging = if (BackupSection.Settings in sections) true else current.locationTagging,
+                locationTagging = if (BackupSection.Capture in sections) true else current.locationTagging,
                 lensProfiles = if (BackupSection.LensProfiles in sections) builtIn else current.lensProfiles)
             assertEquals(expected, result, "Sections: $sections")
         }
@@ -132,7 +133,7 @@ class SettingsBackupStoreTest {
     }
 
     @Test fun readsAndCancellationHaveIndependentStagingDirectories() {
-        val uri = export(defaults, setOf(BackupSection.Settings))
+        val uri = export(defaults, BackupSection.settingsSections)
         val first = store.read(uri)
         val marker = File(first.lutFiles, "first.cube").apply { writeText(cube) }
         val second = store.read(uri)
@@ -234,17 +235,250 @@ class SettingsBackupStoreTest {
             .assign(CaptureMode.Video, ControlSlot.CameraRowEnd, CaptureElement.Grid)
             .movePage(DrawerPage.Tools, DrawerEdge.Bottom)
             .copy(glow = GlowColor.SignalRed, groupLenses = false, viewfinderControls = true, sliders = false, minimal = true)
-        val uri = export(defaults.copy(controlArrangement = arranged), setOf(BackupSection.Settings))
-        val restored = store.prepare(store.read(uri), setOf(BackupSection.Settings)).merge(defaults)
+        val uri = export(defaults.copy(controlArrangement = arranged), BackupSection.settingsSections)
+        val restored = store.prepare(store.read(uri), BackupSection.settingsSections).merge(defaults)
         assertEquals(arranged, restored.controlArrangement)
 
         // A backup of the default arrangement puts a customised one back to the default; other sections leave it.
         val customised = defaults.copy(controlArrangement = arranged, lensProfiles = builtIn)
         val plain = export(defaults.copy(lensProfiles = builtIn), BackupSection.entries.toSet())
         assertEquals(ControlArrangement.Default,
-            store.prepare(store.read(plain), setOf(BackupSection.Settings)).merge(customised).controlArrangement)
+            store.prepare(store.read(plain), BackupSection.settingsSections).merge(customised).controlArrangement)
         assertEquals(arranged,
             store.prepare(store.read(plain), setOf(BackupSection.LensProfiles)).merge(customised).controlArrangement)
+    }
+
+    @Test fun theAeMaxShutterLimitIsBackedUpWithSettings() {
+        val limited = defaults.copy(rawrAe = defaults.rawrAe.copy(maxShutterNs = RawrShutterLimit.nsAt(40)))
+        assertNotEquals(defaults.rawrAe.maxShutterNs, limited.rawrAe.maxShutterNs)
+        val uri = export(limited, BackupSection.settingsSections)
+        val restored = store.prepare(store.read(uri), BackupSection.settingsSections).merge(defaults)
+        assertEquals(limited.rawrAe, restored.rawrAe)
+    }
+
+    @Test fun everySavedSettingReachesTheBackup() {
+        val file = temp()
+        file.outputStream().use { store.export(defaults, BackupSection.settingsSections, it) }
+        val written = java.util.zip.ZipFile(file).use { zip ->
+            JSONObject(zip.getInputStream(zip.getEntry("settings.json")).bufferedReader().readText())
+        }.keys().asSequence().map { it.removeSuffix(".long") }.toSet()
+        val saved = SettingsPreferencesRepository(app, defaults).encodeForBackup(defaults).asMap().keys.map { it.name }
+        val lost = saved.filter {
+            BackupSection.sectionOf(it).isSettings && it !in written && !SettingsBackupStore.isDeviceLocal(it)
+        }
+        assertEquals(emptyList(), lost, "settings the backup silently drops")
+    }
+
+    @Test fun aLongSettingIsWrittenAsTextSoEarlierVersionsStillReadTheFile() {
+        val file = temp()
+        file.outputStream().use { store.export(defaults, BackupSection.settingsSections, it) }
+        val settings = java.util.zip.ZipFile(file).use { zip ->
+            JSONObject(zip.getInputStream(zip.getEntry("settings.json")).bufferedReader().readText())
+        }
+        assertFalse(settings.has("capture_rawr_ae_max_shutter_ns"))
+        assertEquals("string", settings.getJSONObject("capture_rawr_ae_max_shutter_ns.long").getString("type"))
+        assertTrue(settings.keys().asSequence().all { settings.getJSONObject(it).getString("type") != "long" })
+    }
+
+    // One setting of each section, all different from the defaults.
+    private val everySection = defaults.copy(
+        controlSurfaceStyle = com.rawr.camera.model.ControlSurfaceStyle.Frosted,
+        selfTimer = SelfTimer.FiveSeconds,
+        photoCaptureSharpeningEnabled = !defaults.photoCaptureSharpeningEnabled,
+        videoFps = 24,
+        filmSimEnabled = true,
+        videoDefringeEnabled = !defaults.videoDefringeEnabled,
+        agxLooks = listOf(AgxLook("look1", "Mine", AgxPreset.entries.first(), AgxPreset.entries.first().defaults)),
+        lensProfiles = builtIn
+    )
+    private fun differences(a: SettingsValues, b: SettingsValues) = buildSet {
+        if (a.controlSurfaceStyle != b.controlSurfaceStyle) add(BackupSection.Interface)
+        if (a.selfTimer != b.selfTimer) add(BackupSection.Capture)
+        if (a.photoCaptureSharpeningEnabled != b.photoCaptureSharpeningEnabled || a.filmSimEnabled != b.filmSimEnabled ||
+            a.videoDefringeEnabled != b.videoDefringeEnabled) add(BackupSection.Image)
+        if (a.videoFps != b.videoFps) add(BackupSection.Video)
+        if (a.agxLooks != b.agxLooks) add(BackupSection.Looks)
+    }
+
+    @Test fun eachSettingsSectionRestoresOnlyItsOwnSettings() {
+        val uri = export(everySection, BackupSection.entries.toSet() - BackupSection.Luts)
+        for (section in BackupSection.settingsSections) {
+            val result = store.prepare(store.read(uri), setOf(section)).merge(defaults.copy(lensProfiles = builtIn))
+            assertEquals(setOf(section), differences(defaults, result), "Only $section was chosen")
+        }
+        val two = setOf(BackupSection.Image, BackupSection.Video)
+        val result = store.prepare(store.read(uri), two).merge(defaults.copy(lensProfiles = builtIn))
+        assertEquals(two, differences(defaults, result))
+    }
+
+    @Test fun aPartialBackupOnlyHoldsAndRestoresItsSections() {
+        val uri = export(everySection, setOf(BackupSection.Video))
+        val contents = store.read(uri)
+        assertEquals(setOf(BackupSection.Video), contents.sections)
+        // What it does not hold stays as it is on this phone.
+        val current = defaults.copy(selfTimer = SelfTimer.ThreeSeconds, filmSimEnabled = true, lensProfiles = builtIn)
+        val result = store.prepare(contents, setOf(BackupSection.Video)).merge(current)
+        assertEquals(current.copy(videoFps = 24), result)
+    }
+
+    private fun manifestOf(uri: Uri) = java.util.zip.ZipFile(File(uri.path!!)).use { zip ->
+        JSONObject(zip.getInputStream(zip.getEntry("manifest.json")).bufferedReader().readText())
+    }
+
+    @Test fun aFullBackupIsWrittenSoEarlierVersionsReadItInFull() {
+        val manifest = manifestOf(export(everySection, BackupSection.entries.toSet()))
+        assertEquals(1, manifest.getInt("format"))
+        val ids = (0 until manifest.getJSONArray("sections").length()).map { manifest.getJSONArray("sections").getString(it) }
+        assertTrue("settings" in ids && "lens_profiles" in ids && "luts" in ids, "ids: $ids")
+    }
+
+    @Test fun aPartialBackupAsksForANewerVersionInsteadOfResettingTheRest() {
+        val manifest = manifestOf(export(everySection, setOf(BackupSection.Video, BackupSection.LensProfiles)))
+        assertEquals(2, manifest.getInt("format"))
+        assertFalse("settings" in manifest.getJSONArray("sections").toString())
+        // Lens or LUT profiles alone have no settings an earlier version could reset.
+        assertEquals(1, manifestOf(export(everySection, setOf(BackupSection.LensProfiles))).getInt("format"))
+    }
+
+    @Test fun aBackupOfTheSingleSettingsSectionStillRestoresEverySettingsSection() {
+        val file = temp()
+        file.outputStream().use { store.export(everySection, BackupSection.settingsSections, it) }
+        // Rewritten the way an earlier version wrote it: one "settings" id and nothing newer.
+        val legacy = temp()
+        java.util.zip.ZipFile(file).use { zip ->
+            ZipOutputStream(legacy.outputStream()).use { out ->
+                zip.entries().asSequence().forEach { entry ->
+                    out.putNextEntry(ZipEntry(entry.name))
+                    val bytes = zip.getInputStream(entry).readBytes()
+                    out.write(if (entry.name == "manifest.json")
+                        JSONObject(String(bytes)).put("sections", org.json.JSONArray(listOf("settings"))).toString().toByteArray()
+                    else bytes)
+                    out.closeEntry()
+                }
+            }
+        }
+        val contents = store.read(Uri.fromFile(legacy))
+        assertEquals(BackupSection.settingsSections, contents.sections)
+        val result = store.prepare(contents, contents.sections).merge(defaults.copy(lensProfiles = builtIn))
+        assertEquals(BackupSection.settingsSections, differences(defaults, result))
+    }
+
+    @Test fun everySavedSettingNamesItsSection() {
+        val unnamed = SettingsPreferencesRepository(app, defaults).encodeForBackup(defaults).asMap().keys.map { it.name }
+            .filter { !SettingsBackupStore.isDeviceLocal(it) && it != "settings_schema_version" && BackupSection.classify(it) == null }
+        assertEquals(emptyList(), unnamed, "settings no backup section names")
+    }
+
+    @Test fun settingsSavedOnlyOnceSetStillLandInTheirSection() {
+        // These are not saved while at their default, so the check above never sees them.
+        mapOf(
+            "capture_control_arrangement" to BackupSection.Interface,
+            "capture_mem_slots" to BackupSection.Interface,
+            "selected_film_preset_id" to BackupSection.Looks,
+            "selected_agx_look_id" to BackupSection.Looks,
+            "video_agx_look_id" to BackupSection.Looks,
+            "selected_user_lut_profile_id" to BackupSection.Luts,
+            "video_user_lut_profile_id" to BackupSection.Luts,
+            "lens_profiles" to BackupSection.LensProfiles
+        ).forEach { (key, section) -> assertEquals(section, BackupSection.classify(key), key) }
+    }
+
+    @Test fun photoAndVideoCopiesOfAnImageSettingStayTogether() {
+        for (key in listOf("denoise_strength", "video_denoise_strength", "video_defringe_enabled", "video_fcc_enabled",
+            "video_highlight_method", "video_color_render_profile", "video_lens_shading", "video_agx_preset",
+            "video_auto_key_exposure", "auto_key_exposure", "photo_defringe_enabled", "film_sim_enabled")) {
+            assertEquals(BackupSection.Image, BackupSection.classify(key), key)
+        }
+        for (key in listOf("video_fps", "video_bitrate_mode", "video_audio_codec", "video_log_profile", "video_resolution_id")) {
+            assertEquals(BackupSection.Video, BackupSection.classify(key), key)
+        }
+    }
+
+    @Test fun savedLooksAreTheirOwnSectionWithTheirDraftsAndSelection() {
+        for (key in listOf("agx_looks", "agx_drafts", "film_presets", "film_drafts")) {
+            assertEquals(BackupSection.Looks, BackupSection.classify(key), key)
+        }
+        assertTrue(BackupSection.Looks.isLibrary && BackupSection.LensProfiles.isLibrary && BackupSection.Luts.isLibrary)
+        assertFalse(BackupSection.Image.isLibrary)
+    }
+
+    @Test fun debugSwitchesStayOnThisPhone() {
+        val file = temp()
+        file.outputStream().use { store.export(defaults, BackupSection.settingsSections, it) }
+        val written = java.util.zip.ZipFile(file).use { zip ->
+            JSONObject(zip.getInputStream(zip.getEntry("settings.json")).bufferedReader().readText())
+        }.keys().asSequence().toList()
+        assertEquals(emptyList(), written.filter { it.startsWith("debug_") || it == "save_location_id" || it == "last_lens_id" })
+    }
+
+    @Test fun theBackupTellsWhereItCameFrom() {
+        val before = System.currentTimeMillis()
+        val info = store.read(export(defaults, setOf(BackupSection.LensProfiles))).info
+        assertTrue(info.sameModel)
+        assertEquals(android.os.Build.MODEL, info.model)
+        assertNotNull(info.deviceName)
+        assertNotNull(info.androidVersion)
+        assertTrue(info.createdAtMs!! in before - 5_000..System.currentTimeMillis())
+        assertEquals(1, info.lensProfileCount)
+        assertNull(info.lutProfileCount)
+    }
+
+    @Test fun aBackupFromAnotherPhoneSaysSo() {
+        val manifest = """{"format":1,"sections":["settings"],"manufacturer":"vivo","model":"V2562","device":"V2562","appVersion":"1.2","createdAtMs":1797503334882}"""
+        val file = temp()
+        ZipOutputStream(file.outputStream()).use { zip ->
+            zip.putNextEntry(ZipEntry("manifest.json")); zip.write(manifest.toByteArray()); zip.closeEntry()
+            zip.putNextEntry(ZipEntry("settings.json"))
+            zip.write("""{$schema,"self_timer":{"type":"string","value":"FiveSeconds"}}""".toByteArray()); zip.closeEntry()
+        }
+        val info = store.read(Uri.fromFile(file)).info
+        assertFalse(info.sameModel)
+        assertEquals("vivo V2562", info.deviceName)
+        assertEquals("1.2", info.appVersion)
+        assertEquals(1797503334882L, info.createdAtMs)
+    }
+
+    @Test fun aBackupThatNamesNoPhoneCountsAsAnotherPhone() {
+        val file = temp()
+        ZipOutputStream(file.outputStream()).use { zip ->
+            zip.putNextEntry(ZipEntry("manifest.json")); zip.write("""{"format":1,"sections":["settings"]}""".toByteArray()); zip.closeEntry()
+            zip.putNextEntry(ZipEntry("settings.json"))
+            zip.write("""{$schema,"self_timer":{"type":"string","value":"FiveSeconds"}}""".toByteArray()); zip.closeEntry()
+        }
+        val info = store.read(Uri.fromFile(file)).info
+        assertFalse(info.sameModel)
+        assertNull(info.deviceName)
+        assertFalse(restoreDefault(BackupSection.LensProfiles, info))
+    }
+
+    @Test fun theAppLanguageTravelsWithTheInterface() {
+        val out = ByteArrayOutputStream()
+        store.export(defaults, BackupSection.settingsSections, out, language = "de")
+        val file = temp().apply { writeBytes(out.toByteArray()) }
+        val contents = store.read(Uri.fromFile(file))
+        assertEquals("de", contents.language)
+        assertEquals("de", store.prepare(store.read(Uri.fromFile(file)), BackupSection.settingsSections).language)
+        // Chosen without the Interface, the language stays; an imported translation file is not carried.
+        assertNull(store.prepare(store.read(Uri.fromFile(file)), setOf(BackupSection.Video)).language)
+        val custom = ByteArrayOutputStream().also { store.export(defaults, BackupSection.settingsSections, it, language = "custom") }
+        assertNull(store.read(Uri.fromFile(temp().apply { writeBytes(custom.toByteArray()) })).language)
+    }
+
+    @Test fun theMemPlacesAreBackedUpWithSettings() {
+        val night = com.rawr.camera.mem.MemSlot(
+            "NIGHT", com.rawr.camera.model.ExposureMode.Manual, "ss:66000000", "iso:800", "ev:0",
+            com.rawr.camera.model.WhiteBalanceMode.ManualTempTint, 4300, -5,
+            com.rawr.camera.model.FocusMode.Mf, .4f, "base", dng = true, jpeg = false, rawrAe = true
+        )
+        val places = listOf(null, night, null, null, null)
+        val uri = export(defaults.copy(memSlots = places), BackupSection.settingsSections)
+        val restored = store.prepare(store.read(uri), BackupSection.settingsSections).merge(defaults)
+        assertEquals(places, restored.memSlots.let { saved -> List(5) { saved.getOrNull(it) } })
+
+        // Other sections leave the places alone.
+        val plain = export(defaults.copy(lensProfiles = builtIn), BackupSection.entries.toSet())
+        assertEquals(places, store.prepare(store.read(plain), setOf(BackupSection.LensProfiles))
+            .merge(defaults.copy(memSlots = places, lensProfiles = builtIn)).memSlots)
     }
 
     @Test fun currentBackupCanImportOnlyOneOfItsSections() {
@@ -278,7 +512,7 @@ class SettingsBackupStoreTest {
 
     @Test fun settingsOnlyExportDoesNotResolveDeviceLenses() {
         SettingsBackupStore(app, defaults) { error("Not exporting lenses") }
-            .export(defaults, setOf(BackupSection.Settings), ByteArrayOutputStream())
+            .export(defaults, BackupSection.settingsSections, ByteArrayOutputStream())
     }
 
     @Test fun malformedLutRecordsRejectTheWholeBackup() {

@@ -107,3 +107,25 @@ analysis passes before the deconvolution cost about as much as the 2-3 iteration
 Tried and slower on Adreno 840: 8-row register blocks, skipping the zero
 disc-corner taps through a specialization-constant branch, and reading the
 original luminance from global memory to halve shared memory.
+
+## Fine detail (experimental alternative)
+
+`include/capture_sharpening/FineDetail.h`: same slot and image contract, no
+deconvolution. The square-root luma is split into two fine bands
+(`L - G(0.5)`, `G(0.5) - G(0.7)`), boosted by fixed gains (2.57, 2.03: a
+least-squares fit to a target frequency response of about x1.35 at 0.2,
+x2.1 at 0.4 and x2.4 at 0.5 cycles/px) and gated per pixel and band by a
+Wiener-like signal share: local band energy (`G(1.5)` of the squared band)
+against that band's share of the noise model `a x + b` (optionally lens-shading
+aware: `g a x + g^2 b`). Applied to RGB as a luma ratio. Strength scales the
+boost (1 = the fitted curve).
+
+Passes: `fd_luma` (square-root luma plane, 4 px per RGBA16F texel) and
+`fd_main` (one 64x16 px tile per workgroup, 7 px apron, fp16-packed vector
+intermediates in shared memory; scalar taps were 5x slower on Adreno). Images
+over 16 Mpx run in strips with identical results.
+
+Bench (host or device): `tests/fine_detail_bench.cpp`
+(`-DCAPTURE_SHARPENING_BUILD_TESTS=ON`), both modes on the same RGBA16F image.
+V2562 (Adreno), GPU ms: 12 MP 7.7 vs Richardson-Lucy 2 iterations 29.4; 50 MP
+31.5 vs 130. Scratch 24 / 64 MB vs 74 / 153 MB.

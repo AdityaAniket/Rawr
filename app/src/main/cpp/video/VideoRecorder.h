@@ -1,10 +1,14 @@
 #pragma once
+#include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 
 #include <spektrafilm/SpektraFilm.h>
 
 #include "diagnostics/timing/GpuTimingTracker.h"
+#include "geometry/Stabilizer.h"
+#include "geometry/StabilizerTuning.h"
 #include "geometry/LensDistortion.h"
 #include "video/VideoFilmScale.h"
 #include "video/VideoProcessingResources.h"
@@ -21,6 +25,12 @@ class VideoRecorder final {
                 const std::function<void(VkCommandBuffer, VkImageView, uint32_t, uint32_t)>& sceneMeter,
                 const rawrcam::geometry::LensDistortionModel* lensDistortion = nullptr,
                 const color::DcpProfilePtr& dcp = {}, float dcpWeight1 = 1.0f, uint32_t lensMirror = 0);
+    // Whether this recording's geometry lets the gyro stabiliser warp at all (same checks as the warp itself;
+    // per-frame conditions such as a missing focal length aside).
+    bool stabilizerWarpPossible() const noexcept;
+    // Rawr 17U fork: what the stabiliser can do in this recording as it is set up now, by the checks record() makes
+    // per frame (geometry::stabilizerReachHint has the values). `dcp`: the lens has a DCP profile.
+    int stabilizerReach(const VideoProcessingConfig& config, bool dcp) const noexcept;
 
     // Rawr 17U fork: film in video. With an engine set, SDR recordings (not LOG, HLG or PQ, no DCP) run the frame
     // through the Spektrafilm engine instead of the tonemap, and the film frame is blitted into the encoder's image
@@ -63,12 +73,26 @@ class VideoRecorder final {
     // Undistort for the record crop, cached per calibration and crop.
     rawr::post::StillDistortionCorrection distortionFor(const rawrcam::geometry::LensDistortionModel& lens,
                                                        uint32_t rawWidth, uint32_t rawHeight);
+    void recordDynamicRange(VkCommandBuffer command, uint32_t frameSlot, rawr::post::PostDemosaicProcessor& stage,
+                            const std::array<float, 9>& cameraToAp1, const tonemap::TonemapParams& params);
     struct DistortionCache {
         rawrcam::geometry::LensDistortionModel lens{};
         uint32_t rawWidth = 0, rawHeight = 0, cropX = 0, cropY = 0, cropW = 0, cropH = 0;
         rawr::post::StillDistortionCorrection correction{};
         bool valid = false;
     } distortionCache_;
+    std::optional<VideoFastPath::Warp> computeStabilizerWarp(bool fastPathActive, bool filmFused = false);
+    float horizonScale_ = 1.0f / 1.10f;
+    int64_t horizonScaleNs_ = 0;
+    float smoothedLambda_ = 1.0f;
+    float smoothedRoomX_ = 0.0f, smoothedRoomY_ = 0.0f, smoothedRoomRoll_ = 0.0f;
+    int64_t stabEnvNs_ = 0;
+    rawrcam::geometry::StabilizerFrameMotion lastValidMotion_{};  // held (fading) over frames with no motion
+    int64_t lastValidMotionNs_ = 0;
+    int64_t tuningRecording_ = -1;  // recording the tuning below was read for (VideoOutput::startedAtNs)
+    rawrcam::geometry::StabilizerTuning tuning_{};
+    int32_t fallbackShift_[2] = {0, 0};
+    int64_t fallbackShiftNs_ = 0;
     VideoProcessingResources& resources_;
     VideoOutput& output_;
 };

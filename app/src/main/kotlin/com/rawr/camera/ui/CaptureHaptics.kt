@@ -126,7 +126,9 @@ internal fun CaptureStateHaptics(state: CaptureUiState) {
         val next = state.focus.status
         if (next != previousFocus) {
             when (next) {
-                TargetStatus.Settled -> if (previousFocus == TargetStatus.Settling) haptics.success()
+                // Rawr 17U fork: not during a RACK FOCUS glide - each step settles, and the buzz was heard in the
+                // video (vrack2: 22 CONFIRM haptics in a 4 s glide).
+                TargetStatus.Settled -> if (previousFocus == TargetStatus.Settling && RackFocusState.run == null) haptics.success()
                 TargetStatus.Failed -> haptics.failure()
                 else -> Unit
             }

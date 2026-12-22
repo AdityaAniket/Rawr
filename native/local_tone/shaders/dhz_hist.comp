@@ -1,0 +1,39 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Radix-select histogram pass (exact quantiles without sorting): bins of key bits [shift, shift + bits)
+// among the elements whose higher bits match the prefix found so far.
+// mode 0: dark channel; mode 1: R + G + B of pixels whose dark channel >= crit (hazeremoval.c _ambient_light).
+layout(local_size_x = 256) in;
+#include "dhz_common.glsl"
+
+shared uint sh[2048];
+
+void main() {
+    uint lid = gl_LocalInvocationIndex;
+    for (uint b = lid; b < 2048u; b += 256u) sh[b] = 0u;
+    barrier();
+    uint n = pc.lw * pc.lh, base = gl_WorkGroupID.x * DHZ_CHUNK;
+    float crit = st.crit;
+    uint prefix = st.prefix, mask = (1u << pc.bits) - 1u;
+    for (uint k = 0u; k < 32u; ++k) {
+        uint i = base + k * 256u + lid;
+        if (i >= n) break;
+        float v;
+        bool include = true;
+        if (pc.mode == 0u) {
+            v = F[i];
+        } else {
+            vec4 p = V[i];
+            precise float rg = p.r + p.g;
+            precise float s = rg + p.b;
+            v = s;
+            include = F[i] >= crit;
+        }
+        uint key = dhzKey(v);
+        if (pc.pass_ > 0u && (key >> (pc.shift + pc.bits)) != prefix) include = false;
+        if (include) atomicAdd(sh[(key >> pc.shift) & mask], 1u);
+    }
+    barrier();
+    for (uint b = lid; b < 2048u; b += 256u)
+        if (sh[b] != 0u) atomicAdd(hist[b], sh[b]);
+}

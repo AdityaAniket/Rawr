@@ -68,6 +68,7 @@ import androidx.compose.ui.zIndex
 import androidx.compose.foundation.border
 import com.rawr.camera.ui.drawers.CaptureDrawer
 import com.rawr.camera.ui.drawers.DrawerContext
+import com.rawr.camera.ui.drawers.MemSession
 import com.rawr.camera.ui.drawers.BottomDrawerHeight
 import com.rawr.camera.ui.drawers.BottomDrawerMinHeight
 import com.rawr.camera.ui.drawers.DrawerResize
@@ -104,6 +105,7 @@ internal fun PhysicalCaptureLayout(
     onOpenLatestImage: () -> Unit,
     onOpenRenderer: () -> Unit,
     onOpenFilmSimSettings: () -> Unit,
+    onOpenRextone: () -> Unit = {},
     onOpenMultiframeSettings: () -> Unit = {},
     onOpenLensSettings: (String) -> Unit = {},
     modifier: Modifier,
@@ -192,6 +194,26 @@ internal fun PhysicalCaptureLayout(
     }
 
     val lookHistory = remember { LookHistory() }
+    val appContext = androidx.compose.ui.platform.LocalContext.current
+    val latestDispatch by rememberUpdatedState(dispatch)
+    val latestSelectLook by rememberUpdatedState(onSelectRenderProfile)
+    val latestQuick by rememberUpdatedState(quick)
+    val latestOnQuickEvent by rememberUpdatedState(onQuickEvent)
+    val mem = remember(appContext) {
+        val store = com.rawr.camera.mem.MemStore(
+            source = { latestQuick.memSlots },
+            commit = { latestOnQuickEvent(CaptureQuickEvent.SetMemSlots(it)) },
+            storage = com.rawr.camera.mem.PrefsMemStorage(appContext)
+        )
+        MemSession(store, com.rawr.camera.mem.MemApplier(
+            store,
+            dispatch = { latestDispatch(it) },
+            selectLook = { latestSelectLook(it) },
+            setRawrAe = { on ->
+                latestOnQuickEvent(CaptureQuickEvent.SetRawrAe(latestQuick.rawrAe.copy(enabled = on)))
+            }
+        ))
+    }
     val drawers = DrawerContext(
         state = state,
         dispatch = dispatch,
@@ -210,13 +232,26 @@ internal fun PhysicalCaptureLayout(
         onOpenMonitoring = { openViewfinderPanel(whiteBalance = false) },
         onOpenSettings = { closeDrawers(); onOpenSettings() },
         onOpenRenderer = { closeDrawers(); onOpenRenderer() },
+        onOpenRextone = { closeDrawers(); onOpenRextone() },
         editSlot = editSlotId?.let(ControlSlot::fromId),
         onEditSlot = { editSlotId = it?.id },
         onClose = { closeDrawers() },
-        lookHistory = lookHistory
+        lookHistory = lookHistory,
+        mem = mem
     )
     val canOpenTop = drawers.usable(arrangement.pages(DrawerEdge.Top))
     val canOpenBottom = drawers.usable(arrangement.bottomDrawer)
+    val memBefore by mem.store.before.collectAsState()
+    val memInUse = com.rawr.camera.mem.MemApplier.inUse(mem.store.slots, mem.store.mode, state, renderProfiles, quick.rawrAeEnabled, mem.store.settling)
+    // After a slot is tapped, the camera takes a moment to show it: until then the slot must not read as modified.
+    val memShown = (mem.store.mode as? com.rawr.camera.mem.MemMode.Slot)?.index?.let { mem.store.slots[it] }
+        ?.let { com.rawr.camera.mem.MemApplier.matches(it, state, renderProfiles, quick.rawrAeEnabled) } == true
+    LaunchedEffect(mem.store.settling, memShown) {
+        if (mem.store.settling) {
+            if (!memShown) kotlinx.coroutines.delay(1_500)
+            mem.store.settled()
+        }
+    }
     val elements = ElementContext(
         state = state,
         dispatch = dispatch,
@@ -237,7 +272,14 @@ internal fun PhysicalCaptureLayout(
         onOpenFilmSimSettings = onOpenFilmSimSettings,
         onOpenDrawer = { edge, page ->
             if (if (edge == DrawerEdge.Top) canOpenTop else canOpenBottom) openDrawer(edge, page)
-        }
+        },
+        mem = com.rawr.camera.ui.controls.MemKey(
+            value = (memInUse.index?.let { i -> mem.store.slots[i]?.name?.takeIf { it.isNotBlank() } ?: "${i + 1}" } ?: "—") +
+                if (memInUse.modified) "*" else "",
+            active = memInUse.index != null,
+            canOff = memBefore != null && state.captureMode == CaptureMode.Photo && !videoLocked,
+            onOff = { mem.applier.off(state, renderProfiles, quick.rawrAeEnabled) }
+        )
     )
 
     val rowDrag = remember { TrayDrag() }

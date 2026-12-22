@@ -48,7 +48,6 @@ data class AgxValues(val values: List<Float>) {
 
 private fun agx(vararg v: Float) = AgxValues(v.toList())
 
-/** Native also has Blender base (id 1); the app does not offer it. */
 enum class AgxPreset(val label: String, val nativeId: Int, val defaults: AgxValues) {
     Rawr("AgX RAWR", 5, agx(
         6.5f, -10.0f,
@@ -59,6 +58,12 @@ enum class AgxPreset(val label: String, val nativeId: Int, val defaults: AgxValu
     Default("AgX", 0, agx(
         6.5f, -10.0f,
         3.0f, 3.3f, 1.5f, 0.0f, 0.18f, 0.0f, 0.0f, 1.0f, 0.0f, 2.2f,
+        1.0f, 0.0f, 1.0f, 1.0f, 0.6f,
+        0.2946245f, 0.03540329f, 0.25861925f, -0.02108586f, 0.14641371f, -0.06305724f,
+        1.0f, 0.0f, 0.2907764f, 0.03540329f, 0.2631554f, -0.02108586f, 0.04581072f, -0.06305724f)),
+    BlenderBase("AgX Blender Base", 1, agx(
+        6.5f, -10.0f,
+        2.4535246f, 1.5f, 1.5f, 0.0f, 0.18f, 0.0f, 0.0f, 1.0f, 0.0f, 2.4f,
         1.0f, 0.0f, 1.0f, 1.0f, 0.6f,
         0.2946245f, 0.03540329f, 0.25861925f, -0.02108586f, 0.14641371f, -0.06305724f,
         1.0f, 0.0f, 0.2907764f, 0.03540329f, 0.2631554f, -0.02108586f, 0.04581072f, -0.06305724f)),
@@ -219,3 +224,35 @@ fun SettingsValues.isAgxModified(): Boolean {
 fun SettingsValues.matchingAgxLook(): AgxLook? {
     return selectedAgxLook()?.takeIf { it.values == activeAgxValues() }
 }
+
+/** Identity of an AgX look for [SettingsValues.agxDrafts]: a saved look's id, or the built-in preset's name. */
+fun agxLookKey(preset: AgxPreset, look: AgxLook?): String = look?.id ?: "builtin:${preset.name}"
+
+private fun SettingsValues.activeAgxLookKey(): String = agxLookKey(regularAgxPreset(), selectedAgxLook())
+
+private fun SettingsValues.selectingAgx(preset: AgxPreset, look: AgxLook?): SettingsValues =
+    if (isVideo) copy(videoColorRenderProfile = ColorRenderProfile.AgX, videoAgxPreset = preset,
+        videoUserLutProfileId = null, videoAgxLookId = look?.id)
+    else copy(colorRenderProfile = ColorRenderProfile.AgX, agxPreset = preset,
+        selectedUserLutProfileId = null, selectedAgxLookId = look?.id)
+
+/**
+ * Selects a built-in preset ([look] null) or a saved look. Edits are never lost by switching: the controls of the
+ * look being left are kept as its draft when they differ from its saved values, and the target comes back as its
+ * draft if it has one. Selecting the saved look that is already active puts its saved values back (a revert);
+ * selecting the active built-in preset changes nothing.
+ */
+fun SettingsValues.withAgxLook(preset: AgxPreset, look: AgxLook?): SettingsValues {
+    val from = activeAgxLookKey()
+    val to = agxLookKey(preset, look)
+    if (from == to) return if (look != null) withSavedAgxApplied(look) else selectingAgx(preset, null)
+    val current = activeAgxValues()
+    val saved = activeAgxDefaults()
+    val drafts = (if (current != saved) agxDrafts + (from to current) else agxDrafts - from)
+    val restored = drafts[to] ?: look?.values ?: preset.defaults
+    return copy(agxDrafts = drafts - to, agxValues = agxValues + (preset to restored)).selectingAgx(preset, look)
+}
+
+/** Makes [look]'s saved values the live ones and drops its draft, for saving, updating and reverting it. */
+fun SettingsValues.withSavedAgxApplied(look: AgxLook): SettingsValues =
+    copy(agxValues = agxValues + (look.base to look.values), agxDrafts = agxDrafts - look.id).selectingAgx(look.base, look)

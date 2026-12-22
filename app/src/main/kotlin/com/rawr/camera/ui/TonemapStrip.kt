@@ -243,7 +243,8 @@ private fun TonemapFixedRow(
                             ) {
                                 Text(
                                     option.label,
-                                    color = if (isSelected) CaptureColors.Accent else Color.White.copy(alpha = .85f),
+                                    color = if (isSelected) CaptureColors.Accent
+                                        else Color.White.copy(alpha = if (option.enabled) .85f else .3f),
                                     fontFamily = CaptureMono,
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 10.sp,
@@ -546,7 +547,10 @@ internal fun LookSheetPanel(
     val haptics = LocalCaptureHaptics.current
     val showHelp = rememberControlHelp()
     val gap = CaptureDimens.ControlGap
-    val profileLabel = profiles.options.firstOrNull { it.id == profiles.selectedId }?.label ?: "RAWR NTRL"
+    // Rawr 17U fork: with the look engine on (#230) the sheet picks from the look library, as Ed's strip does.
+    val engineLooks = profiles.look != null
+    val profileLabel = if (engineLooks) profiles.looks.firstOrNull { it.id == profiles.activeLookId }?.name ?: "RAWR NTRL"
+        else profiles.options.firstOrNull { it.id == profiles.selectedId }?.label ?: "RAWR NTRL"
     val agxQuick = profiles.agx?.let { agxStripState(it, state.renderExposureTenths, profileLabel) }
     val paramTabs: List<String> = when {
         profiles.log -> emptyList()
@@ -721,6 +725,36 @@ internal fun LookSheetPanel(
                 Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) { groupBlock() }
                 return@Column
             }
+            if (engineLooks) {
+                val looks = profiles.looks
+                val lookStart = looks.indexOfFirst { it.id == profiles.activeLookId }.coerceAtLeast(0)
+                val lookList = remember { androidx.compose.foundation.lazy.LazyListState((lookStart - 1).coerceAtLeast(0)) }
+                LazyRow(
+                    state = lookList,
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(looks.size, key = { "saved_look_${looks[it].id}" }) { i ->
+                        val item = looks[i]
+                        LookCard(
+                            top = when {
+                                item.id == com.rawr.camera.settings.model.BuiltInLooks.AGX_RAWR_ID -> "AGX"
+                                item.builtIn -> "RAWR"
+                                item.film -> "FILM"
+                                else -> "LOOK"
+                            },
+                            name = item.name,
+                            selected = item.id == profiles.activeLookId,
+                            enabled = !profiles.locked,
+                            tag = CaptureTestTags.renderProfile("saved_look_${item.id}")
+                        ) {
+                            haptics.selection()
+                            onSelectProfile(com.rawr.camera.model.RenderProfileSelection.SavedLook(item.id))
+                        }
+                    }
+                }
+                return@Column
+            }
             val options = profiles.options
             val start = options.indexOfFirst { it.id == profiles.selectedId }.coerceAtLeast(0)
             val list = remember { androidx.compose.foundation.lazy.LazyListState((start - 1).coerceAtLeast(0)) }
@@ -736,6 +770,7 @@ internal fun LookSheetPanel(
                         name = option.label,
                         selected = option.id == profiles.selectedId,
                         enabled = !profiles.locked,
+                        dim = !option.enabled,
                         tag = CaptureTestTags.renderProfile(option.id.key)
                     ) {
                         haptics.selection()
@@ -766,8 +801,11 @@ private val LookToneTabs: List<Pair<String, List<TonemapParam>>> = listOf(
 private fun lookCardKind(id: com.rawr.camera.model.RenderProfileSelection): String = when (id) {
     is com.rawr.camera.model.RenderProfileSelection.Imported -> "LUT"
     is com.rawr.camera.model.RenderProfileSelection.Agx, is com.rawr.camera.model.RenderProfileSelection.SavedAgx -> "AGX"
-    is com.rawr.camera.model.RenderProfileSelection.Log -> "LOG"
+    // Rawr 17U fork: the HLG and PQ profiles are HDR pictures, not log curves (they only share the LOG key).
+    is com.rawr.camera.model.RenderProfileSelection.Log -> if (id.profile.isHdr) "HDR" else "LOG"
     is com.rawr.camera.model.RenderProfileSelection.BuiltIn -> "RAWR"
+    // Rawr 17U fork: the look-engine selections (#230) have their own strip; here they fall back to the base card.
+    else -> "RAWR"
 }
 
 /** The values RESET replaced: tone controls, render exposure and (AgX look) the AgX controls by strip key. */
@@ -842,7 +880,7 @@ private fun LookSheetChip(
 
 /** A look as a card, in the film sheet's card format: its kind on top, its name below. */
 @Composable
-private fun LookCard(top: String, name: String, selected: Boolean, enabled: Boolean, tag: String, onTap: () -> Unit) {
+private fun LookCard(top: String, name: String, selected: Boolean, enabled: Boolean, tag: String, dim: Boolean = false, onTap: () -> Unit) {
     val shape = RoundedCornerShape(8.dp)
     Column(
         Modifier
@@ -867,7 +905,7 @@ private fun LookCard(top: String, name: String, selected: Boolean, enabled: Bool
     ) {
         Text(
             top,
-            color = if (selected) CaptureColors.AccentSoft else Color.White.copy(alpha = .5f),
+            color = if (selected) CaptureColors.AccentSoft else Color.White.copy(alpha = if (dim) .25f else .5f),
             fontFamily = CaptureMono,
             fontSize = 8.sp,
             maxLines = 1,
@@ -875,7 +913,7 @@ private fun LookCard(top: String, name: String, selected: Boolean, enabled: Bool
         )
         Text(
             name,
-            color = if (selected) Color.White else Color.White.copy(alpha = .85f),
+            color = if (selected) Color.White else Color.White.copy(alpha = if (dim) .3f else .85f),
             fontFamily = CaptureMono,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             fontSize = 11.sp,

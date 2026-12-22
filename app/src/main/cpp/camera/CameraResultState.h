@@ -46,7 +46,7 @@ class CameraResultState {
    private:
     uint64_t lastMonitorTimestampNs_ = 0;
     double viewfinderFpsEma_ = 0;
-    uint32_t videoCadenceLogCount_ = 0;  // Rawr 17U fork: CAMERA_VIDEO_CADENCE log
+    [[maybe_unused]] uint32_t videoCadenceLogCount_ = 0;  // Android-only CAMERA_VIDEO_CADENCE log
     std::optional<double> sensitivityRatio_;
     uint64_t priorityAuditSerial_ = 0;
     uint32_t priorityAuditFrames_ = 0;

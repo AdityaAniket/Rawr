@@ -242,6 +242,8 @@ internal class PanoMerger(private val context: Context) {
                 if (first.taken > 0L) put(MediaStore.Images.Media.DATE_TAKEN, first.taken)
                 put(MediaStore.Images.Media.IS_PENDING, 0)
             }, null, null)
+            // Rawr 17U fork: the photo frame on the merged panorama (its shots stay bare).
+            com.rawr.camera.frame.PhotoFrames.onPublished(context, outUri, 97, com.rawr.camera.ui.LookSheetState.label.uppercase(), merged = true)
             return ""
         } catch (t: Throwable) {
             runCatching { resolver.delete(outUri, null, null) }

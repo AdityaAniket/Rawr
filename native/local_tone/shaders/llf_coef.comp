@@ -1,0 +1,35 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+// Reduced-resolution filter (ours): per base-level pixel, a weighted linear fit
+// of the log gain (out - u) against the base-level log luminance over a 3x3
+// Gaussian window (guided filter, He et al. 2010; window weights as fus_apply).
+// Regularised toward a constant gain, which keeps fine detail untouched.
+layout(local_size_x = 16, local_size_y = 8) in;
+#include "llf_common.glsl"
+
+void main() {
+    LlfLevel s = lv[pc.level];
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(s.w) || p.y >= int(s.h)) return;
+    float mX = 0.0, mY = 0.0, mXX = 0.0, mXY = 0.0, ws = 0.0;
+    [[unroll]] for (int dy = -1; dy <= 1; ++dy)
+        [[unroll]] for (int dx = -1; dx <= 1; ++dx) {
+            ivec2 t = clamp(p + ivec2(dx, dy), ivec2(0), ivec2(s.w, s.h) - 1);
+            uint i = uint(t.y) * s.w + uint(t.x);
+            float x = G[s.g + i];
+            float y = A[s.a + i] - x;
+            float w = exp(-0.5 * float(dx * dx + dy * dy) / (0.7 * 0.7));
+            mX += w * x;
+            mY += w * y;
+            mXX += w * x * x;
+            mXY += w * x * y;
+            ws += w;
+        }
+    mX /= ws;
+    mY /= ws;
+    mXX /= ws;
+    mXY /= ws;
+    float a = (mXY - mX * mY) / (max(mXX - mX * mX, 0.0) + pc.eps);
+    C[uint(p.y) * s.w + uint(p.x)] = vec2(a, mY - a * mX);
+}

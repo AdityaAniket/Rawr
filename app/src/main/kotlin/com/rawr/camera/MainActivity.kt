@@ -117,6 +117,54 @@ class MainActivity : ComponentActivity() {
         remote.start()
     }
 
+    // Rawr 17U fork: AUTO TRIGGER (capture/single/AutoTrigger.cpp): armed in Photo, idle, on screen; the native side
+    // counts the frames that fire, this polls the count and fires the shutter on each rise.
+    private var autoTriggerId = 0
+    private var autoTriggerArmedId = 0
+    private var autoTriggerJob: kotlinx.coroutines.Job? = null
+
+    private fun refreshAutoTrigger() {
+        val photo = captureViewModel.controller.state.value.captureMode == CaptureMode.Photo
+        val idle = captureViewModel.recording.state.value.phase == com.rawr.camera.video.RecordingPhase.Idle
+        val setting = com.rawr.camera.model.AutoTriggerSetting.fromId(autoTriggerId)
+        val coordinator = captureViewModel.previewCoordinator
+        // Night's long exposures and stacks are no shot for something moving: not armed there, and the badge says so.
+        val night = com.rawr.camera.night.NightSettings.modeOn.value
+        if (!(started && photo && idle && !night) || setting == com.rawr.camera.model.AutoTriggerSetting.Off) {
+            autoTriggerJob?.cancel()
+            autoTriggerJob = null
+            if (autoTriggerArmedId != 0) coordinator.autoTriggerDisarm()
+            autoTriggerArmedId = 0
+            com.rawr.camera.ui.AutoTriggerBadgeState.label =
+                if (night && photo && setting != com.rawr.camera.model.AutoTriggerSetting.Off) "AUTO · OFF IN NIGHT" else null
+            com.rawr.camera.ui.AutoTriggerBadgeState.shots = 0
+            return
+        }
+        if (autoTriggerArmedId == setting.id && autoTriggerJob?.isActive == true) return
+        coordinator.autoTriggerArm(setting.nativeMode, setting.sensitivity)
+        autoTriggerArmedId = setting.id
+        com.rawr.camera.ui.AutoTriggerBadgeState.label = setting.badge
+        com.rawr.camera.ui.AutoTriggerBadgeState.shots = 0
+        autoTriggerJob?.cancel()
+        autoTriggerJob = lifecycleScope.launch {
+            var seen = coordinator.autoTriggerCount()
+            while (true) {
+                delay(30)
+                val count = coordinator.autoTriggerCount()
+                if (count != seen) {
+                    seen = count
+                    // LIGHTNING: a moment for the flash frame to reach the frame ring, so the still can build on it
+                    // (native AutoTrigger::takeLightningAnchor; at the dispatch it may not be ready yet).
+                    if (setting.nativeMode == 2) delay(120)
+                    if (started) {
+                        captureViewModel.controller.dispatch(TriggerCapture)
+                        com.rawr.camera.ui.AutoTriggerBadgeState.shots++
+                    }
+                }
+            }
+        }
+    }
+
     private fun refreshVoiceShutter() {
         val photo = captureViewModel.controller.state.value.captureMode == CaptureMode.Photo
         val idle = captureViewModel.recording.state.value.phase == com.rawr.camera.video.RecordingPhase.Idle
@@ -158,7 +206,21 @@ class MainActivity : ComponentActivity() {
             }
         }
         lifecycleScope.launch {
-            captureViewModel.controller.state.map { it.captureMode }.distinctUntilChanged().collect { refreshVoiceShutter() }
+            captureViewModel.controller.state.map { it.captureMode }.distinctUntilChanged().collect {
+                refreshVoiceShutter()
+                refreshAutoTrigger()
+            }
+        }
+        lifecycleScope.launch {
+            com.rawr.camera.night.NightSettings.modeOn.collect { refreshAutoTrigger() }
+        }
+        lifecycleScope.launch {
+            com.rawr.camera.ui.AutoTriggerControl.onSet = { id -> captureViewModel.setAutoTrigger(id) }
+            captureViewModel.autoTriggerSetting.collect {
+                autoTriggerId = it
+                com.rawr.camera.ui.AutoTriggerControl.setting = it
+                refreshAutoTrigger()
+            }
         }
         lifecycleScope.launch {
             captureViewModel.watchRemoteEnabled.collect {
@@ -167,7 +229,10 @@ class MainActivity : ComponentActivity() {
             }
         }
         lifecycleScope.launch {
-            captureViewModel.recording.state.map { it.phase }.distinctUntilChanged().collect { refreshVoiceShutter() }
+            captureViewModel.recording.state.map { it.phase }.distinctUntilChanged().collect {
+                refreshVoiceShutter()
+                refreshAutoTrigger()
+            }
         }
         // Dev/test hooks: win over persisted settings via the startup override
         // (applied when the settings stream emits, so there is no race).
@@ -332,6 +397,14 @@ class MainActivity : ComponentActivity() {
                             )
                         )
                     },
+                    onOpenRextone = {
+                        startActivity(
+                            SettingsActivity.openIntent(
+                                this@MainActivity,
+                                com.rawr.camera.settings.model.SettingsSection.Rextone
+                            )
+                        )
+                    },
                     onOpenLensSettings = { lensId ->
                         startActivity(SettingsActivity.openLensIntent(this@MainActivity, lensId))
                     },
@@ -396,6 +469,7 @@ class MainActivity : ComponentActivity() {
         started = true
         voicePermissionRefused = false
         refreshVoiceShutter()
+        refreshAutoTrigger()
         refreshWatchRemote()
         if (com.rawr.camera.integration.GripSettings.usb) com.rawr.camera.integration.GripUsbReader.start(this, gripListener)
         else com.rawr.camera.integration.GripUsbReader.stop(this)
@@ -407,8 +481,9 @@ class MainActivity : ComponentActivity() {
             renderer.awaitReady()
             if (!started || generation != startGeneration) return@launch
             // Rawr 17U fork (Paulo): JPEGs from the background queue (multi-lens camera, LOFIC) keep rendering behind
-            // the camera instead of taking the screen to the Renderer.
-            if ((renderer.busy.value && !com.rawr.camera.lofic.LoficJpegQueue.working) || renderer.hasInterruptedExport()) {
+            // the camera instead of taking the screen to the Renderer. While the queue works, its job is in "Rendering",
+            // which hasInterruptedExport() also counts (Dec 20: back from Settings mid-render opened the Renderer).
+            if ((renderer.busy.value || renderer.hasInterruptedExport()) && !com.rawr.camera.lofic.LoficJpegQueue.working) {
                 startActivity(Intent(this@MainActivity, com.rawr.camera.renderer.RendererActivity::class.java))
                 return@launch
             }
@@ -512,9 +587,18 @@ class MainActivity : ComponentActivity() {
                 // gallery's library instead of Rawr. Xiaomi's gallery already takes a task of its own.
                 addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
             }
-        for (action in listOf(android.provider.MediaStore.ACTION_REVIEW, Intent.ACTION_VIEW)) {
+        // Rawr 17U fork: the gallery the user picked for photos opens it. REVIEW sent to anyone went to Google Photos
+        // whenever it was installed, since Xiaomi's gallery does not take REVIEW (Konstantin G., Telegram, Dec 18).
+        // So: the app Android opens photos with (its default, or the only one) gets REVIEW, then VIEW; with several and
+        // none chosen, VIEW goes to Android's chooser, where "Always" makes one the default.
+        // Settings > Display & Control > Gallery app picks one; Automatic asks Android (GalleryApp.target).
+        val chosen = com.rawr.camera.integration.GalleryApp.target(this, viewer(Intent.ACTION_VIEW))
+        val tries = if (chosen != null) {
+            listOf(android.provider.MediaStore.ACTION_REVIEW, Intent.ACTION_VIEW).map { viewer(it).setPackage(chosen) } + viewer(Intent.ACTION_VIEW)
+        } else listOf(viewer(Intent.ACTION_VIEW))
+        for (intent in tries) {
             try {
-                startActivity(viewer(action))
+                startActivity(intent)
                 return
             } catch (_: ActivityNotFoundException) {
                 // This gallery does not take it: try the next; with none, keep the camera usable.
@@ -540,7 +624,7 @@ class MainActivity : ComponentActivity() {
     }
 
     // Rawr 17U fork: the Leitzphone's ring (integration/LeitzRing.kt), read while the viewfinder is in front. Its
-    // counts become what Settings > Viewfinder & controls > Focus ring chooses: the stock-camera zoom (Normal: about a
+    // counts become what Settings > Display & Control > Focus ring chooses: the stock-camera zoom (Normal: about a
     // turn from 0.6x to 4.3x), manual focus (Normal: a turn across the whole range), EV / shutter / ISO (Normal: 12
     // steps a turn) or the tele's optics (Normal: half a turn from 75 to 100 mm).
     private var ringListener: android.hardware.SensorEventListener? = null
@@ -643,6 +727,7 @@ class MainActivity : ComponentActivity() {
         captureViewModel.foreground.pause(this)
         started = false
         voiceShutter?.stop()
+        refreshAutoTrigger()
         watchRemote?.stop()
         com.rawr.camera.integration.GripUsbReader.stop(this)
         gripLeverStop()
@@ -719,7 +804,7 @@ class MainActivity : ComponentActivity() {
 
     // Rawr 17U fork: the grip read over USB (GripUsbReader, ported from apos-fandango's Rawr X14U). The red button
     // records (in Photo it switches to Video first, a second press records) and the shutter shoots like volume down.
-    // What each control does is chosen in Settings > Viewfinder & controls > Photography Kit (GripSettings). By default the dial
+    // What each control does is chosen in Settings > Display & Control > Photography Kit (GripSettings). By default the dial
     // moves EV one step (1/3 EV) per click, right is +, and the lever zooms the tele's optics (a step, then repeats
     // while held, as the key events do); off the tele, or pushed wide at 75 mm, each press steps the lens bar one lens
     // (0.6 / 1x / tele, the variant each was last left on). Without USB permission the grip stays on the key events

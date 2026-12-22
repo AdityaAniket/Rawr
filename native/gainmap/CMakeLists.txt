@@ -73,8 +73,14 @@ if(GAINMAP_BUILD_VULKAN)
                 # --grade-tap di|logc3 checks the Grade tap against a CPU mirror.
                 target_include_directories(gainmap_vulkan_validation PRIVATE
                     ${CMAKE_CURRENT_SOURCE_DIR}/../tonemap_engine/include)
+                set(_te ${CMAKE_CURRENT_SOURCE_DIR}/../tonemap_engine/src)
+                # --look-tap checks the look tap against tonemap::look::lookTapLinear.
                 target_sources(gainmap_vulkan_validation PRIVATE
-                    ${CMAKE_CURRENT_SOURCE_DIR}/../tonemap_engine/src/color/ColorSpace.cpp)
+                    ${_te}/color/ColorSpace.cpp ${_te}/lut/Lut3D.cpp ${_te}/lut/LutChain.cpp ${_te}/look/ColorBalanceRgb.cpp
+                    ${_te}/look/ColorEqualizer.cpp ${_te}/look/GamutLimit.cpp ${_te}/look/GradingCurves.cpp
+                    ${_te}/look/LookBake.cpp ${_te}/look/LookTonemap.cpp ${_te}/tonemappers/BaseCurve.cpp
+                    ${_te}/tonemappers/FilmicRgb.cpp ${_te}/tonemappers/ProfileCurve.cpp
+                    ${_te}/tonemappers/ScreenFit.cpp ${_te}/tonemappers/Sigmoid.cpp)
                 gainmap_enable_project_warnings(gainmap_vulkan_validation)
                 find_program(GLSLC_HOST glslc)
                 if(GLSLC_HOST)
@@ -84,13 +90,26 @@ if(GAINMAP_BUILD_VULKAN)
                         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/gainmap.comp
                                 ${CMAKE_CURRENT_SOURCE_DIR}/../shader_common/shaders/adaptive_tone.glsl
                                 ${CMAKE_CURRENT_SOURCE_DIR}/../tonemap_engine/shaders/agx.glsl
+                                ${CMAKE_CURRENT_SOURCE_DIR}/../tonemap_engine/shaders/look/look_tap.glsl
+                                ${CMAKE_CURRENT_SOURCE_DIR}/../tonemap_engine/shaders/look/look_stage.glsl
+                        VERBATIM)
+                    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gainmap_tm.spv
+                        COMMAND ${GLSLC_HOST} --target-env=vulkan1.1 -O -DGAINMAP_TONEMAP=1
+                            ${CMAKE_CURRENT_SOURCE_DIR}/shaders/gainmap.comp -o ${CMAKE_CURRENT_BINARY_DIR}/gainmap_tm.spv
+                        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/gainmap.comp
+                                ${CMAKE_CURRENT_SOURCE_DIR}/../tonemap_engine/shaders/tonemappers/hdr_stretch.glsl
+                                ${CMAKE_CURRENT_SOURCE_DIR}/../tonemap_engine/shaders/tonemappers/sigmoid.glsl
+                                ${CMAKE_CURRENT_SOURCE_DIR}/../tonemap_engine/shaders/tonemappers/filmic.glsl
+                                ${CMAKE_CURRENT_SOURCE_DIR}/../tonemap_engine/shaders/tonemappers/basecurve.glsl
+                                ${CMAKE_CURRENT_SOURCE_DIR}/../tonemap_engine/shaders/tonemappers/profilecurve.glsl
+                                ${CMAKE_CURRENT_SOURCE_DIR}/../tonemap_engine/shaders/look/look_tap.glsl
                         VERBATIM)
                     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gainmap_blur.spv
                         COMMAND ${GLSLC_HOST} --target-env=vulkan1.1 -O
                             ${CMAKE_CURRENT_SOURCE_DIR}/shaders/gainmap_blur.comp -o ${CMAKE_CURRENT_BINARY_DIR}/gainmap_blur.spv
                         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/gainmap_blur.comp
                         VERBATIM)
-                    add_custom_target(gainmap_test_spv DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/gainmap.spv
+                    add_custom_target(gainmap_test_spv DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/gainmap.spv ${CMAKE_CURRENT_BINARY_DIR}/gainmap_tm.spv
                                                               ${CMAKE_CURRENT_BINARY_DIR}/gainmap_blur.spv)
                     add_dependencies(gainmap_vulkan_validation gainmap_test_spv)
                 endif()

@@ -1,3 +1,4 @@
+#include "geometry/StabilizerTuning.h"
 #include "camera/NativeCameraController.h"
 #include "camera/JavaCameraDriver.h"
 #include "capture/BurstLimits.h"
@@ -44,8 +45,10 @@
 #include "camera/StillFocus.h"
 #include "camera/StillExposureGuard.h"
 #include "camera/ViewfinderExposure.h"
+#include "color/RawrAutoExposure.h"
 #include "geometry/OrientationTransform.h"
 #include "metadata/MetadataDiagnostics.h"
+#include "encoding/LensMetadata.h"
 
 namespace rawrcam::camera {
 namespace {
@@ -294,11 +297,19 @@ struct NativeCameraController::Impl final : CameraEventSink {
         return deviceModel == "SM-S918B";
     }
 
+    // Rawr 17U fork (Dec 18): how long a lens switch takes and where, logged once the new lens's first frame is in
+    // (LENS_SWITCH_TIMING), to decide how to make switching faster, also while recording.
+    int64_t lensSwitchStartMs = -1, lensSwitchClosedMs = -1, lensSwitchOpenedMs = -1;
+    std::string lensSwitchFrom;
+
     void setLens(const std::string& value) {
         std::unique_lock<std::mutex> lock(mutex);
         if (lensId == value) return;
         startLadder.resetGivenUp();
         clearSelectRetryLocked();
+        lensSwitchStartMs = monotonicMs();
+        lensSwitchClosedMs = lensSwitchOpenedMs = -1;
+        lensSwitchFrom = lensId;
 
         const bool restart = active;
         if (!restart) {
@@ -325,11 +336,13 @@ struct NativeCameraController::Impl final : CameraEventSink {
         // Session is now closed or force-retired. It is safe to release the remaining
         // old-camera resources and create an independent vendor-session context.
         teardownCameraResourcesLocked(lock);
+        lensSwitchClosedMs = monotonicMs();
         lensId = value;
         active = true;
         diag("CAMERA_LENS_SWITCH_RESTART lensId=" + lensId +
              " generation=" + std::to_string(deviceSession.generation()));
         startLocked(lock);
+        lensSwitchOpenedMs = monotonicMs();
     }
 
     // Rawr 17U fork, lens switch while recording: each lens's RAW size, read once per profile from the camera
@@ -586,15 +599,36 @@ struct NativeCameraController::Impl final : CameraEventSink {
              " ageMs=" + std::to_string(monotonicMs() - control.focusObservedAtMs));
         preparingFocus = false;
         CameraRequestPipeline::BracketExposure e{};
-        // Past the viewfinder cap, the stills take the capture's own pair.
-        if (const auto deferred = deferredCaptureExposureLocked()) {
-            e = {deferred->exposureTimeNs, deferred->sensitivity};
-        } else if (control.exposureMode == ExposureControlMode::Manual) {
-            e = {control.requestedExposureTimeNs, control.requestedSensitivity};
-        } else if (control.rawrAeActive && control.rawrAeExposureTimeNs > 0 && control.rawrAeSensitivity > 0) {
-            e = {control.rawrAeExposureTimeNs, control.rawrAeSensitivity};
-        } else if (control.appliedExposureTimeNs && control.appliedSensitivity) {
-            e = {*control.appliedExposureTimeNs, *control.appliedSensitivity};
+        const auto pickExposure = [&] {
+            CameraRequestPipeline::BracketExposure x{};
+            // Past the viewfinder cap, the stills take the capture's own pair.
+            if (const auto deferred = deferredCaptureExposureLocked()) {
+                x = {deferred->exposureTimeNs, deferred->sensitivity};
+            } else if (control.exposureMode == ExposureControlMode::Manual) {
+                x = {control.requestedExposureTimeNs, control.requestedSensitivity};
+            } else if (control.rawrAeActive && control.rawrAeExposureTimeNs > 0 && control.rawrAeSensitivity > 0) {
+                x = {control.rawrAeExposureTimeNs, control.rawrAeSensitivity};
+            } else if (control.appliedExposureTimeNs && control.appliedSensitivity) {
+                x = {*control.appliedExposureTimeNs, *control.appliedSensitivity};
+            }
+            return x;
+        };
+        e = pickExposure();
+        // Rawr 17U fork (Dec 18, vtele50: a photo taken right after switching to a 50 MP lens was dropped with
+        // reason=no_exposure, silently): the new lens's viewfinder has not reported an exposure yet. Wait for it,
+        // up to 2 s, instead of dropping the photo.
+        if (e.exposureTimeNs <= 0 || e.sensitivity <= 0) {
+            const int64_t waitFrom = monotonicMs();
+            while ((e.exposureTimeNs <= 0 || e.sensitivity <= 0) && monotonicMs() - waitFrom < 2000) {
+                lock.unlock();
+                std::this_thread::sleep_for(std::chrono::milliseconds(40));
+                lock.lock();
+                if (!valid()) return abandon();
+                e = pickExposure();
+            }
+            diag("CAMERA_FULL_SIZE_WAIT_EXPOSURE tag=" + std::to_string(requestId) +
+                 " waitedMs=" + std::to_string(monotonicMs() - waitFrom) +
+                 " found=" + std::to_string(e.exposureTimeNs > 0 && e.sensitivity > 0 ? 1 : 0));
         }
         // With levels the viewfinder's black floor confirms, the still takes that checked frame's exposure. Unconfirmed
         // or mismatched levels never cancel the still: it goes out with the normal exposure and the log says so, since
@@ -1018,6 +1052,8 @@ struct NativeCameraController::Impl final : CameraEventSink {
         const auto& context = deviceSession.cameraContext();
         if (!context || !deviceSession.sensorModeOverridden()) return {};
         std::string key = context->cameraId + "/" + context->lensId + "/" + profile.id;
+        // Older LOFIC entries can contain the base-ISO clamp as a learned sensitivity ratio.
+        if (context->rawPacked14) key += "/lofic-iso-v2";
         if (const auto route = selectedRouteLocked()) {
             std::ostringstream keys;
             keys.precision(17);
@@ -1100,8 +1136,12 @@ struct NativeCameraController::Impl final : CameraEventSink {
                        std::max(control.capabilities.exposureTimeMinNs, control.capabilities.exposureTimeMaxNs));
         const auto& caps = control.capabilities;
         // Geometric midpoint avoids the manual endpoints that can be clamped.
+        // The 17 Ultra advertises 12750, but LOFIC accepts only 50..797. Its
+        // old probe asked for 798 and could never calibrate a fresh session.
+        const auto& context = deviceSession.cameraContext();
+        const int32_t probeMax = context && context->rawPacked14 ? caps.sensitivityMax : caps.advertisedSensitivityMax;
         const int32_t probeIso = static_cast<int32_t>(std::llround(
-            std::sqrt(double(std::max(1, caps.sensitivityMin)) * double(std::max(1, caps.advertisedSensitivityMax)))));
+            std::sqrt(double(std::max(1, caps.sensitivityMin)) * double(std::max(1, probeMax)))));
         const bool sent = requests.captureBracket(deviceSession.session(), deviceSession.request(), control,
                                                   {{exposure, probeIso}}, metadata::kSensitivityProbeRequestId);
         diag(std::string("CAMERA_SENSITIVITY_PROBE sent=") + (sent ? "1" : "0") + " exposureNs=" +
@@ -1262,6 +1302,11 @@ struct NativeCameraController::Impl final : CameraEventSink {
             : sharedControls ? (hadCamera ? &previousControl : (sharedStartIntent ? &*sharedStartIntent : nullptr))
             : saved != controlByCamera.end() ? &saved->second : nullptr;
         control = deviceSession.initialControls(route);
+        rawrcam::geometry::stabilizerOisReported().store(-1, std::memory_order_relaxed);  // new camera: unknown
+        // The first repeating request is built before the next tick refreshes these: a reopen in video mode
+        // must not start (and possibly record) with photo cadence and CONTINUOUS_PICTURE AF.
+        control.videoMode = cadencePolicy.videoMode();
+        control.videoPreviewFps = cadencePolicy.videoFps();
         // Vendor full-size modes: the HAL's S/I priority AE crashes the camera
         // provider once it raises gain (vivo X300 Ultra 50 MP); only rawr AE
         // may own S/I there.
@@ -1315,6 +1360,18 @@ struct NativeCameraController::Impl final : CameraEventSink {
                 control.manualWhiteBalanceEntryTint = restore->manualWhiteBalanceEntryTint;
                 control.focusMode = restore->focusMode;
                 control.requestedManualFocusNormalized = restore->requestedManualFocusNormalized;
+                // From apos-fandango's Rawr X14U (rawr-xiaomi14u 3e49437a, Dec 19): the AF-L distance went with the old
+                // session, so after a trip to Settings AF-L was a plain AUTO lock the driver refocused. The held
+                // distance is the user's choice: keep it, as invalidateFocusKeepingAfLock does for a failed still.
+                if (sameCameraRestart && control.focusMode == FocusControlMode::LockedAuto &&
+                    restore->afLockHoldDiopters && std::isfinite(*restore->afLockHoldDiopters) &&
+                    control.capabilities.manualFocusSupported &&
+                    control.capabilities.focusDistanceReadoutTrustworthy) {
+                    control.afLockHoldDiopters = restore->afLockHoldDiopters;
+                    control.afState = ACAMERA_CONTROL_AF_STATE_FOCUSED_LOCKED;
+                    diag("CAMERA_CONTROL_REQUEST afLockHold diopters=" + std::to_string(*control.afLockHoldDiopters) +
+                         " restored=1");
+                }
             }
             diag(std::string("CAMERA_CONTROL_INTENT_RESTORED source=") + (sameCameraRestart ? "restart" : foreignRestore ? "shared" : "lens_return") +
                  " cameraId=" + route.cameraId +
@@ -1323,10 +1380,41 @@ struct NativeCameraController::Impl final : CameraEventSink {
                  " sensitivity=" + std::to_string(control.requestedSensitivity) +
                  " wbMode=" + std::to_string(static_cast<int>(control.whiteBalanceMode)));
         }
+        // Rawr 17U fork (Dec 18, vlens1: in a 4K60 take the new lens's first frames came out brighter, then settled,
+        // over 0.1-0.3 s after each switch): a lens switch in Video, on Rawr AE, starts the new lens at the scene's
+        // exposure as the last lens saw it - the same shutter, the ISO scaled by the two apertures, the shutter
+        // stretched up to a frame if the ISO runs out - instead of from the camera's own start. Rawr AE then takes
+        // over from there as its frames come in (applyRawrAeLocked; it is dropped if Rawr AE isn't eligible).
+        if (hadCamera && !sameCameraRestart && cadencePolicy.videoMode() && rawrAeConfig.enabled &&
+            control.exposureMode == ExposureControlMode::Auto && previousControl.rawrAeActive &&
+            previousControl.rawrAeExposureTimeNs > 0 && previousControl.rawrAeSensitivity > 0 &&
+            previousControl.capabilities.aperture > 0.0f && control.capabilities.aperture > 0.0f) {
+            const auto& caps = control.capabilities;
+            const double ratio = double(caps.aperture) * caps.aperture /
+                                 (double(previousControl.capabilities.aperture) * previousControl.capabilities.aperture);
+            double iso = double(previousControl.rawrAeSensitivity) * ratio;
+            int64_t exposure = previousControl.rawrAeExposureTimeNs;
+            const int32_t fps = std::max(1, cadencePolicy.videoFps());
+            int64_t longest = 1'000'000'000LL / fps;
+            if (caps.exposureTimeMaxNs > 0) longest = std::min(longest, caps.exposureTimeMaxNs);
+            if (caps.sensitivityMax > 0 && iso > caps.sensitivityMax) {
+                exposure = std::min<int64_t>(longest, int64_t(double(exposure) * iso / caps.sensitivityMax));
+                iso = caps.sensitivityMax;
+            }
+            if (caps.sensitivityMin > 0 && iso < caps.sensitivityMin) iso = caps.sensitivityMin;
+            if (caps.exposureTimeMinNs > 0) exposure = std::max(exposure, caps.exposureTimeMinNs);
+            exposure = std::min(exposure, longest);
+            const auto sensitivity = static_cast<int32_t>(std::lround(iso));
+            if (exposure > 0 && sensitivity > 0 && sensitivity <= 0xFFFFFF) {
+                rawrAePending.store(uint64_t(exposure) << 24 | uint64_t(sensitivity), std::memory_order_relaxed);
+                diag("CAMERA_RAWR_AE_SEED from=" + previousControl.capabilities.cameraId + " to=" + route.cameraId +
+                     " prev=" + std::to_string(previousControl.rawrAeExposureTimeNs) + "ns/iso" +
+                     std::to_string(previousControl.rawrAeSensitivity) + " f/" +
+                     std::to_string(previousControl.capabilities.aperture) + " seed=" + std::to_string(exposure) +
+                     "ns/iso" + std::to_string(sensitivity) + " f/" + std::to_string(caps.aperture));
+            }
+        }
         control.oisEnabled = oisEnabledPreference;
-        diag(std::string("CAMERA_OIS_PREFERENCE enabled=") + (control.oisEnabled ? "true" : "false") +
-             " supported=" + (control.capabilities.oisSupported ? "true" : "false") +
-             " cameraId=" + route.cameraId);
         control.requestedAntibandingMode = antibandingPreference;
         control.autoMinFps = std::clamp(autoMinFpsPreference, 5, 30);
         const auto fixedFpsSupported = [&] {
@@ -1337,6 +1425,11 @@ struct NativeCameraController::Impl final : CameraEventSink {
         };
         control.recordingFps = recordingFpsPreference > 0 && fixedFpsSupported() ? recordingFpsPreference : 0;
         cadencePolicy.setRecordingFps(control.recordingFps);
+        // Rawr 17U fork: the fresh controls above start in Photo; Video mode and its fps must be in the session
+        // parameters. Without this the session opened at 10..30 fps and the 17U's 1x switched sensor mode
+        // (full rows -> 60 fps padded rows) a few frames later: the viewfinder jumped ~12% sideways at 4K60.
+        control.videoMode = cadencePolicy.videoMode();
+        control.videoPreviewFps = cadencePolicy.videoFps();
         if (!sameCameraRestart) cadencePolicy.clearShutterAngle();
         applyHeldShutterLocked();
         // Vendor full-size modes (vivo X300 Ultra 50 MP) crash the camera
@@ -1358,6 +1451,10 @@ struct NativeCameraController::Impl final : CameraEventSink {
             control.capabilities.maxAfRegions = 0;
         }
         if (workarounds.alwaysSendFrameRate) control.capabilities.targetFpsRangeRequired = true;
+        // The white-balance readout and Manual WB translate the camera's white through the same calibration the
+        // render uses (placeholder repair, borrowed sibling colour, selected lens profile), so the temperature shown
+        // describes the picture.
+        control.capabilities.wbDisplayCalibration = deviceSession.cameraContext()->color;
         diag(describeCameraControlCapabilities(control));
 
         diag(metadata::describe(*deviceSession.cameraContext()));
@@ -1600,7 +1697,9 @@ struct NativeCameraController::Impl final : CameraEventSink {
         fullSizeFocusDistance.reset();
         control.viewfinderFocusHold.reset();
         focusHoldFramesLeft = 0;
-        invalidateFocus(control);
+        // From apos-fandango's Rawr X14U (91ead44f, Dec 19): keep an AF-L distance through the teardown so a
+        // same-camera restart (back from Settings) can restore it.
+        invalidateFocusKeepingAfLock(control);
         captureChanged.notify_all();
         focusControls.reset(control);
         const auto retired = deviceSession.release([this](const std::string& line) { diag(line); });
@@ -1762,7 +1861,7 @@ struct NativeCameraController::Impl final : CameraEventSink {
                 captureChanged.notify_all();
                 return;
             }
-            invalidateFocus(control);
+            invalidateFocusKeepingAfLock(control);  // apos-fandango's 7faaa4f8: a failed still keeps AF-L's distance
             // A failed still must not leave the shutter ring spinning: a
             // pending cue (startMs 0, end -1) would otherwise never expire.
             if (tag == longExposureTag.load(std::memory_order_relaxed)) {
@@ -1785,7 +1884,7 @@ struct NativeCameraController::Impl final : CameraEventSink {
             longExposureTag.store(0, std::memory_order_relaxed);
             longExposureStartMs.store(-1, std::memory_order_relaxed);
             longExposureSubmitMs.store(-1, std::memory_order_relaxed);
-            invalidateFocus(control);
+            invalidateFocusKeepingAfLock(control);  // apos-fandango's 7faaa4f8
             captureChanged.notify_all();
         }
         if (callbacks.acquisitionFailed) callbacks.acquisitionFailed(generation, 0);
@@ -1853,16 +1952,19 @@ struct NativeCameraController::Impl final : CameraEventSink {
                                        requests.latestSubmittedSerial());
         captureChanged.notify_all();
         if (!actions.frame) return;
-        // Rawr 17U fork: on the tele, the HAL reports the 75 mm focal length whatever position the optics were sent to
-        // (xiaomi.zoomRatio.debug.setZoomRatioCode, 3.2 = 75 mm to 4.3 = 100 mm, 0.044 per mm as in Telezoom). The
-        // frame's focal length follows the position its own result carries, so EXIF and DNG name the real one.
+        // Rawr 17U fork: on the tele, the HAL reports the 75 mm focal length and f/2.39 whatever position the optics
+        // were sent to (xiaomi.zoomRatio.debug.setZoomRatioCode, 3.2 = 75 mm to 4.3 = 100 mm, 0.044 per mm as in
+        // Telezoom). The frame's focal length and aperture follow the position its own result carries, from the stock
+        // camera's EXIF at 75/85/90/100 mm (encoding/LensMetadata.h): EXIF and DNG name the real ones.
         // Only while the HAL still reports the 75 mm end (19.9 mm on the 17 Ultra), so a HAL that reports the real
         // focal length is never scaled twice.
         if (actions.frame->focalLengthMm && *actions.frame->focalLengthMm < 21.0f) {
             if (const auto code = deviceSession.vendorResultReal(result, "xiaomi.zoomRatio.debug.setZoomRatioCode");
                 code && *code >= 3.2 && *code <= 4.31) {
                 const double mm = 75.0 + (*code - 3.2) / 0.044;
-                actions.frame->focalLengthMm = float(*actions.frame->focalLengthMm * mm / 75.0);
+                const auto zoomExif = rawrcam::encoding::teleZoomExif(mm);
+                actions.frame->focalLengthMm = zoomExif.focalMm;
+                actions.frame->aperture = zoomExif.fNumber;
             }
         }
         // The decision frame only fills the discarded companion: no viewfinder
@@ -1906,7 +2008,7 @@ struct NativeCameraController::Impl final : CameraEventSink {
         if (control.viewfinderFocusHold && !actions.optimizedStill &&
             focusHoldFramesLeft > kFocusHoldFrames - kFocusHoldHiddenFrames)
             actions.frame->hidePreview = true;
-        if (control.viewfinderFocusHold && !actions.optimizedStill && --focusHoldFramesLeft <= 0) {
+        if (control.viewfinderFocusHold && !control.loficCapture && !actions.optimizedStill && --focusHoldFramesLeft <= 0) {
             control.viewfinderFocusHold.reset();
             focusHoldFramesLeft = 0;
             diag(std::string("CAMERA_FOCUS_HOLD_RELEASED sent=") + (submitRepeatingLocked() ? "1" : "0"));
@@ -2062,8 +2164,11 @@ struct NativeCameraController::Impl final : CameraEventSink {
         std::lock_guard<std::mutex> lock(mutex);
         CameraControlState snapshot = control;
         snapshot.capabilities.profileError = profileError;
-        if (control.focusObservedEpoch != control.focusEpoch || control.focusObservedAtMs <= 0 ||
-            monotonicMs() - control.focusObservedAtMs > 1500)
+        // From apos-fandango's Rawr X14U (91ead44f, Dec 19): AF-L held by distance has AF off, so no AF result ever
+        // refreshes it; its state is the lock's own, never stale (the AF-L square pulsed orange while the lens held).
+        if (!control.afLockHoldDiopters &&
+            (control.focusObservedEpoch != control.focusEpoch || control.focusObservedAtMs <= 0 ||
+             monotonicMs() - control.focusObservedAtMs > 1500))
             snapshot.afState.reset();
         snapshot.videoMode = cadencePolicy.videoMode();
         snapshot.videoPreviewFps = cadencePolicy.videoFps();
@@ -2489,10 +2594,13 @@ struct NativeCameraController::Impl final : CameraEventSink {
         std::lock_guard<std::mutex> lock(mutex);
         oisEnabledPreference = enabled;
         control.oisEnabled = enabled;
+        // Unknown until a result shows the new mode: a recording starting meanwhile must not trust the old one.
+        rawrcam::geometry::stabilizerOisReported().store(-1, std::memory_order_relaxed);
+        const char* oisSupportStr = control.capabilities.cameraId.empty()
+                                        ? "pending"
+                                        : (control.capabilities.oisSupported ? "true" : "false");
         diag(std::string("CAMERA_OIS_PREFERENCE enabled=") + (enabled ? "true" : "false") +
-             " supported=" +
-             (control.capabilities.cameraId.empty() ? "pending"
-                                                    : (control.capabilities.oisSupported ? "true" : "false")));
+             " supported=" + oisSupportStr);
         submitRepeatingLocked();
     }
 
@@ -2607,6 +2715,7 @@ struct NativeCameraController::Impl final : CameraEventSink {
             cadencePolicy.setRecordingFps(0);
             updatePreviewFloorLocked();
             applyHeldShutterLocked();
+            publishRawrAeContextLocked(rawrAeEligibleLocked());
             if (deviceSession.session()) (void)submitRepeatingLocked();
             return true;
         }
@@ -2624,12 +2733,14 @@ struct NativeCameraController::Impl final : CameraEventSink {
         control.recordingFps = fps;
         cadencePolicy.setRecordingFps(fps);
         applyHeldShutterLocked();
+        publishRawrAeContextLocked(rawrAeEligibleLocked());
         diag("CAMERA_RECORDING_FPS fps=" + std::to_string(fps));
         if (submitRepeatingLocked()) return true;
         recordingFpsPreference = previous;
         control.recordingFps = previous;
         cadencePolicy = previousCadence;
         control.requestedExposureTimeNs = previousExposure;
+        publishRawrAeContextLocked(rawrAeEligibleLocked());
         (void)submitRepeatingLocked();
         return false;
     }
@@ -2696,6 +2807,7 @@ struct NativeCameraController::Impl final : CameraEventSink {
             submitRepeatingLocked();
         }
     }
+    bool flashOwnsAeLocked() const { return control.flashMode == 1 || control.flashMode == 2; }
     bool rawrAeEligibleLocked() const {
         const bool coordinateKnown =
             results.sensitivityReportedPerRequest().has_value() || !deviceSession.sensorModeOverridden();
@@ -2704,8 +2816,7 @@ struct NativeCameraController::Impl final : CameraEventSink {
                               control.exposureMode == ExposureControlMode::IsoPriority;
         // Flash (from apos-fandango's rawr-xiaomi14u) auto / on: the camera's own flash AE runs (Dec 5 log: rawr AE stayed engaged beside it and the
         // 0.5x / 3x viewfinders pumped).
-        const bool flashAe = control.flashMode == 1 || control.flashMode == 2;
-        return rawrAeConfig.enabled && rawrMode && !flashAe &&
+        return rawrAeConfig.enabled && rawrMode && !flashOwnsAeLocked() &&
                control.capabilities.manualExposureSupported && control.capabilities.sensitivityMax > 0 &&
                coordinateKnown &&
                deviceSession.request() && deviceSession.session();
@@ -2766,8 +2877,33 @@ struct NativeCameraController::Impl final : CameraEventSink {
         c.spotY = spotMetering.point().y;
         if (const auto& af = focusControls.afRegion(); af && deviceSession.cameraContext())
             c.focusArea = normalizedRegion(deviceSession.cameraContext()->geometry, *af);
-        std::lock_guard<std::mutex> published(rawrAeContextMutex);
-        rawrAePublished = c;
+        {
+            std::lock_guard<std::mutex> published(rawrAeContextMutex);
+            rawrAePublished = c;
+        }
+        if (imaging::LoficGrab::instance().active()) {
+            const bool flashAe = flashOwnsAeLocked();
+            using imaging::lofic_ae::ExposureRoute;
+            const auto route = imaging::lofic_ae::exposureRoute(control.exposureMode == ExposureControlMode::Auto,
+                                                               engaged, c.spotActive, flashAe || c.video);
+            const bool useViewfinderExposure = route == ExposureRoute::Viewfinder;
+            const bool paired = engaged && !useViewfinderExposure && imaging::LoficGrab::captureAeEnabled();
+            const bool deferShutter = !paired && engaged && !c.video &&
+                                      control.exposureMode == ExposureControlMode::ShutterPriority;
+            const auto deferred = deferShutter ? deferredCaptureExposureLocked() : std::nullopt;
+            const float maxShutterDropEv = engaged ? imaging::lofic_ae::maxShutterDropEvForMetering(c.config.metering)
+                                                   : imaging::lofic_ae::kDefaultMaxShutterDropEv;
+            imaging::LoficGrab::instance().setExposureIntent({
+                static_cast<int32_t>(control.exposureMode), control.requestedExposureTimeNs,
+                control.requestedSensitivity, std::max<int64_t>(20'000, caps.exposureTimeMinNs),
+                std::max<int64_t>(caps.exposureTimeMinNs, caps.exposureTimeMaxNs), useViewfinderExposure,
+                deferred ? deferred->exposureTimeNs : 0, deferred ? deferred->sensitivity : 0,
+                // Share DCG's resolved Slowest Shutter limit. Device AE ignores saved Rawr AE settings.
+                c.config.enabled ? c.shutterMaxNs : kLongFrameMaxNs,
+                c.config.enabled ? c.isoMin : sensorIsoMin, c.config.enabled ? c.isoAnalogMax : analog,
+                c.flickerPeriodNs, c.reportedPerRequest > 0.0 ? c.reportedPerRequest : 1.0,
+                paired && imaging::LoficGrab::liveAeEnabled(), maxShutterDropEv, c.config.metering});
+        }
     }
     void applyRawrAeLocked() {
         // rawr S/I appear once the session's ISO coordinate is known.
@@ -2780,14 +2916,36 @@ struct NativeCameraController::Impl final : CameraEventSink {
         auto exposure = static_cast<int64_t>(pending >> 24);
         auto sensitivity = static_cast<int32_t>(pending & 0xFFFFFFu);
         bool want = eligible && exposure > 0 && sensitivity > 0;
+        bool capturing = false;
         // Rawr 17U fork, LOFIC exposure at the shutter (imaging/LoficGrab setCaptureExposure): while the shutter holds
-        // one, the camera takes it with AE off (the Rawr AE path), whatever Rawr AE would do; Auto stays Auto in the UI.
+        // one, the camera takes it with AE off (the Rawr AE path), whatever Rawr AE would do; Auto/S/I stays as is in the UI.
         if (const auto lofic = imaging::LoficGrab::instance().captureExposure();
             lofic.first > 0 && lofic.second > 0 && imaging::LoficGrab::instance().active() &&
-            control.exposureMode == ExposureControlMode::Auto && !control.videoMode) {
+            (control.exposureMode == ExposureControlMode::Auto ||
+             control.exposureMode == ExposureControlMode::ShutterPriority ||
+             control.exposureMode == ExposureControlMode::IsoPriority) &&
+            !control.videoMode && control.recordingFps <= 0 && !flashOwnsAeLocked()) {
             exposure = lofic.first;
             sensitivity = lofic.second;
             want = true;
+            capturing = true;
+        }
+        const bool captureChangedState = control.loficCapture != capturing;
+        if (captureChangedState) {
+            // A brighter still can lose all contrast on Long. Keep the observed continuous-AF
+            // distance through the switch and any refinement. Leave tap, AF-L and MF alone.
+            control.loficCapture = capturing;
+            if (!capturing) {
+                control.viewfinderFocusHold.reset();
+            } else if (control.focusMode == FocusControlMode::Continuous && !control.tapAfActive &&
+                       control.capabilities.manualFocusSupported && control.capabilities.focusDistanceReadoutTrustworthy &&
+                       stillFocusReady(control, monotonicMs())) {
+                control.viewfinderFocusHold = control.appliedFocusDistance;
+            }
+            CAMI("LOFIC_CAPTURE active=%d af=%d focusD=%.3f holdD=%.3f t=%lld iso=%d",
+                 int(capturing), control.afState ? int(*control.afState) : -1,
+                 double(control.appliedFocusDistance.value_or(-1.0f)),
+                 double(control.viewfinderFocusHold.value_or(-1.0f)), (long long)exposure, sensitivity);
         }
         // A pair solved before eligibility was lost is stale when it returns.
         if (!eligible) rawrAePending.store(0, std::memory_order_relaxed);
@@ -2799,13 +2957,19 @@ struct NativeCameraController::Impl final : CameraEventSink {
             }
             return;
         }
-        if (control.rawrAeActive && control.rawrAeExposureTimeNs == exposure && control.rawrAeSensitivity == sensitivity)
+        if (!captureChangedState && control.rawrAeActive && control.rawrAeExposureTimeNs == exposure &&
+            control.rawrAeSensitivity == sensitivity)
             return;
         if (!control.rawrAeActive) diag("CAMERA_RAWR_AE active=true");
         control.rawrAeActive = true;
         control.rawrAeExposureTimeNs = exposure;
         control.rawrAeSensitivity = sensitivity;
-        submitRepeatingLocked();
+        if (!submitRepeatingLocked() && (capturing || captureChangedState)) {
+            // Retry next tick. A driver rejecting the focus distance can still apply exposure alone.
+            control.viewfinderFocusHold.reset();
+            control.rawrAeExposureTimeNs = 0;
+            diag("LOFIC_CAPTURE retry=1");
+        }
     }
     void setRawrAeConfigValue(const NativeCameraController::RawrAeConfig& config) {
         std::unique_lock<std::mutex> lock(mutex);
@@ -2873,7 +3037,7 @@ struct NativeCameraController::Impl final : CameraEventSink {
             captureChanged.notify_all();
         }
         if (fullSizeSequence.expire(nowMs)) {
-            invalidateFocus(control);
+            invalidateFocusKeepingAfLock(control);  // apos-fandango's 7faaa4f8: an expired still keeps AF-L's distance
             captureChanged.notify_all();
             longExposureTag.store(0, std::memory_order_relaxed);
             longExposureStartMs.store(-1, std::memory_order_relaxed);
@@ -3000,6 +3164,16 @@ void NativeCameraController::framePaired(uint64_t generation) {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->startLadder.firstFrame(generation);
         impl_->syncLadderStoreLocked();
+        if (impl_->lensSwitchStartMs >= 0 && impl_->lensSwitchOpenedMs >= 0) {
+            const int64_t now = Impl::monotonicMs(), t0 = impl_->lensSwitchStartMs;
+            impl_->diag("LENS_SWITCH_TIMING from=" + impl_->lensSwitchFrom + " to=" + impl_->lensId +
+                        " totalMs=" + std::to_string(now - t0) +
+                        " closeMs=" + std::to_string(impl_->lensSwitchClosedMs - t0) +
+                        " openMs=" + std::to_string(impl_->lensSwitchOpenedMs - impl_->lensSwitchClosedMs) +
+                        " firstFrameMs=" + std::to_string(now - impl_->lensSwitchOpenedMs) +
+                        " video=" + std::to_string(impl_->control.videoMode ? 1 : 0));
+            impl_->lensSwitchStartMs = -1;
+        }
     }
     uint64_t expected = generation;
     if (generation == 0 || impl_->companionDetachGeneration.load(std::memory_order_acquire) != generation ||

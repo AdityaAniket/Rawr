@@ -673,6 +673,7 @@ void PostDemosaicProcessor::record(VkCommandBuffer cmd, VkImage sourceImage, VkI
             prm.shading.sensorScale = std::max(geometry.scale, 1u);
         }
         measuredNoise_ = MeasuredNoise{};
+        measuredNoise_.bMax = prm.maxCrossover;
         chromaMeasurePending_ = false;
         raw_denoise::NoiseEstimate est{};
         bool measureOnGpu = false;
@@ -685,7 +686,7 @@ void PostDemosaicProcessor::record(VkCommandBuffer cmd, VkImage sourceImage, VkI
             if (chromaTilesPending_) {
                 std::vector<raw_denoise::NoiseTile> tiles = chromaTiles_->read();
                 raw_denoise::unshadeTiles(tiles.data(), tiles.size(), prm.shading, width_, height_);
-                const raw_denoise::NoiseEstimate prev = raw_denoise::fitNoiseModel(tiles.data(), tiles.size(), 0.42f);
+                const raw_denoise::NoiseEstimate prev = raw_denoise::fitNoiseModel(tiles.data(), tiles.size(), 0.42f, prm.maxCrossover);
                 if (prev.valid) {
                     const float jump = chromaEmaValid_ ? std::fabs(std::log(prev.a / std::max(chromaEmaA_, 1e-12f))) : 0.0f;
                     const float w = (!chromaEmaValid_ || jump > 1.0f) ? 1.0f : 0.15f;  // restart on a large level jump
@@ -699,7 +700,7 @@ void PostDemosaicProcessor::record(VkCommandBuffer cmd, VkImage sourceImage, VkI
             chromaTilesPending_ = true;
             if (chromaEmaValid_) {
                 est = {chromaEmaA_, chromaEmaB_, true};
-                measuredNoise_ = {est.a, est.b, 1.0f, true};
+                measuredNoise_ = {est.a, est.b, 1.0f, true, prm.maxCrossover};
             }
         } else {
             // Stills: measured on the GPU in this command buffer (tile statistics, fit, merged level step), no host round trip.
@@ -1123,7 +1124,7 @@ void PostDemosaicProcessor::releaseScratch() noexcept {
 void PostDemosaicProcessor::resolveMeasuredNoise() noexcept {
     if (!chromaMeasurePending_ || !chroma_) return;
     const raw_denoise::ChromaModel m = chroma_->measuredModel();
-    measuredNoise_ = {m.a, m.b, m.level, m.valid};
+    measuredNoise_ = {m.a, m.b, m.level, m.valid, measuredNoise_.bMax};
     chromaMeasurePending_ = false;
 }
 uint64_t PostDemosaicProcessor::defringeAllocatedBytes() const noexcept { return labDefringe_ ? labDefringe_->allocatedBytes() : 0; }

@@ -94,7 +94,7 @@ internal class RendererPreviewSession(
                         if (!current(request) || requests.value.refinementKey != request.refinementKey) break
                         if (tiles[tile] == null) {
                             // Read back only the tile core; native supplies neighboring pixels for filters.
-                            val result = store.previewPixels(request.job, tile.output, refined = true, waveform = false, crop = tile.crop())
+                            val result = store.previewPixels(request.job, tile.output, refined = true, waveform = 0, crop = tile.crop())
                             if (!current(request)) break
                             tiles.put(tile, result.bitmap, plan.visible.toSet())
                         }
@@ -154,9 +154,10 @@ internal class RendererPreviewSession(
         }
     }
 
-    fun setWaveformEnabled(enabled: Boolean) {
-        if (requests.value.waveform == enabled) return
-        requests.update { it.copy(waveform = enabled, waveformGeneration = it.waveformGeneration + 1) }
+    /** Draws scope [kind] with the preview (0 none, 1 luma, 2 RGB, 3 parade, 4 vectorscope). */
+    fun setScope(kind: Int) {
+        if (requests.value.waveform == kind) return
+        requests.update { it.copy(waveform = kind, waveformGeneration = it.waveformGeneration + 1) }
     }
     suspend fun metadata(): String = store.metadata(requests.value.job)
     fun updateJob(current: RenderJob) {

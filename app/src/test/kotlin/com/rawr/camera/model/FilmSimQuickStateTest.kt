@@ -5,7 +5,9 @@ import com.rawr.camera.settings.model.FilmSimCatalog
 import com.rawr.camera.settings.model.FilmSimDiscreteField
 import com.rawr.camera.settings.model.FilmSimFlag
 import com.rawr.camera.settings.model.FilmSimNumericParameter
+import com.rawr.camera.settings.model.FilmPreset
 import com.rawr.camera.settings.model.FilmStocks
+import com.rawr.camera.settings.model.filmNumericBase
 import kotlin.test.*
 
 class FilmSimQuickStateTest {
@@ -20,6 +22,21 @@ class FilmSimQuickStateTest {
             .toSet()
         val missing = FilmSimNumericParameter.entries.filter { it !in numericParams }
         assertTrue(missing.isEmpty(), "Numerics missing from catalog: $missing")
+    }
+
+    @Test fun unchangedMeansTheSelectedPresetsValueNotTheGlobalDefault() {
+        val defaults = com.rawr.camera.settings.architecture.PersistentSettingsController().state.value.values
+        val key = FilmSimNumericParameter.PrintGamma
+        val preset = FilmPreset("user-x", "X", com.rawr.camera.settings.model.FilmFactoryPresets.baseLook.copy(printGamma = 1.1f))
+        val onPreset = defaults.copy(filmPresets = listOf(preset), selectedFilmPresetId = "user-x", filmSimLook = preset.look)
+        val param = onPreset.toFilmSimQuickState().params.getValue(key.name)
+        assertTrue(param.isDefault)
+        assertEquals(1.1f, param.defaultValue)
+        assertEquals(1.1f, onPreset.filmNumericBase(key))
+        val edited = onPreset.copy(filmSimLook = preset.look.copy(printGamma = 1.0f))
+        assertFalse(edited.toFilmSimQuickState().params.getValue(key.name).isDefault)
+        val custom = defaults.copy(selectedFilmPresetId = null, filmSimLook = preset.look)
+        assertFalse(custom.toFilmSimQuickState().params.getValue(key.name).isDefault)
     }
 
     @Test fun everyDiscreteFieldIsInTheCatalog() {

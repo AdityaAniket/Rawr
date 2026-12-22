@@ -55,6 +55,8 @@ BurstRunResult AndroidBurstCoordinator::runHdrPlusBracketed(const std::vector<Bu
         for (std::uint32_t i = 0; i < frames.size(); ++i) frameLoad(i);
     // Rawr 17U fork (Dec 10): hot pixels repaired as for Rexture, now that every frame is resident.
     lastHotPixels_ = 0;
+    lastHotMeanFound_ = 0;
+    lastHotMeanMs_ = 0.0;
     lastHotSites_.clear();
     if (hotPixelConceal_ && frames.size() >= 2u) concealHotPixels(frames, ref);
     // Four half-tile-shifted passes. Companions are aligned in pass 0 only

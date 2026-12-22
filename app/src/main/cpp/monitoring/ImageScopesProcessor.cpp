@@ -11,6 +11,7 @@
 #include <android/log.h>
 #endif
 #include "image_scopes/image_scopes.h"
+#include "imaging/LoficGrab.h"
 
 namespace rawrcam::monitoring {
 namespace {
@@ -167,6 +168,8 @@ void ImageScopesProcessor::reset() noexcept {
         for (auto& rb : exposureStatsReadback_) destroyReadback(rb);
         for (auto& rb : sceneStatsReadback_) destroyReadback(rb);
     }
+    sceneClipLuma_.fill(0.0f);
+    sceneMeterScale_.fill(1.0f);
     if (device_ != VK_NULL_HANDLE) {
         for (auto& slot : targets_)
             for (auto& target : slot) rawrcam::vulkan::destroyOwnedImage(device_, target);
@@ -271,6 +274,14 @@ void ImageScopesProcessor::recordSceneExposure(VkCommandBuffer command, uint32_t
     auto& rb = sceneStatsReadback_[frameSlot];
     rb.recorded = false;
     sceneClipLuma_[frameSlot] = clipLuma;
+    // By default the merged preview is metered at Long white, as before PR #19.
+    // The experimental paired preview alone measures beyond Long clipping.
+    const bool paired = std::isfinite(inputScale) && inputScale > 1.0f &&
+                        imaging::LoficGrab::instance().exposureIntent().liveMeterEnabled;
+    const float rawScale = paired ? inputScale : 1.0f;
+    const bool wbSampleActive = sample[2] > sample[0] && sample[3] > sample[1];
+    const float gpuScale = (rawScale > 1.0f && wbSampleActive) ? std::max(1.0f, rawScale / 16.0f) : 1.0f;
+    sceneMeterScale_[frameSlot] = rawScale > 1.0f ? (rawScale / gpuScale) : 1.0f;
     image_scopes::SceneExposureStatsRecordInfo info{};
     info.commandBuffer = command;
     info.input = {linearView, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_GENERAL, width, height};
@@ -292,7 +303,11 @@ void ImageScopesProcessor::recordSceneExposure(VkCommandBuffer command, uint32_t
     info.sampleY0 = sample[1];
     info.sampleX1 = sample[2];
     info.sampleY1 = sample[3];
-    info.inputScale = inputScale;
+    // For a merged LOFIC viewfinder frame (inputScale = headroom > 1), bin in the merged image's own
+    // [0, 1] white coordinate so clipLuma (0.9 * white) and channelCeilings (0.95 * wb) reflect true
+    // Short saturation rather than Long clipping. Consumers undo the exact log2(sceneMeterScale) shift.
+    // During a Pick Neutral WB tap, cap the unscaled headroom at 16x so wbSampleSum retains precision at high ISO.
+    info.inputScale = rawScale > 1.0f ? gpuScale : inputScale;
     info.weighting = static_cast<image_scopes::SceneWeighting>(std::min<uint32_t>(weighting, 2u));
     for (size_t c = 0; c < 3; ++c)
         info.channelCeilings[c] = std::isfinite(channelCeilings[c]) ? std::max(0.0f, channelCeilings[c]) : 0.0f;
@@ -376,6 +391,7 @@ void ImageScopesProcessor::consumeExposureStatsTiming(uint32_t frameSlot) noexce
 void ImageScopesProcessor::discardFrameSlot(uint32_t frameSlot) noexcept {
     if (frameSlot < exposureStatsReadback_.size()) exposureStatsReadback_[frameSlot].recorded = false;
     if (frameSlot < sceneStatsReadback_.size()) sceneStatsReadback_[frameSlot].recorded = false;
+    if (frameSlot < sceneMeterScale_.size()) sceneMeterScale_[frameSlot] = 1.0f;
     if (!backend_) return;
     try {
         backend_->discardFrameSlotRecordings(frameSlot);

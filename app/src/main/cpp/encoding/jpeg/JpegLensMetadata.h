@@ -25,7 +25,7 @@ inline JpegLensMetadataView lensMetadataForJpeg(const JpegCaptureContext& contex
     if (context.captureSensorSizeMm) {
         generated = buildLensMetadata(context.deviceMake, context.deviceModel, context.focalLengthMm,
                                        context.captureLensOptics, *context.captureSensorSizeMm,
-                                       context.captureLensFacing);
+                                       context.captureLensFacing, {context.captureLensId, context.aperture});
         return {generated.make, generated.model, generated.focalLength35mm};
     }
     // Imported DNG metadata belongs to the source camera, not this device.

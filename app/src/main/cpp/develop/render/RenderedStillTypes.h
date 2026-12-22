@@ -16,6 +16,7 @@
 #include "color/DcpProfile.h"
 #include "color/UltraHdrParams.h"
 #include "tonemap/ColorRenderProfile.h"
+#include "tonemap/LookSpec.h"
 
 struct AAssetManager;
 struct AAsset;
@@ -71,6 +72,12 @@ struct RenderedStillContext {
     // post-demosaic (0 = off). The Renderer applies it to its full-resolution
     // demosaic cache instead and leaves this 0.
     uint32_t captureSharpenIterations = 0;
+    // Fine-detail stage instead of Richardson-Lucy (experimental); its strength follows the level the iterations
+    // encode (captureSharpenFineDetailStrength).
+    bool captureSharpenFineDetail = false;
+    // The render input is a multiframe merge whatever the denoise settings (chromaMerged is set only with chroma
+    // denoise on); the fine-detail noise probe picks the merged fine-band response from either.
+    bool mergedInput = false;
     // Axial-defringe strength, forwarded to PostDemosaicProcessor (0 = off).
     float defringeStrength = 0.0f;
     float defringeEdgeThreshold = 0.02f;
@@ -118,6 +125,13 @@ struct RenderedStillContext {
     rawrcam::tonemap_integration::ColorRenderProfile colorRenderProfile =
         rawrcam::tonemap_integration::ColorRenderProfile::RawrBase;
     std::string importedLutProfileId;
+    std::optional<tonemap_integration::LookSpec> look;  // Settings > Experimental > Look Engine; null: off
+    /** The look as it renders: with the camera profile's own tone curve for the Profile curve tonemap. */
+    std::optional<tonemap_integration::LookSpec> effectiveLook() const {
+        auto out = look;
+        if (out && dcpProfile) out->profileToneCurve = dcpProfile->toneCurve;
+        return out;
+    }
     uint32_t fccSteps = 1;
     bool diagnosticsEnabled = false;
     std::array<uint32_t, 4> diagnosticRoi{};  // Zero extent means full-frame dump.
@@ -193,6 +207,8 @@ struct RenderedStillCompletion {
     double highlightReconstructionMs = 0.0;
     double refinementMs = 0.0;
     double tonemapMs = 0.0;
+    // The look engine's Local tone + Dehaze dispatches (timestamps 12->13); 0 without the look engine.
+    double lookStageMs = 0.0;
     // Profiled wavelet denoise dispatch (timestamps 10->11) when enabled.
     double denoiseMs = 0.0;
     // GPU gain map dispatch (timestamps 8->9) when ultraHdrEnabled.

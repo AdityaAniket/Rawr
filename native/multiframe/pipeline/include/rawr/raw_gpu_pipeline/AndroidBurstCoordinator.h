@@ -174,6 +174,10 @@ class AndroidBurstCoordinator final {
     // frame before the Rexture merge (rx_hot_detect / rx_hot_conceal). Sites repaired in the last run: lastHotPixels().
     void setHotPixelConceal(bool on) noexcept { hotPixelConceal_ = on; }
     [[nodiscard]] std::uint32_t lastHotPixels() const noexcept { return lastHotPixels_; }
+    // Rawr 17U fork (Dec 17): of those, the ones listed by the burst-mean pass (warm pixels; listed before the others, so
+    // also ones the others would have found), and that pass's wall time.
+    [[nodiscard]] std::uint32_t lastHotMeanFound() const noexcept { return lastHotMeanFound_; }
+    [[nodiscard]] double lastHotMeanMs() const noexcept { return lastHotMeanMs_; }
     // Their sites in the last run, [x0, y0, x1, y1, ...] (empty when none were looked for).
     [[nodiscard]] const std::vector<std::int32_t>& lastHotSites() const noexcept { return lastHotSites_; }
     // Quad-direct merge (experimental, replay only): the frames are 2x2 quad CFA (gain field + disparity already applied)
@@ -300,8 +304,11 @@ class AndroidBurstCoordinator final {
     HostBuffer noiseStats_{};
     HostBuffer hotPixels_{};
     HostBuffer hotList_{};  // Rawr 17U fork: rx_hot_detect's list (count, then sites)
+    HostBuffer hotSum_{};   // Rawr 17U fork (Dec 17): rx_hot_detect's per-pixel sum of the burst, freed after each pass
     bool hotPixelConceal_ = false;
     std::uint32_t lastHotPixels_ = 0;
+    std::uint32_t lastHotMeanFound_ = 0;
+    double lastHotMeanMs_ = 0.0;
     std::vector<std::int32_t> lastHotSites_;
     HostBuffer effectiveFrames_{};
     HostBuffer externalFlow_{};  // two flow grids (one per pair slot), host -> GPU

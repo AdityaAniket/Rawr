@@ -68,6 +68,14 @@ object RawVideoConversion {
                 while (c.moveToNext()) add(Clip(ContentUris.withAppendedId(collection, c.getLong(0)), c.getString(1),
                     c.getLong(2)))
             }
+        }?.filter { clip ->
+            // Rawr 17U fork (Paulo, Dec 19): files deleted with a file manager can stay in Android's media index, so
+            // the viewer listed recordings that were gone ("Could not open the burst"). A listed file that can't be
+            // opened is gone: its stale entry is dropped from the index and from the list.
+            val there = runCatching { context.contentResolver.openFileDescriptor(clip.uri, "r")?.use { true } ?: false }
+                .getOrDefault(false)
+            if (!there) runCatching { context.contentResolver.delete(clip.uri, null, null) }
+            there
         } ?: emptyList()
     }.getOrDefault(emptyList())
 

@@ -52,6 +52,8 @@ struct FrameMetadataSnapshot {
     // Developed (stills, scopes) but not presented: the viewfinder holds its
     // last image, e.g. during and for a long exposure.
     bool hidePreview = false;
+    // Transient request provenance. Late LOFIC still results must not meter the restored preview.
+    bool loficExposureTransient = false;
     CameraContextMetadataPtr cameraContext;
     uint64_t frameOrdinal = 0;
     uint64_t timestampNs = 0;  // SENSOR_TIMESTAMP; AImage/CaptureResult pairing key.

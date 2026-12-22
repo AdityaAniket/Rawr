@@ -11,6 +11,16 @@ sealed interface RenderProfileSelection {
     /** Each AgX preset is its own picker entry on the AgX render profile. */
     data class Agx(val preset: AgxPreset) : RenderProfileSelection
     data class SavedAgx(val lookId: String) : RenderProfileSelection
+    /** The look engine's whole look, replaced by an edit from the capture strip. */
+    data class Look(val look: com.rawr.camera.settings.model.LookSettings) : RenderProfileSelection
+
+    /** Look library commands from the capture screen: pick a saved look, or save / revert the one in use. */
+    data class SavedLook(val id: String) : RenderProfileSelection
+    data object SaveLook : RenderProfileSelection
+    data class SaveLookAsNew(val name: String) : RenderProfileSelection
+    data object RevertLook : RenderProfileSelection
+    /** Brings back the tweak a look switch or Revert dropped a moment ago. */
+    data object UndoLookDiscard : RenderProfileSelection
 
     val key: String get() = when (this) {
         is BuiltIn -> when (profile) {
@@ -21,10 +31,20 @@ sealed interface RenderProfileSelection {
         is Log -> "log_${profile.name}"
         is Agx -> "agx_${preset.name}"
         is SavedAgx -> "agx_look_$lookId"
+        is Look -> "look_engine"
+        is SavedLook -> "saved_look_$id"
+        SaveLook -> "save_look"
+        is SaveLookAsNew -> "save_look_as_new"
+        RevertLook -> "revert_look"
+        UndoLookDiscard -> "undo_look_discard"
     }
 }
 
-data class RenderProfileQuickOption(val id: RenderProfileSelection, val label: String)
+/**
+ * [enabled] false (Rawr 17U fork): shown greyed and not picked by a tap - an HDR profile in the LOG row while the codec
+ * key is not on its format (CaptureSettingsProjection.hdrProfileSelectable).
+ */
+data class RenderProfileQuickOption(val id: RenderProfileSelection, val label: String, val enabled: Boolean = true)
 
 /** AgX controls for the strip's AgX sections while an AgX preset is active. */
 data class AgxQuickState(
@@ -42,5 +62,20 @@ data class RenderProfileQuickState(
     val selectedId: RenderProfileSelection = RenderProfileSelection.BuiltIn(ColorRenderProfile.RawrBase),
     val log: Boolean = false,
     val locked: Boolean = false,
-    val agx: AgxQuickState? = null
+    val agx: AgxQuickState? = null,
+    /** The look engine's look while the engine is on (the strip edits it); null otherwise. */
+    val look: com.rawr.camera.settings.model.LookSettings? = null,
+    /** The looks shown on the capture screen, in list order (engine on). */
+    val looks: List<LookQuickItem> = emptyList(),
+    val activeLookId: String? = null,
+    /** The look in use has changes that are not saved. */
+    val lookModified: Boolean = false,
+    /** The look in use is built in: it cannot be saved over, only saved as a new look. */
+    val lookBuiltIn: Boolean = false,
+    /** The look in use as saved in the library (what the strip resets to); null when it is not saved. */
+    val savedLook: com.rawr.camera.settings.model.LookSettings? = null,
+    /** Changes were just dropped and can still be brought back. */
+    val lookDiscarded: Boolean = false
 )
+
+data class LookQuickItem(val id: String, val name: String, val film: Boolean, val builtIn: Boolean = false)

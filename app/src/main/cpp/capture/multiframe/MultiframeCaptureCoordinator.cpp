@@ -1,4 +1,5 @@
 #include "capture/multiframe/MultiframeCaptureCoordinator.h"
+#include "capture/single/AutoTrigger.h"
 
 #include <android/log.h>
 #include <unistd.h>
@@ -15,9 +16,6 @@
 namespace rawrcam::capture::multiframe {
 namespace {
 constexpr const char* kTag = "RawrCamNative";
-// A copied RAW slot becomes snapshot-ready only when its preview fence retires.
-// Keep one slot of headroom per in-flight preview frame so shutter capture can
-// obtain 30 ready frames without waiting on or starving the realtime pipeline.
 constexpr std::size_t kMultiframeRingFrames = 128u;
 // The ring is uncompressed RAW16 on the GPU. Its byte budget is the footprint
 // tuned on a 12.5 MP sensor; larger sensors get fewer frames, never more memory.
@@ -112,6 +110,8 @@ void MultiframeCaptureCoordinator::initializeZslIfNeeded() noexcept {
             multiframeFrameRing_ = std::make_unique<rawrcam::capture::multiframe::MultiframeFrameRing>(
                 vulkanContext_.physicalDevice(), vulkanContext_.device(), config_.rawWidth, config_.rawHeight,
                 ringFrames);
+            LOGI("MULTIFRAME_ZSL_RING_READY frames=%zu budgetMB=%.0f", ringFrames,
+                 static_cast<double>(multiframeFrameRing_->usedBytes()) / (1024.0 * 1024.0));
             rawrcam::diagnostics::RuntimeTraceRecorder::instance().record(
                 rawrcam::diagnostics::RuntimeTraceStage::ZslRingReady, 0, 0, -1, 0, 0,
                 static_cast<uint32_t>(ringFrames), static_cast<int64_t>(multiframeFrameRing_->usedBytes()));
@@ -278,6 +278,24 @@ uint32_t MultiframeCaptureCoordinator::prepareExperimentalMultiframeOnShutter(ui
         pending->referenceIndex = frozen->referenceIndex;
         pending->referenceMetadata = frozen->referenceMetadata;
         pending->referenceColor = frozen->referenceColor;
+        // Rawr 17U fork: AUTO TRIGGER on LIGHTNING - the base is the frame that fired (or the first after it; the
+        // newest when it is not in the ring yet), not the middle one from before the flash.
+        if (!pending->refs.empty()) {
+            const std::uint64_t anchor =
+                rawrcam::capture::AutoTrigger::instance().takeLightningAnchor(pending->refs.back().timestampNs);
+            if (anchor != 0) {
+                std::uint32_t index = static_cast<std::uint32_t>(pending->refs.size() - 1u);
+                for (std::uint32_t i = 0; i < pending->refs.size(); ++i)
+                    if (pending->refs[i].timestampNs >= anchor) { index = i; break; }
+                pending->referenceIndex = index;
+                pending->referenceMetadata = pending->metadata[index];
+                pending->referenceColor = pending->colors[index];
+                pending->anchorTimestampNs = anchor;
+                LOGI("MULTIFRAME_BASEFRAME mode=lightning-anchor selected=%u/%zu anchorTs=%llu baseTs=%llu", index,
+                     pending->refs.size(), static_cast<unsigned long long>(anchor),
+                     static_cast<unsigned long long>(pending->refs[index].timestampNs));
+            }
+        }
         const uint32_t frameCount = static_cast<uint32_t>(pending->frames.size());
         const std::uint64_t referenceId = pending->refs[pending->referenceIndex].frameId;
         pendingMultiframeCapture_ = std::move(pending);

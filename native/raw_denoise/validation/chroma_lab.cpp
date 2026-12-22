@@ -111,6 +111,7 @@ int main(int argc, char** argv) {
             else if (k == "--keep") prm.keepReal = f();
             else if (k == "--lref") prm.lumaReference = f();
             else if (k == "--merged") prm.mergedInput = f() != 0.0f;
+            else if (k == "--bmax") prm.maxCrossover = f();
             else if (k == "--auto") autoNoise = true;
             else if (k == "--gpu-measure") gpuMeasure = true;  // every run measures the model on the GPU in its own command buffer
             else if (k == "--reps") reps = (uint32_t)std::stoul(need());
@@ -313,7 +314,7 @@ int main(int argc, char** argv) {
                 const float m = dn.levelMultiplier();
                 prm.noiseA *= m * m;
                 prm.noiseB *= m * m;
-                std::printf("LEVEL_M m=%.3f\n", m);
+                std::printf("LEVEL_M m=%.3f raw=%.3f\n", m, dn.levelReading());
             }
             std::printf("AUTO_AB a=%.6g b=%.6g tiles_gpu_ms=%.2f fit_ms=%.2f\n", est.a, est.b, std::chrono::duration<double, std::milli>(t1 - t0).count(),
                         std::chrono::duration<double, std::milli>(t2 - t1).count());

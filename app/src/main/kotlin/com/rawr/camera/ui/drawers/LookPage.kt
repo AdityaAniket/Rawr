@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -20,7 +21,22 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
+import com.rawr.camera.i18n.tr
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import com.rawr.camera.architecture.*
 import com.rawr.camera.model.*
 import com.rawr.camera.settings.model.FilmSimDiscreteField
+import com.rawr.camera.settings.model.LookSettings
 import com.rawr.camera.settings.model.FilmSimFlag
 import com.rawr.camera.settings.model.FilmSimNumericParameter
 import kotlin.math.abs
@@ -84,10 +101,25 @@ internal class LookSource(
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val undo: () -> Unit = {},
-    val redo: () -> Unit = {}
+    val redo: () -> Unit = {},
+    /** The look library's unsaved-changes bar (the look engine's looks only). */
+    val library: LookLibraryBar? = null
 )
 
-internal class LookChoice(val id: String, val label: String, val selected: Boolean, val onSelect: () -> Unit)
+/** The look in use has unsaved changes: what the bar shows and does. A built-in look cannot be saved over. */
+internal class LookLibraryBar(
+    val modified: Boolean, val builtIn: Boolean,
+    /** The look's name, offered (as "<name> copy") when asking what to call a new look. */
+    val name: String,
+    val save: () -> Unit, val saveAsNew: (name: String) -> Unit, val revert: () -> Unit,
+    /** Changes were just dropped (a look switch or Revert): show "Changes discarded" with this to bring them back. */
+    val discarded: Boolean = false, val undoDiscard: () -> Unit = {},
+    /** Opens Rextone on this look; a built-in look is copied first, so it reads "Duplicate to edit". */
+    val edit: () -> Unit = {}
+)
+
+/** [onEdit], when set, is the long press: pick this look and open it in Rextone. */
+internal class LookChoice(val id: String, val label: String, val selected: Boolean, val onEdit: (() -> Unit)? = null, val onSelect: () -> Unit)
 
 /**
  * The Look page: the render look editor. By default it is the whole bottom drawer, opened by swiping up on the
@@ -108,9 +140,10 @@ internal fun LookControls(
     modifier: Modifier,
     /** Inside a drawer with other pages: the drawer owns the panel, the close button and the swipe. */
     embedded: Boolean = false,
-    history: LookHistory
+    history: LookHistory,
+    onOpenRextone: () -> Unit = {}
 ) {
-    val source = rememberLookSource(state, dispatch, renderProfiles, onSelectRenderProfile, filmQuick, onFilmEvent, history)
+    val source = rememberLookSource(state, dispatch, renderProfiles, onSelectRenderProfile, filmQuick, onFilmEvent, history, onOpenRextone)
     LookDrawer(source, onCompare, onClose, embedded, modifier)
 }
 
@@ -123,13 +156,16 @@ internal fun rememberLookSource(
     onSelectRenderProfile: (RenderProfileSelection) -> Unit,
     filmQuick: FilmSimQuickState?,
     onFilmEvent: (CaptureFilmEvent) -> Unit,
-    history: LookHistory
+    history: LookHistory,
+    onOpenRextone: () -> Unit = {}
 ): LookSource {
     val sent = remember { mutableMapOf<String, Float>() }
     // Gesture handlers outlive recompositions, so the callbacks below read the live state, never a captured copy.
     val live by rememberUpdatedState(state)
+    val liveProfiles by rememberUpdatedState(renderProfiles)
     // Rawr 17U fork: film in video too (the recording keeps what its size and frame rate afford, VideoFilmScale.h).
-    val film = filmQuick.takeIf { state.filmSimEnabled }
+    // With the look engine on, a film is part of the look: the strip stays the look's and its film controls are in Rextone.
+    val film = filmQuick.takeIf { state.filmSimEnabled && renderProfiles.look == null }
     val profileChoices = renderProfiles.options.map { option ->
         LookChoice(option.label, option.label.replace('_', ' '), option.id == renderProfiles.selectedId) { onSelectRenderProfile(option.id) }
     }
@@ -153,6 +189,56 @@ internal fun rememberLookSource(
             profileLabel, profileChoices, null, "LOG recording bypasses tone adjustments.", false,
             { _, _ -> }, noop, { _, _ -> }, { _, _ -> }, noop
         )
+        renderProfiles.look != null -> {
+            // The look engine's plain strip: always the latest look, so a fast scrub never edits a stale copy.
+            val look = renderProfiles.look
+            val latest = { liveProfiles.look ?: look }
+            val edit = { change: (LookSettings) -> LookSettings -> onSelectRenderProfile(RenderProfileSelection.Look(change(latest()))) }
+            LookSource(
+                title = look.tonemap.label,
+                choices = liveProfiles.looks.map { item ->
+                    LookChoice(item.id, item.name, item.id == liveProfiles.activeLookId, onEdit = {
+                        onSelectRenderProfile(RenderProfileSelection.SavedLook(item.id))
+                        // A built-in look cannot be edited: its copy becomes the look in use.
+                        if (item.builtIn) onSelectRenderProfile(RenderProfileSelection.SaveLookAsNew("${item.name} copy"))
+                        onOpenRextone()
+                    }) {
+                        onSelectRenderProfile(RenderProfileSelection.SavedLook(item.id))
+                    }
+                },
+                library = LookLibraryBar(
+                    modified = liveProfiles.lookModified, builtIn = liveProfiles.lookBuiltIn,
+                    name = liveProfiles.looks.firstOrNull { it.id == liveProfiles.activeLookId }?.name ?: "Look",
+                    save = { onSelectRenderProfile(RenderProfileSelection.SaveLook) },
+                    saveAsNew = { name -> onSelectRenderProfile(RenderProfileSelection.SaveLookAsNew(name)) },
+                    // Render EV is not stored in the look: Revert puts it back to 0 along with the look.
+                    revert = {
+                        onSelectRenderProfile(RenderProfileSelection.RevertLook)
+                        if (live.renderExposureTenths != 0) dispatch(SetRenderExposureTenths(0))
+                    },
+                    discarded = liveProfiles.lookDiscarded,
+                    undoDiscard = { onSelectRenderProfile(RenderProfileSelection.UndoLookDiscard) },
+                    edit = {
+                        if (liveProfiles.lookBuiltIn) {
+                            val name = liveProfiles.looks.firstOrNull { it.id == liveProfiles.activeLookId }?.name ?: "Look"
+                            onSelectRenderProfile(RenderProfileSelection.SaveLookAsNew("$name copy"))
+                        }
+                        onOpenRextone()
+                    }
+                ),
+                quick = lookStripState(look, state.renderExposureTenths, look.tonemap.label, liveProfiles.savedLook), message = null,
+                enabled = !renderProfiles.locked,
+                scrub = { key, value ->
+                    if (key == LOOK_STRIP_EXPOSURE_KEY) dispatch(SetRenderExposureTenths(renderExposureTenthsOf(value)))
+                    else edit { applyLookStrip(it, key, value) }
+                },
+                reset = { key ->
+                    if (key == LOOK_STRIP_EXPOSURE_KEY) dispatch(SetRenderExposureTenths(0)) else edit { applyLookStrip(it, key, null, liveProfiles.savedLook) }
+                },
+                scrubDiscrete = { _, _ -> },
+                setFlag = { key, on -> edit { applyLookStripFlag(it, key, on) } }, finished = noop
+            )
+        }
         agx != null -> LookSource(
             title = profileLabel, choices = profileChoices,
             quick = agxStripState(agx, state.renderExposureTenths, profileLabel), message = null,
@@ -230,11 +316,15 @@ private fun withHistory(raw: LookSource, history: LookHistory): LookSource {
         finished = { key -> history.finishScrub(key); raw.finished(key) },
         resetAll = {
             val changed = quick?.params?.values?.filter { !it.isDefault }.orEmpty()
-            history.record(scope, changed.map { LookHistory.Numeric(it.key, it.value, it.defaultValue) })
+            val switches = quick?.flags?.values?.filter { it.defaultEnabled != null && it.defaultEnabled != it.enabled }.orEmpty()
+            history.record(scope, changed.map { LookHistory.Numeric(it.key, it.value, it.defaultValue) } +
+                switches.map { LookHistory.Flag(it.key, it.enabled, it.defaultEnabled == true) })
             changed.forEach { raw.reset(it.key) }
+            switches.forEach { raw.setFlag(it.key, it.defaultEnabled == true) }
         },
         canUndo = history.canUndo(scope), canRedo = history.canRedo(scope),
-        undo = { history.undo(::apply) }, redo = { history.redo(::apply) }
+        undo = { history.undo(::apply) }, redo = { history.redo(::apply) },
+        library = raw.library
     )
 }
 
@@ -323,8 +413,9 @@ internal fun LookScrubCell(param: FilmSimQuickParam, source: LookSource, modifie
         onScrub = { source.scrub(param.key, it) }, onReset = { source.reset(param.key) },
         onFinished = { source.finished(param.key) }, modifier = modifier,
         container = if (overPreview) Color.Transparent else TileColor, overPreview = overPreview, compact = compact,
-        // These cells sit in rows that scroll sideways: a quick swipe scrolls the row, a hold arms the cell.
-        holdToScrub = true
+        // These cells sit in rows that scroll sideways. The strip's cells take up/down drags, which never scroll the
+        // row; the drawer sits in a column that scrolls up and down, so there a hold arms a sideways drag.
+        holdToScrub = !compact, verticalDrag = compact
     )
 }
 
@@ -355,6 +446,8 @@ internal fun ScrubCell(
      * scrubs, so it scrolls the row the cell sits in, and a sideways drag has the whole screen width to move in.
      */
     holdToScrub: Boolean = false,
+    /** Drag up or down, no hold: for a row that only scrolls sideways (the strip). Up raises the value. */
+    verticalDrag: Boolean = false,
     /** Value over label, centred, no card or bar: the strip's cell. */
     compact: Boolean = false
 ) {
@@ -370,6 +463,9 @@ internal fun ScrubCell(
     val stepPx = with(LocalDensity.current) { maxOf(3.dp.toPx(), 240.dp.toPx() / (steps + 1)) }
     val range = maximum - minimum
     var armed by remember { mutableStateOf(false) }
+    // Slow drag: 0 normal, 1 a quarter, 2 a sixteenth of the speed. The finger moves off the cell across the drag.
+    var fine by remember { mutableIntStateOf(0) }
+    val fineLabel = when (fine) { 1 -> "FINE ÷4"; 2 -> "FINE ÷16"; else -> null }
     Box(
         modifier.lookCell(modified && !compact, enabled, container, if (compact) CompactCellHeight else CellHeight).testTag(tag)
             .then(if (armed) Modifier.background(Color.White.copy(alpha = .16f)) else Modifier)
@@ -377,13 +473,21 @@ internal fun ScrubCell(
                 if (!enabled) return@pointerInput
                 detectTapGestures(onDoubleTap = { gate.sync(defaultValue); latestReset() })
             }
-            .pointerInput(tag, enabled, stepPx, holdToScrub) {
+            .pointerInput(tag, enabled, stepPx, holdToScrub, verticalDrag) {
                 if (!enabled) return@pointerInput
                 var base = 0f
                 var travelled = 0f
                 fun scrub(change: androidx.compose.ui.input.pointer.PointerInputChange, delta: Float) {
                     change.consume()
-                    travelled += delta
+                    // The further the finger is off the cell across the drag direction, the finer the drag.
+                    val across = if (verticalDrag) change.position.x else change.position.y
+                    val extent = (if (verticalDrag) size.width else size.height).toFloat()
+                    val off = maxOf(0f, -across, across - extent) / density
+                    val level = if (off >= FineFar.value) 2 else if (off >= FineNear.value) 1 else 0
+                    if (level != fine) { fine = level; if (level > 0) haptics.sliderTick() }
+                    val slow = when (level) { 2 -> 1f / 16f; 1 -> 1f / 4f; else -> 1f }
+                    // Travel past either end is not kept, so reversing there changes the value at once.
+                    travelled = (travelled + delta * slow).coerceIn((minimum - base) / step * stepPx, (maximum - base) / step * stepPx)
                     val taken = (travelled / stepPx).toInt()
                     val next = (base + taken * step).coerceIn(minimum, maximum)
                     if (next != latestValue) {
@@ -399,25 +503,31 @@ internal fun ScrubCell(
                     HoldToScrubMillis,
                     onArm = { base = latestValue; travelled = 0f; armed = true; haptics.longPress() },
                     onDrag = { change, dx -> scrub(change, dx) },
-                    onEnd = { armed = false; latestFinished() }
+                    onEnd = { armed = false; fine = 0; latestFinished() }
+                ) else if (verticalDrag) detectVerticalDragGestures(
+                    onDragStart = { base = latestValue; travelled = 0f },
+                    // Up raises the value.
+                    onVerticalDrag = { change, delta -> scrub(change, -delta) },
+                    onDragEnd = { fine = 0; latestFinished() },
+                    onDragCancel = { fine = 0; latestFinished() }
                 ) else detectHorizontalDragGestures(
                     onDragStart = { base = latestValue; travelled = 0f },
                     onHorizontalDrag = { change, delta -> scrub(change, delta) },
-                    onDragEnd = { latestFinished() },
-                    onDragCancel = { latestFinished() }
+                    onDragEnd = { fine = 0; latestFinished() },
+                    onDragCancel = { fine = 0; latestFinished() }
                 )
             }
             .semantics {
-                contentDescription = "$label $displayValue. ${if (holdToScrub) "Hold, then drag sideways" else "Drag sideways"} to adjust, double tap to reset."
+                contentDescription = "$label $displayValue. ${if (verticalDrag) "Drag up or down" else if (holdToScrub) "Hold, then drag sideways" else "Drag sideways"} to adjust, double tap to reset."
                 if (!enabled) disabled()
                 progressBarRangeInfo = ProgressBarRangeInfo(value.coerceIn(minimum, maximum), minimum..maximum, steps)
                 setProgress { target -> onScrub(target.coerceIn(minimum, maximum)); true }
             }
     ) {
-        if (compact) CompactCellText(label, displayValue, if (modified) CaptureColors.Accent else LabelColor, Modifier.align(Alignment.Center))
+        if (compact) CompactCellText(fineLabel ?: label, displayValue, if (modified) CaptureColors.Accent else LabelColor, Modifier.align(Alignment.Center))
         else {
             Column(Modifier.align(Alignment.CenterStart).padding(start = 10.dp, end = 10.dp, bottom = 5.dp)) {
-                CaptureText(label, MutedLabelColor, size = 10, maxLines = 1, overPreview = overPreview)
+                CaptureText(fineLabel ?: label, if (fine > 0) CaptureColors.Accent else MutedLabelColor, size = 10, maxLines = 1, overPreview = overPreview)
                 CaptureText(displayValue, if (modified) CaptureColors.Accent else LabelColor, size = 15, emphasized = true, overPreview = overPreview)
             }
             val accent = CaptureColors.Accent
@@ -550,12 +660,13 @@ internal fun CompactCellText(label: String, value: String, valueColor: Color, mo
 private fun LookActions(source: LookSource, onCompare: (Boolean) -> Unit, anyChanged: Boolean) {
     val haptics = LocalCaptureHaptics.current
     Row(Modifier.fillMaxWidth().height(LookActionsHeight), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-        LookAction("look_undo", "Undo", "Undo the last look change", UndoIcon, source.canUndo, source.undo)
-        LookAction("look_redo", "Redo", "Redo the look change", RedoIcon, source.canRedo, source.redo)
+        // Icons only: with Before, Revert, Save as new and Save the row has no room for the words.
+        LookAction("look_undo", "Undo", "Undo the last look change", UndoIcon, source.canUndo, source.undo, iconOnly = true)
+        LookAction("look_redo", "Redo", "Redo the look change", RedoIcon, source.canRedo, source.redo, iconOnly = true)
         Spacer(Modifier.weight(1f))
         // Hold to see the preview with this look's defaults; release to get your edits back.
         var held by remember { mutableStateOf(false) }
-        if (anyChanged) Row(
+        if (anyChanged || source.library?.modified == true) Row(
             Modifier.height(36.dp)
                 .testTag(CaptureTestTags.panelItem("look_compare"))
                 .pointerInput(Unit) {
@@ -571,7 +682,7 @@ private fun LookActions(source: LookSource, onCompare: (Boolean) -> Unit, anyCha
                     })
                 }
                 .semantics { contentDescription = "Hold to see the look without your changes" }
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             val ink = if (held) CaptureColors.Accent else LabelColor
@@ -582,7 +693,27 @@ private fun LookActions(source: LookSource, onCompare: (Boolean) -> Unit, anyCha
             }
             CaptureText("Before", ink)
         }
-        if (anyChanged) CaptureButton(
+        val library = source.library
+        var naming by remember { mutableStateOf(false) }
+        if (naming && library != null) LookNameDialog("${library.name} copy", { naming = false }) { name ->
+            naming = false
+            library.saveAsNew(name)
+        }
+        if (library != null) {
+            if (library.discarded && !library.modified) {
+                CaptureText("Changes discarded", MutedLabelColor, modifier = Modifier.padding(horizontal = 8.dp))
+                LookTextAction("look_undo_discard", "Undo", "Bring back the changes that were just discarded", library.undoDiscard)
+            } else if (!library.modified) {
+                // Only Render EV can differ here (it is not part of the look): its own reset.
+                if (anyChanged) LookTextAction("look_reset_all", "Reset", "Put Render EV back to 0", source.resetAll)
+                LookTextAction("look_edit_rextone", if (library.builtIn) "Duplicate to edit" else "Edit in Rextone",
+                    "Open this look in Rextone", library.edit)
+            } else {
+                LookTextAction("look_revert", "Revert", "Drop the changes and go back to the saved look", library.revert)
+                LookTextAction("look_save_as_new", "Save as new", "Save these changes as a new look") { naming = true }
+                if (!library.builtIn) LookTextAction("look_save", "Save", "Save the changes into this look", library.save)
+            }
+        } else if (anyChanged) CaptureButton(
             tag = CaptureTestTags.panelItem("look_reset_all"),
             description = "Reset all to the look's defaults",
             modifier = Modifier.height(36.dp),
@@ -592,7 +723,18 @@ private fun LookActions(source: LookSource, onCompare: (Boolean) -> Unit, anyCha
 }
 
 @Composable
-private fun LookAction(id: String, label: String, description: String, icon: ImageVector, enabled: Boolean, onClick: () -> Unit) {
+private fun LookTextAction(id: String, label: String, description: String, onClick: () -> Unit) {
+    CaptureButton(tag = CaptureTestTags.panelItem(id), description = description, modifier = Modifier.height(36.dp), onClick = onClick) {
+        CaptureText(label, CaptureColors.Accent, modifier = Modifier.padding(horizontal = 8.dp), maxLines = 1)
+    }
+}
+
+@Composable
+private fun LookAction(
+    id: String, label: String, description: String, icon: ImageVector, enabled: Boolean, onClick: () -> Unit,
+    /** Icon only: the label is kept for screen readers. */
+    iconOnly: Boolean = false
+) {
     CaptureButton(
         tag = CaptureTestTags.panelItem(id), description = description, enabled = enabled,
         modifier = Modifier.height(36.dp).alpha(if (enabled) 1f else .35f),
@@ -600,7 +742,42 @@ private fun LookAction(id: String, label: String, description: String, icon: Ima
     ) {
         Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             Icon(icon, null, Modifier.size(16.dp), tint = LabelColor)
-            CaptureText(label, LabelColor)
+            if (!iconOnly) CaptureText(label, LabelColor)
         }
     }
 }
+
+/** Asks what to call a new look: the keyboard's Done saves, an empty name does nothing. */
+@Composable
+private fun LookNameDialog(initial: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+    var name by remember { mutableStateOf(TextFieldValue(initial, TextRange(initial.length))) }
+    val focus = remember { FocusRequester() }
+    // The field is in the dialog, which composes a frame after this: ask for focus once it is there.
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        runCatching { focus.requestFocus() }
+    }
+    fun confirm() = name.text.trim().takeIf { it.isNotEmpty() }?.let(onConfirm)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(tr("Name the new look")) },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { if (it.text.length <= LOOK_NAME_MAX) name = it },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { confirm() }),
+                modifier = Modifier.focusRequester(focus).testTag(CaptureTestTags.panelItem("look_name_field"))
+            )
+        },
+        confirmButton = { TextButton(onClick = { confirm() }) { Text(tr("Save")) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Cancel")) } }
+    )
+}
+
+private const val LOOK_NAME_MAX = 32
+
+/** How far off the cell (across the drag) the finger goes for the slower drag speeds. */
+private val FineNear = 28.dp
+private val FineFar = 100.dp

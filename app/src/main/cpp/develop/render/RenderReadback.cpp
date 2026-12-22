@@ -211,6 +211,7 @@ void completeReadback(RenderResources& resources, RenderCommandSession& commands
             done.postTailMs = ms(16, 17) - ms(4, 5);
             done.refinementMs = ms(4, 5);
             done.tonemapMs = ms(6, 7);
+            done.lookStageMs = resources.lookEngine() ? ms(12, 13) : 0.0;
             done.denoiseMs = (rendered.denoiseStrength > 0.0f || rendered.chromaDenoise) ? ms(10, 11) : 0.0;
             done.gainmapMs = rendered.ultraHdrEnabled ? ms(8, 9) : 0.0;
             emit("STILL_GPU_TIMING requestId=" + std::to_string(rendered.requestId) +
@@ -230,7 +231,7 @@ void completeReadback(RenderResources& resources, RenderCommandSession& commands
     // no timing pool exists the ranges read zero and the whole wait
     // lands here, keeping the EXIF parts exact in both cases.
     done.queueGapsMs = std::max(0.0, done.queueGapsMs - (done.colorProcessingMs + done.highlightReconstructionMs +
-                                                         done.refinementMs + done.tonemapMs + done.denoiseMs +
+                                                         done.refinementMs + done.tonemapMs + done.lookStageMs + done.denoiseMs +
                                                          done.gainmapMs + done.postTailMs));
 
     // Keep the canonical TonemapEngine RGBA8 byte order. Step 3 has no

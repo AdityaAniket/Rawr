@@ -7,6 +7,7 @@
 #include "camera/CameraRequest.h"
 #include "camera/CameraResultState.h"
 #include "camera/CameraRouting.h"
+#include "imaging/LoficAutoExposure.h"
 #include "metadata/FrameMetadataSnapshot.h"
 namespace rawrcam::camera {
 struct CameraResultActions {
@@ -37,6 +38,7 @@ class CameraResultProcessor final {
     }
     Diagnostic diagnostic_;
     CameraResultState resultState_;
+    imaging::lofic_ae::PreviewRecovery loficRecovery_;
     uint64_t metadataLogCount_ = 0, frameOrdinal_ = 0;
     // The latest valid viewfinder result: colour for results that carry none.
     std::optional<metadata::FrameMetadataSnapshot> lastColor_;

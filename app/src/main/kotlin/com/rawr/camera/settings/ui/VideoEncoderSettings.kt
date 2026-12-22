@@ -157,6 +157,7 @@ internal fun VideoEncoderSettings(state: SettingsUiState, dispatch: SettingsDisp
         FrontCameraGroup()
         ShutterReadoutGroup()
         StabilisationGroup()
+        if (com.rawr.camera.BuildConfig.DEBUG) StabilisationLabGroup()
         SettingsGroup(
             title = "Motion data",
             description = "For stabilising in Gyroflow afterwards. With OIS on, the lens moves on its own and the result " +
@@ -302,6 +303,128 @@ private fun RecordingDndGroup() {
     }
 }
 
+/** Debug builds: the experimental stabiliser parts, switchable without adb (geometry/StabilizerTuning.h). */
+@Composable
+private fun StabilisationLabGroup() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var lab by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(com.rawr.camera.video.StabilizerSensor.lab(context))
+    }
+    var effective by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf<com.rawr.camera.video.StabilizerSensor.Companion.Lab?>(null)
+    }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        com.rawr.camera.video.StabilizerSensor.pushLab(context)
+        effective = com.rawr.camera.video.StabilizerSensor.effectiveLab(context)
+        onPauseOrDispose { }
+    }
+    fun update(next: com.rawr.camera.video.StabilizerSensor.Companion.Lab) {
+        lab = next
+        com.rawr.camera.video.StabilizerSensor.setLab(context, next)
+        effective = com.rawr.camera.video.StabilizerSensor.effectiveLab(context)
+    }
+    val used = effective
+    SettingsGroup(
+        title = "Stabilisation lab",
+        description = "Test build only. Experimental parts of the gyro stabilisation and video exposure, for " +
+            "comparing clips. " +
+            "Stabiliser values are fixed for each recording when it starts." +
+            if (used != null && used != lab) " Some values are overridden by adb (debug.rawr.stab_* or " +
+                "video_ae_fast properties): " +
+                "the stabiliser uses ${labSummary(used)}." else ""
+    ) {
+        SettingsSwitchRow(
+            title = "Wide roll correction",
+            checked = lab.wideRoll,
+            supportingText = "Without Level horizon, lets the frame counter-rotate up to about 4.6 degrees " +
+                "instead of about 1.1, so walking sway is removed. Off is the previous behaviour.",
+            testTag = SettingsTestTags.row("VideoEncoder", "stab_lab_wide_roll")
+        ) { update(lab.copy(wideRoll = it)) }
+        SettingDivider()
+        SettingsRow(
+            "Look-ahead",
+            value = if (lab.lookaheadFrames == 0) "Off" else "${lab.lookaheadFrames} frames",
+            supportingText = "Smooths each frame with the motion of the next 0.15 s, like stock cameras do: pans " +
+                "start and stop more gently. While recording, the picture (viewfinder too) runs that many frames " +
+                "behind; when you stop, the frames still held are finished, so the clip keeps its end. Each held " +
+                "frame takes about 25 MB at 4K. 10 covers the window at 60 fps; 20 is for 120 fps."
+        )
+        CompactChoiceRow(
+            com.rawr.camera.video.StabilizerSensor.LOOKAHEAD_CHOICES,
+            lab.lookaheadFrames,
+            { if (it == 0) "Off" else "$it" }
+        ) { update(lab.copy(lookaheadFrames = it)) }
+        SettingDivider()
+        SettingsRow(
+            "Look-ahead window",
+            value = "${lab.lookaheadCapMs} ms",
+            supportingText = "How far ahead each frame is smoothed (at most the frames held: 10 frames at 60 fps " +
+                "is 167 ms, 20 is 333 ms). Longer starts pans earlier and evens out more shake."
+        )
+        CompactChoiceRow(
+            com.rawr.camera.video.StabilizerSensor.LOOKAHEAD_CAP_CHOICES,
+            lab.lookaheadCapMs,
+            { "$it" }
+        ) { update(lab.copy(lookaheadCapMs = it)) }
+        SettingDivider()
+        SettingsRow(
+            "Stabilisation crop",
+            value = if (lab.cropZoom == 0f) "Mode default" else "%.2fx".format(lab.cropZoom),
+            supportingText = "Extra zoom that leaves room to move the frame in. More room means less sliding at " +
+                "the edges and fewer moments where the shake gets through; stock cameras crop about 1.2x. " +
+                "Default is Standard 1.20x, Strong 1.25x."
+        )
+        CompactChoiceRow(
+            com.rawr.camera.video.StabilizerSensor.CROP_CHOICES,
+            lab.cropZoom,
+            { if (it == 0f) "Mode" else "%.2f".format(it) }
+        ) { update(lab.copy(cropZoom = it)) }
+        SettingDivider()
+        SettingsRow(
+            "Gyro timing offset",
+            value = "${lab.gyroOffsetUs / 1000} ms",
+            supportingText = "Shifts which gyro reading goes with each frame (+ uses later readings). Leave at 0 " +
+                "until it is measured from a diagnostic log; adb: debug.rawr.stab_gyro_offset_us."
+        )
+        CompactChoiceRow(
+            com.rawr.camera.video.StabilizerSensor.GYRO_OFFSET_CHOICES,
+            lab.gyroOffsetUs,
+            { "${it / 1000}" }
+        ) { update(lab.copy(gyroOffsetUs = it)) }
+        SettingDivider()
+        SettingsSwitchRow(
+            title = "Stabilisation diagnostic log",
+            checked = lab.diagLog,
+            supportingText = "Saves <video>.stab.csv in Download/RAWR/Gyroflow with every gyro reading, every " +
+                "frame's timing and the correction applied to it, for measuring the stabiliser offline. About " +
+                "5 MB per minute.",
+            testTag = SettingsTestTags.row("VideoEncoder", "stab_lab_diag_log")
+        ) { update(lab.copy(diagLog = it)) }
+        SettingDivider()
+        SettingsSwitchRow(
+            title = "OIS diagnostic log",
+            checked = lab.oisDiagnostics,
+            supportingText = "Writes the camera's OIS vendor data to logcat (tag RawrOisDiag), once a second.",
+            testTag = SettingsTestTags.row("VideoEncoder", "stab_lab_ois_diag")
+        ) { update(lab.copy(oisDiagnostics = it)) }
+        SettingDivider()
+        SettingsSwitchRow(
+            title = "Responsive video exposure",
+            checked = lab.videoAeResponsive,
+            supportingText = "Rawr AE in video: follows your AE speed instead of always Slow, darkens the sensor at " +
+                "once when the scene brightens (the picture still fades smoothly, but highlights no longer blow " +
+                "out during the fade) and settles the tone curve with the exposure. Off is the previous behaviour.",
+            testTag = SettingsTestTags.row("VideoEncoder", "stab_lab_video_ae")
+        ) { update(lab.copy(videoAeResponsive = it)) }
+    }
+}
+
+private fun labSummary(lab: com.rawr.camera.video.StabilizerSensor.Companion.Lab): String =
+    "wide roll ${if (lab.wideRoll) "on" else "off"}, look-ahead " +
+        "${if (lab.lookaheadFrames == 0) "off" else "${lab.lookaheadFrames}"}, window ${lab.lookaheadCapMs} ms, " +
+        "gyro offset ${lab.gyroOffsetUs / 1000} ms, OIS log ${if (lab.oisDiagnostics) "on" else "off"}, " +
+        "responsive exposure ${if (lab.videoAeResponsive) "on" else "off"}"
+
 /** Gyro stabilisation: gyro integrator and shake track from apos-fandango's Rawr X14U; the rest is this fork's. */
 @Composable
 private fun StabilisationGroup() {
@@ -312,17 +435,23 @@ private fun StabilisationGroup() {
     var levelHorizon by androidx.compose.runtime.remember {
         androidx.compose.runtime.mutableStateOf(com.rawr.camera.video.StabilizerSensor.levelHorizon(context))
     }
+    var imageStab by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(com.rawr.camera.video.StabilizerSensor.imageStab(context))
+    }
+    var light by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(com.rawr.camera.video.StabilizerSensor.light(context))
+    }
     SettingsGroup(
         title = "Stabilisation",
-        description = "Gyro stabilisation (gyro tracking from apos-fandango's Rawr X14U). Takes out hand shake (up/down, " +
-            "left/right) by moving the frame inside the sensor's spare area, so it needs a recording smaller than " +
-            "the sensor. Open Gate records a crop while it is on (Standard 3712x2784, Strong 3328x2496 on the main " +
-            "lens, pixels kept 1:1); off, Open Gate records the whole sensor. It works on the fast recording path " +
-            "only. The lens OIS is turned off while it runs. Don't stabilise the video again in Gyroflow."
+        description = "3D gyro stabilisation with sub-pixel perspective warp and rolling-shutter compensation " +
+            "(mikebilly's, PR #18). Stabilises pitch, yaw and roll inside the sensor's spare area, so it needs a " +
+            "recording smaller than the sensor (4K and 1080p). Open Gate records a crop while it is on (Standard " +
+            "3712x2784, Strong 3328x2496 on the main lens, pixels kept 1:1); off, Open Gate records the whole " +
+            "sensor. Don't stabilise again in Gyroflow."
     ) {
         SettingsRow(
             "Stabilisation", value = listOf("Off", "Standard", "Strong")[mode],
-            supportingText = "Strong also zooms in 1.1x at 30 fps and below in 4K and 1080p, for more room to steady the frame. In Open Gate it crops more instead (no zoom)."
+            supportingText = "Standard zooms in 1.20x and Strong 1.25x in 4K and 1080p, for room to steady the frame. In Open Gate they crop instead (no zoom)."
         )
         CompactChoiceRow(listOf(0, 1, 2), mode, { listOf("Off", "Standard", "Strong")[it] }) {
             mode = it
@@ -330,10 +459,38 @@ private fun StabilisationGroup() {
         }
         SettingDivider()
         SettingsSwitchRow(
+            title = "Optical + image stabilisation",
+            checked = imageStab,
+            enabled = mode > 0,
+            supportingText = "Keeps lens OIS on and measures the picture's own motion to steady it, looking 20 " +
+                "frames ahead (mikebilly's, PR #18). Steadier, but it draws more power (about 3 W more at 4K60 on " +
+                "the 17 Ultra), the viewfinder is softer while recording and the first second can miss frames. " +
+                "Off: gyro only, with OIS off while it runs. Fast whip pans fall back on the gyro.",
+            testTag = SettingsTestTags.row("VideoEncoder", "image_stab")
+        ) {
+            imageStab = it
+            com.rawr.camera.video.StabilizerSensor.setImageStab(context, it)
+        }
+        SettingDivider()
+        SettingsSwitchRow(
+            title = "Lighter stabilisation",
+            checked = light,
+            enabled = mode > 0 && !imageStab && !levelHorizon,
+            supportingText = "Moves the frame in 2-pixel steps instead of resampling it: no zoom, about 1 W less at " +
+                "4K60 on the 17 Ultra and a cooler phone in long takes. It does not steady the roll and leaves a " +
+                "fine jitter of about a pixel between frames. Not used with Level horizon or with Optical + image " +
+                "stabilisation.",
+            testTag = SettingsTestTags.row("VideoEncoder", "light_stab")
+        ) {
+            light = it
+            com.rawr.camera.video.StabilizerSensor.setLight(context, it)
+        }
+        SettingDivider()
+        SettingsSwitchRow(
             title = "Level horizon",
             checked = levelHorizon,
             enabled = mode > 0,
-            supportingText = "Keeps the horizon level from the gravity sensor, in landscape. Zooms in 1.1x to 1.25x " +
+            supportingText = "Keeps the horizon level from the gravity sensor, however the phone is held. Zooms in 1.1x to 1.25x " +
                 "(depending on the sensor mode) so the frame can turn about 9 degrees; past that it only turns " +
                 "part of the way. Levelling comes before " +
                 "shake: a big tilt leaves less room for the shake. Turning the frame costs about twice the GPU " +

@@ -1,0 +1,29 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Full-resolution filter: the last batch's base-level coefficients and the
+// last collapse step fused with the gain, gain = 2^(u_out - u), applied to RGB
+// in place.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(binding = 7, rgba16f) uniform image2D target;
+layout(binding = 11, rgba16f) uniform image2D target2;  // LLF_TARGET2
+#include "llf_common.glsl"
+
+void main() {
+    LlfLevel a = lv[0], c = lv[1];
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (q.x >= int(pc.width) || q.y >= int(pc.height)) return;
+    uint i = uint(q.y) * pc.width + uint(q.x);
+    float u = G[i];
+    float acc = (pc.flags & LLF_BASE_STORE) != 0u ? 0.0 : A[a.a + i];
+    float out0 = acc + llfBaseTerm(u, pc.anchor0, c, pc.r1, q) + llfUpOut(c, q);
+    float gain = exp2(out0 - u);
+    vec4 px = imageLoad(target, q);
+    float tr;
+    imageStore(target, q, vec4(llfPixelT(px.rgb, q, tr) * gain, px.a));
+    if ((pc.flags & LLF_TARGET2) != 0u) {  // same gain; dehazed with the first target's transmission
+        vec4 p2 = imageLoad(target2, q);
+        vec3 rgb = pc.dhzStrength > 0.0 ? dhzRecoverWith(p2.rgb, tr, pc.luma.w, dhz.A.rgb) : p2.rgb;
+        imageStore(target2, q, vec4(rgb * gain, p2.a));
+    }
+    if ((pc.flags & LLF_DEBUG) != 0u) dbg[i] = gain;
+}

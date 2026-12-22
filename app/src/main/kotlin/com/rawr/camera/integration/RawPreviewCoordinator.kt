@@ -48,6 +48,10 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
         }.get()
 
     fun videoStats(): String = native.videoStats(nativeHandle)
+    fun nightProbe(): String = if (nativeHandle != 0L) native.nightProbe(nativeHandle) else "{\"valid\":false}"
+    fun setNightProbeActive(on: Boolean) {
+        if (nativeHandle != 0L) native.setNightProbeActive(nativeHandle, on)
+    }
 
     /**
      * Arms the idle-preview crop to the exact record window (recording output
@@ -339,7 +343,7 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
 
     /** Frames frozen; more than maxFrames when native folded the long frames into the burst. */
     fun prepareExperimentalMultiframe(maxFrames: Int, longFrames: Int = 0, rextureLongFrame: Boolean = false, quadMerge: Boolean = false): Int =
-        native.prepareExperimentalMultiframe(nativeHandle, maxFrames.coerceIn(2, 90), longFrames.coerceIn(0, 28), rextureLongFrame, quadMerge)
+        native.prepareExperimentalMultiframe(nativeHandle, maxFrames.coerceIn(2, 30), longFrames.coerceIn(0, 28), rextureLongFrame, quadMerge)
 
     fun cancelPreparedMultiframeCapture() = native.cancelPreparedMultiframeCapture(nativeHandle)
 
@@ -372,7 +376,7 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
     fun setLocalTone(shadowsEv: Float, tuning: com.rawr.camera.settings.model.LocalToneTuning) = postNative {
         native.setLocalTone(nativeHandle, shadowsEv, tuning.highlightsEv, tuning.sigma, tuning.coarsestMip, tuning.boostLocalContrast, tuning.shadowDetail)
     }
-    fun setExpectedMergeFrames(frames: Int) = postNative { native.setExpectedMergeFrames(nativeHandle, frames.coerceIn(1, 90)) }
+    fun setExpectedMergeFrames(frames: Int) = postNative { native.setExpectedMergeFrames(nativeHandle, frames.coerceIn(1, 30)) }
 
     fun setAutoMinFps(fps: Int) = postNative { native.setAutoMinFps(nativeHandle, fps) }
     fun setAePriorityDisabled(disabled: Boolean) = postNative { native.setAePriorityDisabled(nativeHandle, disabled) }
@@ -790,6 +794,20 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
 
     fun setExposureMode(mode: Int) = postNative { native.setExposureMode(nativeHandle, mode) }
     fun setBracketPreviewEv(ev: Float) = native.setBracketPreviewEv(ev)
+    // NIGHT STAR TRAILS (from apos-fandango's Rawr X14U): the native running combine beside the run's stills.
+    fun trailsArm(frameExposureNs: Long, previewWidth: Int) = native.trailsArm(frameExposureNs, previewWidth)
+    fun trailsDisarm() = native.trailsDisarm()
+    fun trailsStatus(): IntArray = native.trailsStatus()
+    fun autoTriggerArm(mode: Int, sensitivity: Int) = native.autoTriggerArm(mode, sensitivity)
+    fun autoTriggerDisarm() = native.autoTriggerDisarm()
+    fun autoTriggerCount(): Int = native.autoTriggerCount()
+    fun trailsPreview(sinceVersion: Int): IntArray? = native.trailsPreview(sinceVersion)
+    fun trailsRequestResult(): Boolean = native.trailsRequestResult()
+    fun combineArm(kind: Int, previewWidth: Int) = native.combineArm(kind, previewWidth)
+    fun combineDisarm() = native.combineDisarm()
+    fun combineStatus(): IntArray = native.combineStatus()
+    fun combinePreview(sinceVersion: Int): IntArray? = native.combinePreview(sinceVersion)
+    fun combineRequestResult(): Boolean = native.combineRequestResult()
 
     /** Flash (from apos-fandango's rawr-xiaomi14u) (Dec 5): 0 off, 1 auto, 2 on, 3 torch. */
     fun setFlashMode(mode: Int) = postNative { native.setFlashMode(nativeHandle, mode) }
@@ -841,6 +859,10 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
 
     fun setColorRenderProfile(profile: Int, importedLutProfileId: String?) =
         postNative { native.setColorRenderProfile(nativeHandle, profile, importedLutProfileId.orEmpty()) }
+
+    // Settings > Experimental > Rextone Engine: rebuilds the viewfinder / video tone engine (stills read the recipe).
+    fun setLookEngineEnabled(enabled: Boolean) = postNative { native.setLookEngineEnabled(nativeHandle, enabled) }
+    fun setLook(controls: FloatArray, lookLutId: String) = postNative { native.setLook(nativeHandle, controls, lookLutId) }
 
     fun setColorRenderProfile(profile: ColorRenderProfile, importedLutProfileId: String?) =
         postNative { native.setColorRenderProfile(nativeHandle, profile.nativeId, importedLutProfileId.orEmpty()) }

@@ -1,0 +1,24 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Output Laplacian at level pc.level (above the base): add this batch's
+// anchors' coefficients R_l - up(R_l+1), weighted by the input's Gaussian
+// value at that level (per-anchor interpolation, Aubry et al. 2014). Pixels
+// whose anchor pair is outside the batch read nothing else.
+layout(local_size_x = 16, local_size_y = 8) in;
+#include "llf_common.glsl"
+
+void main() {
+    LlfLevel a = lv[pc.level], c = lv[pc.level + 1u];
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(a.w) || p.y >= int(a.h)) return;
+    uint i = uint(p.y) * a.w + uint(p.x);
+    vec4 w = llfWeights(G[a.g + i]);
+    bool any = any(notEqual(w, vec4(0.0)));
+    if (!any) {
+        if (pc.first != 0u) A[a.a + i] = 0.0;
+        return;
+    }
+    vec4 coeff = loadR(llfR(pc.level) + i) - llfUpR(c, llfR(pc.level + 1u), p);
+    float prev = pc.first != 0u ? 0.0 : A[a.a + i];
+    A[a.a + i] = prev + dot(w, coeff);
+}

@@ -1,4 +1,5 @@
 #include "color/AutoKeyExposure.h"
+#include "renderer/LoficRenderExposure.h"
 
 #include <array>
 #include <cassert>
@@ -14,6 +15,19 @@ bool near(float a, float b, float eps) { return std::abs(a - b) <= eps; }
 }  // namespace
 
 int main() {
+    // LOFIC's additional exposure goes after adaptive tone. Shader gain must
+    // still match a meter that can apply the entire baseline in one step.
+    for (float baseline : {9.630981f, 7.454944f, 6.630981f}) {
+        const auto policy = autoKeyPolicy(AutoKeyMode::Strong);
+        const float gain = std::exp2(baseline + 1.1f);
+        const auto full = autoKeyCurve(-14.5f, -11.0f, gain, policy);
+        const auto split = rawrcam::renderer::loficAutoKey(-14.5f, -11.0f, 64.f, baseline + 1.1f - 6.f, policy);
+        assert(tonemap::validAdaptiveTone(split));
+        for (float ev = -22; ev <= -6; ev += .125f) {
+            const float y = std::exp2(ev);
+            assert(near(tonemap::adaptiveToneGain(y * gain, full), tonemap::adaptiveToneGain(y * 64.f, split), 1e-5f));
+        }
+    }
     // Empty histogram has no key.
     {
         Bins bins{};

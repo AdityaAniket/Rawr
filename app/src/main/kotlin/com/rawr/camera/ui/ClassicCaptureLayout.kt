@@ -60,6 +60,7 @@ internal fun ClassicCaptureLayout(
     onOpenLatestImage: () -> Unit,
     onOpenRenderer: () -> Unit,
     onOpenFilmSimSettings: () -> Unit,
+    onOpenRextone: () -> Unit = {},
     onOpenMultiframeSettings: () -> Unit = {},
     onOpenLensSettings: (String) -> Unit = {},
     modifier: Modifier,
@@ -77,6 +78,30 @@ internal fun ClassicCaptureLayout(
     val videoTonemapStrip = isVideo && (state.videoLogEnabled || state.videoFps > 30 ||
         DockDcp.current?.selectedFile != null)
     androidx.compose.runtime.SideEffect { MemSlots.profiles = renderProfiles; MemSlots.selectProfile = onSelectRenderProfile }
+    // MEM: Ed's store and applier (his #225), as in CaptureLayout, so every capture screen shares the same five places.
+    run {
+        val memContext = androidx.compose.ui.platform.LocalContext.current
+        val latestMemDispatch by androidx.compose.runtime.rememberUpdatedState(dispatch)
+        val latestMemSelectLook by androidx.compose.runtime.rememberUpdatedState(onSelectRenderProfile)
+        val latestMemQuick by androidx.compose.runtime.rememberUpdatedState(quick)
+        val latestMemOnQuickEvent by androidx.compose.runtime.rememberUpdatedState(onQuickEvent)
+        val memSession = androidx.compose.runtime.remember(memContext) {
+            val store = com.rawr.camera.mem.MemStore(
+                source = { latestMemQuick.memSlots },
+                commit = { latestMemOnQuickEvent(CaptureQuickEvent.SetMemSlots(it)) },
+                storage = com.rawr.camera.mem.PrefsMemStorage(memContext)
+            )
+            com.rawr.camera.ui.drawers.MemSession(store, com.rawr.camera.mem.MemApplier(
+                store,
+                dispatch = { latestMemDispatch(it) },
+                selectLook = { latestMemSelectLook(it) },
+                setRawrAe = { on ->
+                    latestMemOnQuickEvent(CaptureQuickEvent.SetRawrAe(latestMemQuick.rawrAe.copy(enabled = on)))
+                }
+            ))
+        }
+        androidx.compose.runtime.SideEffect { MemSlots.session = memSession; MemSlots.rawrAe = quick.rawrAeEnabled }
+    }
     // Studio and Minimal: the lens's DCP profiles for the DCP key of the Fn row (DockDcp), in place of the shortcut.
     androidx.compose.runtime.SideEffect {
         DockDcp.current = quick.dcps.firstOrNull { it.lensId == state.selectedLensId }
@@ -620,21 +645,33 @@ internal fun StabilizerEffect(isVideo: Boolean, openGate: Boolean = false) {
     var levelHorizon by androidx.compose.runtime.remember {
         androidx.compose.runtime.mutableStateOf(com.rawr.camera.video.StabilizerSensor.levelHorizon(context))
     }
+    var resumed by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(false)
+    }
     androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
         mode = com.rawr.camera.video.StabilizerSensor.mode(context)
         levelHorizon = com.rawr.camera.video.StabilizerSensor.levelHorizon(context)
-        onPauseOrDispose { }
+        resumed = true
+        onPauseOrDispose { resumed = false }
     }
     // Dock layout: the STAB cell changes the mode on the capture screen.
     val cellMode = DockLayout.stabMode
     androidx.compose.runtime.LaunchedEffect(cellMode) { if (cellMode >= 0) mode = cellMode }
     val sensor = androidx.compose.runtime.remember { com.rawr.camera.video.StabilizerSensor(context) }
-    androidx.compose.runtime.DisposableEffect(isVideo, mode, levelHorizon, openGate) {
-        // Rawr 17U fork: Open Gate gets its room from a crop (video/VideoStabCrop, 1:1 pixels), so Strong does not
-        // zoom 1.1x there.
-        sensor.configure(isVideo && mode > 0, com.rawr.camera.video.StabilizerSensor.smoothingSeconds(mode), levelHorizon,
-            strongZoom = mode >= 2 && !openGate)
+    // RAW video records sensor frames with no warp: the stabiliser stays off so OIS keeps the user's setting.
+    val rawCodec = com.rawr.camera.video.VideoCodecSettings.codec == com.rawr.camera.video.VideoCodecSettings.Codec.Raw
+    androidx.compose.runtime.LaunchedEffect(resumed, isVideo, mode, levelHorizon, rawCodec, openGate) {
+        sensor.configure(
+            resumed && isVideo && mode > 0 && !rawCodec,
+            com.rawr.camera.video.StabilizerSensor.smoothingSeconds(mode),
+            levelHorizon,
+            // Rawr 17U fork: Open Gate gets its room from a crop (video/VideoStabCrop, 1:1 pixels), so the
+            // stabiliser does not zoom there.
+            if (openGate) 1.0f else com.rawr.camera.video.StabilizerSensor.zoomInUse(context, mode)
+        )
         com.rawr.camera.video.VideoStabCrop.setMode(if (isVideo && sensor.available) mode else 0)
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
         onDispose { sensor.close() }
     }
 }

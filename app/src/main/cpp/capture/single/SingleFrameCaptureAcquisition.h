@@ -35,6 +35,9 @@ class SingleFrameCaptureAcquisition final {
     SingleMatchedFrameResult processMatchedFrame(AImage*, AHardwareBuffer*, int, const metadata::FrameMetadataSnapshot&,
                                                  const color::FrameColorTransform&, const tonemap::TonemapParams&,
                                                  float);
+    // NIGHT STAR TRAILS (from apos-fandango's Rawr X14U, his adoptPrecaptured): a frame already in memory (the run's
+    // combined result) taken for this request instead of a camera frame, journaled on the worker like one.
+    void adoptReady(SingleFrameSnapshot snapshot, uint64_t requestId);
     std::optional<SingleFrameSnapshot> takeReady();
     std::optional<std::string> takeFailure();
     void cancel(const std::string& reason);

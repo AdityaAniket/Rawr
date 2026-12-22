@@ -1,0 +1,28 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Airlight partial sums: RGB and count of the pixels with dark >= crit and R + G + B >= critB.
+layout(local_size_x = 256) in;
+#include "dhz_common.glsl"
+
+shared vec4 red[256];
+
+void main() {
+    uint lid = gl_LocalInvocationIndex, n = pc.lw * pc.lh, base = gl_WorkGroupID.x * DHZ_CHUNK;
+    float crit = st.crit, critB = st.critB;
+    vec4 sum = vec4(0.0);
+    for (uint k = 0u; k < 32u; ++k) {
+        uint i = base + k * 256u + lid;
+        if (i >= n) break;
+        vec4 p = V[i];
+        precise float rg = p.r + p.g;
+        precise float s = rg + p.b;
+        if (F[i] >= crit && s >= critB) sum += vec4(p.rgb, 1.0);
+    }
+    red[lid] = sum;
+    barrier();
+    for (uint off = 128u; off > 0u; off >>= 1u) {
+        if (lid < off) red[lid] += red[lid + off];
+        barrier();
+    }
+    if (lid == 0u) partial[gl_WorkGroupID.x] = red[0];
+}

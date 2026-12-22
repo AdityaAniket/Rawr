@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <stdexcept>
 #include <vector>
 
@@ -23,7 +24,8 @@ struct alignas(16) GpuParameters {
     float renderingConfig[4];
     float toneControls[4];
     float gradeLuma[4];
-    float reserved[3][4];
+    uint32_t lookConfig[4];  // look engine: stages before the Look LUT, Look LUT on
+    float reserved[2][4];
     uint32_t imageExtent[4];
     uint32_t lutControl[4];
     uint32_t lutOutput[4];
@@ -53,6 +55,12 @@ uint32_t renderPathOf(const GpuParameters& g) noexcept {
 constexpr uint32_t kRenderPathCount = 7;
 
 constexpr VkDeviceSize kRawLscBytes = 64 * 1024;
+// Look stage buffer (one per frame slot, RGB variants): the per-pixel stage (binding 8) at 0, the look engine
+// tonemap data (look::packTonemapper) at kStageTonemapOffset: screen fit (binding 9), then the tonemap's block
+// (binding 10) at look::kTonemapperPayloadOffset after it. 256 covers every minStorageBufferOffsetAlignment.
+constexpr VkDeviceSize kStageTonemapOffset = (sizeof(look::LookPixelStageGpu) + 255) / 256 * 256;
+constexpr VkDeviceSize kStageBufferBytes = kStageTonemapOffset + look::kTonemapperGpuBytes;
+constexpr VkDeviceSize kScreenFitBytes = 2 * sizeof(tonemappers::screenfit::ScreenFitGpu);
 struct RawPush {
     float black[4], invRange[4], wb[4];
     uint32_t width, height, outWidth, outHeight;
@@ -259,6 +267,11 @@ struct TonemapEngine::Impl {
     bool specializeRenderPath = false;
     VkShaderModule shaderModule = VK_NULL_HANDLE;   // kept while path pipelines may still be built
     std::array<VkPipeline, kRenderPathCount> pathPipelines{};
+    // Look engines: the pipelines above are variant 0 (LOOK_ENGINE = 1, 0 for ordinary engines, with the look
+    // table). Variant bit 0: the per-pixel stage (LOOK_ENGINE = 2, while colour limit or the equalizer is on); bit 1:
+    // no look table (LOOK_NO_TABLE, LookPixelStage.h kLookStageNoTable). Variants 1..3 are built on first use.
+    std::array<VkPipeline, 8> variantPipeline{};
+    std::array<std::array<VkPipeline, kRenderPathCount>, 8> variantPathPipelines{};
     VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
     std::vector<VkDescriptorSet> descriptorSets;
     std::vector<VkBuffer> uniformBuffers;
@@ -286,6 +299,32 @@ struct TonemapEngine::Impl {
     VkDeviceMemory userLutMemory = VK_NULL_HANDLE;
     lut::LutGpuPayload userLutPayload{};
     detail::GamutConversions gamutConversions;
+    // updatableUserLut: one persistently mapped user LUT buffer per frame slot.
+    bool updatableUserLut = false;
+    std::vector<VkBuffer> slotLutBuffers;
+    std::vector<VkDeviceMemory> slotLutMemory;
+    std::vector<void*> slotLutMapped;
+    std::vector<bool> slotLutCoherent;
+    std::vector<uint64_t> slotLutVersion;
+    std::mutex lutMutex;  // guards userLutPayload.rgbaTexels, lutVersion, lookStageData and stageVersion
+    uint64_t lutVersion = 0;
+    // Look stage (binding 8, every RGB variant; flags 0 = bypass). One copy per frame slot.
+    bool lookStageEnabled = false;
+    look::LookPixelStageGpu lookStageData{};
+    uint64_t stageVersion = 0;
+    std::vector<VkBuffer> stageBuffers;
+    std::vector<VkDeviceMemory> stageMemory;
+    std::vector<void*> stageMapped;
+    std::vector<bool> stageCoherent;
+    std::vector<uint64_t> slotStageVersion;
+    std::vector<bool> slotStageOn;  // the slot's stage runs (limit or equalizer): bind a LOOK_STAGE variant
+    std::vector<bool> slotNoTable;  // the slot's look has no table (kLookStageNoTable): bind a LOOK_NO_TABLE variant
+    // Look engine tonemap (TONEMAPPER specialization) and its data, copied into each slot's stage buffer.
+    look::Tonemapper tonemapper = look::Tonemapper::None;
+    std::vector<std::byte> tonemapperData;
+    uint64_t tonemapperVersion = 0;
+    std::vector<uint64_t> slotTonemapperVersion;
+    bool lookLut = false;  // the chain's last stage is the Look LUT, applied after the render
 
     explicit Impl(const TonemapCreateInfo& createInfo)
         : context(createInfo.context),
@@ -301,11 +340,21 @@ struct TonemapEngine::Impl {
           rendererConfig(createInfo.config),
           specializeRenderPath(createInfo.specializeRenderPath),
           userLutPayload(lut::packGpuPayload(createInfo.lutChain)),
-          gamutConversions(userLutPayload) {
+          gamutConversions(userLutPayload),
+          updatableUserLut(createInfo.updatableUserLut),
+          lookStageEnabled(createInfo.lookStage != nullptr) {
+        if (createInfo.lookStage) lookStageData = *createInfo.lookStage;
+        tonemapper = createInfo.tonemapper;
+        lookLut = createInfo.lookLut;
+        tonemapperData = createInfo.tonemapperData ? *createInfo.tonemapperData
+                                                   : look::packTonemapper(look::TonemapperSettings{});
         const char* reason = nullptr;
         if (!TonemapEngine::validateCreateInfo(createInfo, &reason)) {
             throw std::invalid_argument(reason ? reason : "TonemapEngine: invalid create info");
         }
+        // combineUser depends on the texels (all in [0, 1]); an updatable LUT keeps the uncombined arithmetic so
+        // new texels can never invalidate it (RAWR NTRL already has texels outside [0, 1], so it renders as before).
+        if (updatableUserLut) gamutConversions.combineUser = false;
         try {
             createDescriptorResources();
             if (neutralLutTexture) createLutTexture(createInfo, 65, rawr_neutral_technical::kRgba.data(),
@@ -318,7 +367,9 @@ struct TonemapEngine::Impl {
                     createLutTexture(createInfo, stage.size, userLutPayload.rgbaTexels[stage.texelOffset].data(),
                         texture.image, texture.memory, texture.view, texture.sampler, userLutLinear);
                 }
-            } else createUserLutBuffer();
+            } else if (updatableUserLut) createSlotLutBuffers();
+            else createUserLutBuffer();
+            if (!rawVideoInput) createStageBuffers();
             createComputePipeline(createInfo.shaderSpirv, createInfo.shaderSpirvBytes);
             createFrameResources();
             if (rawVideoInput) createRawLscResources();
@@ -340,6 +391,9 @@ struct TonemapEngine::Impl {
             {4, userLutTexture ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
              userLutTexture ? lut::kMaxGpuLutStages : 1u, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         };
+        if (!rawVideoInput)
+            for (uint32_t binding : {8u, 9u, 10u})
+                bindings.push_back({binding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
         if (rawVideoInput) {
             bindings.push_back({5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
             bindings.push_back({6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
@@ -377,7 +431,7 @@ struct TonemapEngine::Impl {
         std::vector<VkDescriptorPoolSize> poolSizes{
             {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, ((rawVideoInput || videoMonitorOutput) ? 3u : 2u) * frameSlotCount},
             {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, frameSlotCount},
-            {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, ((rawVideoInput ? 4u : 2u) - (neutralLutTexture ? 1u : 0u) - (userLutTexture ? 1u : 0u)) * frameSlotCount},
+            {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, ((rawVideoInput ? 4u : 5u) - (neutralLutTexture ? 1u : 0u) - (userLutTexture ? 1u : 0u)) * frameSlotCount},
         };
         if (neutralLutTexture) poolSizes.push_back({VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
             (1u + (userLutTexture ? lut::kMaxGpuLutStages : 0u)) * frameSlotCount});
@@ -596,6 +650,145 @@ struct TonemapEngine::Impl {
         vkUnmapMemory(context.device, neutralLutMemory);
     }
 
+    VkDeviceSize userLutBytes() const {
+        return static_cast<VkDeviceSize>(userLutPayload.rgbaTexels.size()) * sizeof(userLutPayload.rgbaTexels[0]);
+    }
+
+    void createSlotLutBuffers() {
+        const VkDeviceSize kBytes = userLutBytes();
+        VkPhysicalDeviceProperties properties{};
+        vkGetPhysicalDeviceProperties(context.physicalDevice, &properties);
+        if (kBytes > properties.limits.maxStorageBufferRange)
+            throw std::runtime_error("TonemapEngine: user LUT chain exceeds maxStorageBufferRange");
+        slotLutBuffers.resize(frameSlotCount, VK_NULL_HANDLE);
+        slotLutMemory.resize(frameSlotCount, VK_NULL_HANDLE);
+        slotLutMapped.resize(frameSlotCount, nullptr);
+        slotLutCoherent.resize(frameSlotCount, false);
+        slotLutVersion.assign(frameSlotCount, 0);
+        for (uint32_t slot = 0; slot < frameSlotCount; ++slot) {
+            VkBufferCreateInfo bufferInfo{};
+            bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+            bufferInfo.size = kBytes;
+            bufferInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+            bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            checkVulkanResult(vkCreateBuffer(context.device, &bufferInfo, context.allocator, &slotLutBuffers[slot]),
+                              "TonemapEngine: failed to create user LUT slot buffer");
+            VkMemoryRequirements requirements{};
+            vkGetBufferMemoryRequirements(context.device, slotLutBuffers[slot], &requirements);
+            const MemoryTypeSelection memoryType =
+                findHostVisibleMemoryType(context.physicalDevice, requirements.memoryTypeBits);
+            slotLutCoherent[slot] = (memoryType.properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+            VkMemoryAllocateInfo memoryInfo{};
+            memoryInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+            memoryInfo.allocationSize = requirements.size;
+            memoryInfo.memoryTypeIndex = memoryType.index;
+            checkVulkanResult(vkAllocateMemory(context.device, &memoryInfo, context.allocator, &slotLutMemory[slot]),
+                              "TonemapEngine: failed to allocate user LUT slot memory");
+            checkVulkanResult(vkBindBufferMemory(context.device, slotLutBuffers[slot], slotLutMemory[slot], 0),
+                              "TonemapEngine: failed to bind user LUT slot memory");
+            checkVulkanResult(vkMapMemory(context.device, slotLutMemory[slot], 0, VK_WHOLE_SIZE, 0, &slotLutMapped[slot]),
+                              "TonemapEngine: failed to map user LUT slot memory");
+            writeSlotLut(slot);
+        }
+    }
+
+    // Caller holds lutMutex (or is the constructor).
+    void writeSlotLut(uint32_t slot) {
+        std::memcpy(slotLutMapped[slot], userLutPayload.rgbaTexels.data(), static_cast<size_t>(userLutBytes()));
+        if (!slotLutCoherent[slot]) {
+            VkMappedMemoryRange range{};
+            range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+            range.memory = slotLutMemory[slot];
+            range.offset = 0;
+            range.size = VK_WHOLE_SIZE;
+            checkVulkanResult(vkFlushMappedMemoryRanges(context.device, 1, &range),
+                              "TonemapEngine: failed to flush user LUT slot memory");
+        }
+        slotLutVersion[slot] = lutVersion;
+    }
+
+    void createStageBuffers() {
+        stageBuffers.resize(frameSlotCount, VK_NULL_HANDLE);
+        stageMemory.resize(frameSlotCount, VK_NULL_HANDLE);
+        stageMapped.resize(frameSlotCount, nullptr);
+        stageCoherent.resize(frameSlotCount, false);
+        slotStageVersion.assign(frameSlotCount, 0);
+        slotStageOn.assign(frameSlotCount, false);
+        slotNoTable.assign(frameSlotCount, false);
+        slotTonemapperVersion.assign(frameSlotCount, 0);
+        for (uint32_t slot = 0; slot < frameSlotCount; ++slot) {
+            VkBufferCreateInfo bufferInfo{};
+            bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+            bufferInfo.size = kStageBufferBytes;
+            bufferInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+            bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            checkVulkanResult(vkCreateBuffer(context.device, &bufferInfo, context.allocator, &stageBuffers[slot]),
+                              "TonemapEngine: failed to create look stage buffer");
+            VkMemoryRequirements requirements{};
+            vkGetBufferMemoryRequirements(context.device, stageBuffers[slot], &requirements);
+            const MemoryTypeSelection memoryType =
+                findHostVisibleMemoryType(context.physicalDevice, requirements.memoryTypeBits);
+            stageCoherent[slot] = (memoryType.properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+            VkMemoryAllocateInfo memoryInfo{};
+            memoryInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+            memoryInfo.allocationSize = requirements.size;
+            memoryInfo.memoryTypeIndex = memoryType.index;
+            checkVulkanResult(vkAllocateMemory(context.device, &memoryInfo, context.allocator, &stageMemory[slot]),
+                              "TonemapEngine: failed to allocate look stage memory");
+            checkVulkanResult(vkBindBufferMemory(context.device, stageBuffers[slot], stageMemory[slot], 0),
+                              "TonemapEngine: failed to bind look stage memory");
+            checkVulkanResult(vkMapMemory(context.device, stageMemory[slot], 0, VK_WHOLE_SIZE, 0, &stageMapped[slot]),
+                              "TonemapEngine: failed to map look stage memory");
+            writeSlotStage(slot);
+            writeSlotTonemapper(slot);
+        }
+    }
+
+    // Caller holds lutMutex (or is the constructor).
+    void writeSlotTonemapper(uint32_t slot) {
+        std::memcpy(static_cast<std::byte*>(stageMapped[slot]) + kStageTonemapOffset, tonemapperData.data(),
+                    tonemapperData.size());
+        if (!stageCoherent[slot]) {
+            VkMappedMemoryRange range{};
+            range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+            range.memory = stageMemory[slot];
+            range.offset = 0;
+            range.size = VK_WHOLE_SIZE;
+            checkVulkanResult(vkFlushMappedMemoryRanges(context.device, 1, &range),
+                              "TonemapEngine: failed to flush look tonemap memory");
+        }
+        slotTonemapperVersion[slot] = tonemapperVersion;
+    }
+
+    // Caller holds lutMutex (or is the constructor). A disabled stage keeps flags 0 (bypass).
+    void writeSlotStage(uint32_t slot) {
+        look::LookPixelStageGpu data{};
+        if (lookStageEnabled) data = lookStageData;
+        std::memcpy(stageMapped[slot], &data, sizeof data);
+        if (!stageCoherent[slot]) {
+            VkMappedMemoryRange range{};
+            range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+            range.memory = stageMemory[slot];
+            range.offset = 0;
+            range.size = VK_WHOLE_SIZE;
+            checkVulkanResult(vkFlushMappedMemoryRanges(context.device, 1, &range),
+                              "TonemapEngine: failed to flush look stage memory");
+        }
+        slotStageVersion[slot] = stageVersion;
+        slotStageOn[slot] = (data.flags[0] & look::kLookStageRunMask) != 0u;
+        slotNoTable[slot] = (data.flags[0] & look::kLookStageNoTable) != 0u;
+    }
+
+    // record(): the slot is idle (caller contract), so its copies can be rewritten.
+    void syncSlotLut(uint32_t slot) {
+        if (!updatableUserLut && !lookStageEnabled) return;
+        std::lock_guard<std::mutex> lock(lutMutex);
+        if (updatableUserLut && slotLutVersion[slot] != lutVersion) writeSlotLut(slot);
+        if (lookStageEnabled && !stageBuffers.empty() && slotStageVersion[slot] != stageVersion) writeSlotStage(slot);
+        if (lookStageEnabled && !stageBuffers.empty() && slotTonemapperVersion[slot] != tonemapperVersion)
+            writeSlotTonemapper(slot);
+    }
+
     void createUserLutBuffer() {
         const VkDeviceSize kBytes =
             static_cast<VkDeviceSize>(userLutPayload.rgbaTexels.size()) * sizeof(userLutPayload.rgbaTexels[0]);
@@ -648,14 +841,16 @@ struct TonemapEngine::Impl {
                           "TonemapEngine: failed to create shader module");
         // A specializing engine builds each path's pipeline on first use, so
         // the generic one is only needed for the RAW video entry point.
-        if (!specializeRenderPath || rawVideoInput) pipeline = buildPipeline(0u);
-        if (!specializeRenderPath) {
+        if (!specializeRenderPath || rawVideoInput) pipeline = buildPipeline(0u, 0u);
+        if (!specializeRenderPath && !lookStageEnabled) {
             vkDestroyShaderModule(context.device, shaderModule, context.allocator);
             shaderModule = VK_NULL_HANDLE;
         }
     }
 
-    VkPipeline buildPipeline(uint32_t renderPath) {
+    // variant: bit 0 the per-pixel stage, bit 1 no look table, bit 2 Look LUT off (look engines only).
+    VkPipeline buildPipeline(uint32_t renderPath, uint32_t variant) {
+        const bool lookStage = (variant & 1u) != 0u;
         VkPipelineShaderStageCreateInfo stage{};
 
         stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -665,16 +860,25 @@ struct TonemapEngine::Impl {
         struct {
             VkBool32 combineUser, combineNeutral;
             uint32_t renderPath;
+            uint32_t lookEngine;
+            uint32_t tonemapper;
+            VkBool32 noTable;
+            VkBool32 skipLookLut;
         } choices{gamutConversions.combineUser ? VK_TRUE : VK_FALSE,
-                  gamutConversions.combineNeutral ? VK_TRUE : VK_FALSE, renderPath};
-        static_assert(sizeof(choices) == 3 * sizeof(uint32_t));
-        // RENDER_PATH (id 2) is mapped only when specializing, so a generic
-        // pipeline is created exactly as before.
-        const std::array<VkSpecializationMapEntry, 3> entries{{
-            {0, 0, sizeof(VkBool32)}, {1, sizeof(VkBool32), sizeof(VkBool32)},
-            {2, 2 * sizeof(VkBool32), sizeof(uint32_t)}}};
+                  gamutConversions.combineNeutral ? VK_TRUE : VK_FALSE, renderPath, lookStage ? 2u : 1u,
+                  static_cast<uint32_t>(tonemapper), (variant & 2u) != 0u ? VK_TRUE : VK_FALSE,
+                  (variant & 4u) != 0u ? VK_TRUE : VK_FALSE};
+        static_assert(sizeof(choices) == 7 * sizeof(uint32_t));
+        // RENDER_PATH (id 2) is mapped only when specializing and LOOK_ENGINE (id 3) only for look engines,
+        // so every other pipeline is created exactly as before.
+        std::vector<VkSpecializationMapEntry> entries{{0, 0, sizeof(VkBool32)}, {1, sizeof(VkBool32), sizeof(VkBool32)}};
+        if (renderPath != 0u) entries.push_back({2, 2 * sizeof(VkBool32), sizeof(uint32_t)});
+        if (lookStageEnabled) entries.push_back({3, 3 * sizeof(uint32_t), sizeof(uint32_t)});
+        if (lookStageEnabled) entries.push_back({4, 4 * sizeof(uint32_t), sizeof(uint32_t)});
+        if (lookStageEnabled) entries.push_back({5, 5 * sizeof(uint32_t), sizeof(VkBool32)});
+        if ((variant & 4u) != 0u) entries.push_back({6, 6 * sizeof(uint32_t), sizeof(VkBool32)});
         VkSpecializationInfo specialization{};
-        specialization.mapEntryCount = renderPath != 0u ? 3u : 2u;
+        specialization.mapEntryCount = static_cast<uint32_t>(entries.size());
         specialization.pMapEntries = entries.data();
         specialization.dataSize = sizeof(choices);
         specialization.pData = &choices;
@@ -691,12 +895,18 @@ struct TonemapEngine::Impl {
         return built;
     }
 
-    VkPipeline pipelineFor(const GpuParameters& parameters) {
-        if (!specializeRenderPath) return pipeline;
+    VkPipeline pipelineFor(const GpuParameters& parameters, uint32_t variant) {
+        if (!specializeRenderPath) {
+            if (variant == 0u) return pipeline;
+            if (!variantPipeline[variant]) variantPipeline[variant] = buildPipeline(0u, variant);
+            return variantPipeline[variant];
+        }
         const uint32_t path = renderPathOf(parameters);
-        if (!pathPipelines[path]) pathPipelines[path] = buildPipeline(path);
-        return pathPipelines[path];
+        auto& slot = variant == 0u ? pathPipelines[path] : variantPathPipelines[variant][path];
+        if (!slot) slot = buildPipeline(path, variant);
+        return slot;
     }
+
 
     void createFrameResources() {
         uniformBuffers.resize(frameSlotCount, VK_NULL_HANDLE);
@@ -737,8 +947,7 @@ struct TonemapEngine::Impl {
             VkDescriptorBufferInfo lutDescriptor{neutralLutBuffer, 0,
                                                  sizeof(float) * rawr_neutral_technical::kFloatCount};
             VkDescriptorBufferInfo userLutDescriptor{
-                userLutBuffer, 0,
-                static_cast<VkDeviceSize>(userLutPayload.rgbaTexels.size()) * sizeof(userLutPayload.rgbaTexels[0])};
+                updatableUserLut ? slotLutBuffers[slot] : userLutBuffer, 0, userLutBytes()};
             VkDescriptorImageInfo neutralImage{neutralLutSampler, neutralLutView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             std::array<VkDescriptorImageInfo, lut::kMaxGpuLutStages> userImages{};
             if (userLutTexture) {
@@ -747,7 +956,7 @@ struct TonemapEngine::Impl {
                     userImages[i] = texture.view ? VkDescriptorImageInfo{texture.sampler, texture.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL} : neutralImage;
                 }
             }
-            std::array<VkWriteDescriptorSet, 3> writes{};
+            std::array<VkWriteDescriptorSet, 6> writes{};
 
             writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[0].dstSet = descriptorSets[slot];
@@ -769,7 +978,25 @@ struct TonemapEngine::Impl {
             writes[2].descriptorType = userLutTexture ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             if (userLutTexture) writes[2].pImageInfo = userImages.data();
             else writes[2].pBufferInfo = &userLutDescriptor;
-            vkUpdateDescriptorSets(context.device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
+            uint32_t writeCount = 3;
+            std::array<VkDescriptorBufferInfo, 3> stageDescriptors{};
+            if (!rawVideoInput) {
+                stageDescriptors[0] = {stageBuffers[slot], 0, sizeof(look::LookPixelStageGpu)};
+                stageDescriptors[1] = {stageBuffers[slot], kStageTonemapOffset, kScreenFitBytes};
+                stageDescriptors[2] = {stageBuffers[slot], kStageTonemapOffset + look::kTonemapperPayloadOffset,
+                                       look::kTonemapperGpuBytes - look::kTonemapperPayloadOffset};
+                for (uint32_t i = 0; i < 3; ++i) {
+                    auto& w = writes[3 + i];
+                    w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                    w.dstSet = descriptorSets[slot];
+                    w.dstBinding = 8 + i;
+                    w.descriptorCount = 1;
+                    w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                    w.pBufferInfo = &stageDescriptors[i];
+                }
+                writeCount = 6;
+            }
+            vkUpdateDescriptorSets(context.device, writeCount, writes.data(), 0, nullptr);
         }
     }
 
@@ -860,11 +1087,24 @@ struct TonemapEngine::Impl {
         if (neutralLutBuffer) vkDestroyBuffer(context.device, neutralLutBuffer, context.allocator);
         if (neutralLutMemory) vkFreeMemory(context.device, neutralLutMemory, context.allocator);
         if (userLutBuffer) vkDestroyBuffer(context.device, userLutBuffer, context.allocator);
+        for (size_t i = 0; i < stageBuffers.size(); ++i) {
+            if (stageBuffers[i]) vkDestroyBuffer(context.device, stageBuffers[i], context.allocator);
+            if (stageMemory[i]) vkFreeMemory(context.device, stageMemory[i], context.allocator);  // unmaps
+        }
+        for (size_t i = 0; i < slotLutBuffers.size(); ++i) {
+            if (slotLutBuffers[i]) vkDestroyBuffer(context.device, slotLutBuffers[i], context.allocator);
+            if (slotLutMemory[i]) vkFreeMemory(context.device, slotLutMemory[i], context.allocator);  // unmaps
+        }
         if (userLutMemory) vkFreeMemory(context.device, userLutMemory, context.allocator);
         if (descriptorPool) vkDestroyDescriptorPool(context.device, descriptorPool, context.allocator);
         if (pipeline) vkDestroyPipeline(context.device, pipeline, context.allocator);
         for (VkPipeline built : pathPipelines)
             if (built) vkDestroyPipeline(context.device, built, context.allocator);
+        for (VkPipeline built : variantPipeline)
+            if (built) vkDestroyPipeline(context.device, built, context.allocator);
+        for (const auto& paths : variantPathPipelines)
+            for (VkPipeline built : paths)
+                if (built) vkDestroyPipeline(context.device, built, context.allocator);
         if (shaderModule) vkDestroyShaderModule(context.device, shaderModule, context.allocator);
         if (pipelineLayout) vkDestroyPipelineLayout(context.device, pipelineLayout, context.allocator);
         if (descriptorSetLayout) vkDestroyDescriptorSetLayout(context.device, descriptorSetLayout, context.allocator);
@@ -897,6 +1137,24 @@ bool TonemapEngine::validateCreateInfo(const TonemapCreateInfo& createInfo, cons
         return fail("TonemapEngine: frame-slot/workgroup configuration is invalid");
     if (createInfo.userLutTexture && !createInfo.neutralLutTexture)
         return fail("TonemapEngine: user texture backend requires neutral texture backend");
+    if (createInfo.updatableUserLut && (createInfo.userLutTexture || !createInfo.lutChain))
+        return fail("TonemapEngine: updatable user LUT needs the buffer backend and a LUT chain");
+    if (createInfo.lookStage && (createInfo.rawVideoInput || !createInfo.lutChain ||
+        createInfo.lutChain->placement != lut::LutPlacement::RenderTransform ||
+        createInfo.lutChain->inputSpace.transfer != color::TransferFunction::DaVinciIntermediate ||
+        createInfo.lutChain->inputSpace.gamut != color::Gamut::DaVinciWideGamut))
+        return fail("TonemapEngine: look stage needs a DWG / DI render-transform LUT chain (not RAW video)");
+    if ((createInfo.tonemapper != look::Tonemapper::None || createInfo.lookLut || createInfo.tonemapperData) &&
+        !createInfo.lookStage)
+        return fail("TonemapEngine: a look tonemap or Look LUT needs a look engine (lookStage)");
+    if (static_cast<uint32_t>(createInfo.tonemapper) > 4u)
+        return fail("TonemapEngine: unknown look tonemap");
+    if (createInfo.tonemapperData && createInfo.tonemapperData->size() != look::kTonemapperGpuBytes)
+        return fail("TonemapEngine: look tonemap data must be look::packTonemapper's image");
+    if (createInfo.tonemapper != look::Tonemapper::None && !createInfo.tonemapperData)
+        return fail("TonemapEngine: a look tonemap needs its data");
+    if (createInfo.lookLut && createInfo.lutChain->stages.size() < 2)
+        return fail("TonemapEngine: a Look LUT is the last stage after the look table");
     if (createInfo.userLutTexture) {
         VkPhysicalDeviceProperties properties{};
         vkGetPhysicalDeviceProperties(createInfo.context.physicalDevice, &properties);
@@ -987,11 +1245,31 @@ void TonemapEngine::record(const TonemapRecordInfo& recordInfo) {
         recordInfo.monitor.height != (recordInfo.output.height + 1u) / 2u))
         throw std::invalid_argument("TonemapEngine: invalid linear video monitor");
 
-    const GpuParameters parameters =
+    GpuParameters parameters =
         buildGpuParameters(recordInfo.params, recordInfo.cameraToWorkingColumnMajor3x3,
                            recordInfo.output.width, recordInfo.output.height,
                            recordInfo.input.width, recordInfo.input.height,
                            impl_->rendererConfig, impl_->userLutPayload, impl_->gamutConversions);
+    impl_->syncSlotLut(recordInfo.frameSlot);
+    parameters.lookConfig[0] = impl_->userLutPayload.stageCount - (impl_->lookLut ? 1u : 0u);
+    parameters.lookConfig[1] = impl_->lookLut ? 1u : 0u;
+    // Look engine pipeline variant: bit 0 the per-pixel stage, bit 1 no look table (see Impl::buildPipeline).
+    const uint32_t variant = impl_->lookStageEnabled ? (impl_->slotStageOn[recordInfo.frameSlot] ? 1u : 0u) |
+                                                           (impl_->slotNoTable[recordInfo.frameSlot] ? 2u : 0u)
+                                                     : 0u;
+    // The Look LUT left out of this dispatch (TonemapRecordInfo::skipLookLut): the picture before the Look LUT.
+    const uint32_t variantOut = (impl_->lookStageEnabled && impl_->lookLut && recordInfo.skipLookLut) ? variant | 4u : variant;
+    if (impl_->lookStageEnabled) {
+        // The look engine has no tone sliders (its look, tonemap and the controls over them replace them).
+        parameters.toneControls[0] = 0.0f;       // Contrast
+        parameters.toneControls[1] = 0.0f;       // Highlights
+        parameters.toneControls[2] = 0.0f;       // Blacks
+        parameters.toneControls[3] = 0.0f;       // Whites
+        parameters.renderingConfig[2] = 0.0f;    // Shadows
+        parameters.renderingConfig[3] = 0.0f;    // Midtones
+        parameters.exposureSaturation[2] = 0.0f; // Saturation
+        parameters.vibranceControls[0] = 0.0f;   // Vibrance
+    }
     impl_->uploadParameters(recordInfo.frameSlot, parameters);
 
     VkDescriptorImageInfo inputDescriptor{};
@@ -1029,7 +1307,7 @@ void TonemapEngine::record(const TonemapRecordInfo& recordInfo) {
     }
     vkUpdateDescriptorSets(impl_->context.device, impl_->videoMonitorOutput ? 3u : 2u, writes.data(), 0, nullptr);
 
-    vkCmdBindPipeline(recordInfo.commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, impl_->pipelineFor(parameters));
+    vkCmdBindPipeline(recordInfo.commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, impl_->pipelineFor(parameters, variantOut));
     const VkDescriptorSet descriptorSet = impl_->descriptorSets[recordInfo.frameSlot];
     vkCmdBindDescriptorSets(recordInfo.commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, impl_->pipelineLayout, 0, 1,
                             &descriptorSet, 0, nullptr);
@@ -1078,6 +1356,7 @@ void TonemapEngine::recordRaw(const TonemapRawRecordInfo& r) {
         buildGpuParameters(r.params, r.cameraToWorkingColumnMajor3x3,
                            r.output.width, r.output.height, r.output.width, r.output.height,
                            impl_->rendererConfig, impl_->userLutPayload, impl_->gamutConversions);
+    impl_->syncSlotLut(r.frameSlot);
     impl_->uploadParameters(r.frameSlot, parameters);
 
     VkDescriptorImageInfo rawImage{VK_NULL_HANDLE, r.raw.rawImageView, VK_IMAGE_LAYOUT_GENERAL};
@@ -1136,10 +1415,49 @@ void TonemapEngine::recordRaw(const TonemapRawRecordInfo& r) {
     vkCmdDispatch(r.commandBuffer, (r.output.width + 7u) / 8u, (r.output.height + 7u) / 8u, 1);
 }
 
+bool TonemapEngine::updateUserLut(const lut::LutChain& chain) {
+    if (!impl_->updatableUserLut) return false;
+    lut::LutGpuPayload next = lut::packGpuPayload(&chain);
+    const auto& cur = impl_->userLutPayload;  // layout fields never change after creation
+    if (next.enabled != cur.enabled || next.stageCount != cur.stageCount || !(next.inputSpace == cur.inputSpace) ||
+        !(next.outputSpace == cur.outputSpace) || next.placement != cur.placement ||
+        next.afterAction != cur.afterAction || next.intensity != cur.intensity ||
+        next.rgbaTexels.size() != cur.rgbaTexels.size())
+        return false;
+    for (uint32_t i = 0; i < next.stageCount; ++i) {
+        const auto& a = next.stages[i];
+        const auto& b = cur.stages[i];
+        if (a.texelOffset != b.texelOffset || a.size != b.size || a.domainMin != b.domainMin ||
+            a.domainMax != b.domainMax)
+            return false;
+    }
+    std::lock_guard<std::mutex> lock(impl_->lutMutex);
+    impl_->userLutPayload.rgbaTexels.swap(next.rgbaTexels);
+    ++impl_->lutVersion;
+    return true;
+}
+
+bool TonemapEngine::updateLookStage(const look::LookPixelStageGpu& stage) {
+    if (!impl_->lookStageEnabled) return false;
+    std::lock_guard<std::mutex> lock(impl_->lutMutex);
+    impl_->lookStageData = stage;
+    ++impl_->stageVersion;
+    return true;
+}
+
+bool TonemapEngine::updateTonemapper(const std::vector<std::byte>& data) {
+    if (!impl_->lookStageEnabled || data.size() != look::kTonemapperGpuBytes) return false;
+    std::lock_guard<std::mutex> lock(impl_->lutMutex);
+    impl_->tonemapperData = data;
+    ++impl_->tonemapperVersion;
+    return true;
+}
+
 const TonemapConfig& TonemapEngine::config() const noexcept { return impl_->rendererConfig; }
 
 std::optional<GradeTapBlock> TonemapEngine::gradeTapBlock(const TonemapParams& p) const noexcept {
     if (p.renderTransform == RenderTransform::AgX || p.renderTransform == RenderTransform::Log) return std::nullopt;
+    if (impl_->lookStageEnabled) return std::nullopt;  // no tone sliders in the look engine
     if (p.contrast == 0.0f && p.highlightBiasEV == 0.0f && p.shadowLiftEV == 0.0f && p.midtoneLiftEV == 0.0f &&
         p.saturation == 0.0f && p.vibrance == 0.0f)
         return std::nullopt;
@@ -1169,6 +1487,8 @@ std::optional<GradeTapBlock> TonemapEngine::gradeTapBlock(const TonemapParams& p
                          // Transfer id + 16 * grade parameter set (grade.glsl: NTRL 0, LUT 1, direct 2).
                          static_cast<float>(static_cast<uint32_t>(transfer) + 16u * gradeSet)};
 }
+bool TonemapEngine::lookLutActive() const noexcept { return impl_->lookStageEnabled && impl_->lookLut; }
 uint32_t TonemapEngine::maxFramesInFlight() const noexcept { return impl_->frameSlotCount; }
+bool TonemapEngine::lookEngine() const noexcept { return impl_->lookStageEnabled; }
 
 }  // namespace tonemap

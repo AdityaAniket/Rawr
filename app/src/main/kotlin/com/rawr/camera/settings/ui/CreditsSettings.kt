@@ -48,21 +48,26 @@ private val creditGroups = listOf(
     CreditGroup(
         "CODE AND PROFILES",
         listOf(
-            "Steve" to "HDR+ Bracketed (reworked), Dynamic Range Local, shutter sound rule, Voice Shutter, Watch Remote",
-            "apos-fandango (Rawr X14U)" to "Grip USB reading, gyro stabilisation and other parts from Rawr X14U",
-            "the-marox" to "Xiaomi 15 support, Gyroflow gyro log",
+            "Steve" to "HDR+ Bracketed (reworked), Dynamic Range Local, shutter sound rule, Voice Shutter, Watch Remote, the tele's aperture and focal length in EXIF",
+            "apos-fandango (Rawr X14U)" to "Grip USB reading, gyro stabilisation, AF-L hold, NIGHT, LONG, PANO and STAR TRAILS, the stacker and BRACKET's HDR merge, burst and bracketing, METER Spot, the Ultra HDR zoom fix",
+            "the-marox" to "Xiaomi 15 support, Gyroflow gyro log, the video encoder prepared while framing",
+            "mikebilly" to "The rebuilt gyro video stabilisation (PR #18)",
             "Anton Tretiakov" to "LOFIC (specification and root module), the tele's optical zoom keys",
             "Alessio" to "23mm DCG4 lens profile for the 15 Ultra",
             "Unspektrawesome" to "Lens profile values for the 50 MP modes",
             "Jed Smith" to "OpenDRT, the HDR rendering of the HLG ODRT and PQ ODRT video profiles",
-            "Flabbjaxaren (Klipp)" to "Klipp's Kotlin port of OpenDRT, the base of the HDR shader"
+            "Flabbjaxaren (Klipp)" to "Klipp's Kotlin port of OpenDRT, the base of the HDR shader",
+            "Andrea Volpato (spektrafilm)" to "The film model behind FILM",
+            "Felix Jablonka (FLX Film Lab)" to "The Konica, Agfa, Kodachrome 25 and black-and-white film profiles and papers (CC BY-SA 4.0)"
         )
     ),
     CreditGroup(
         "IDEAS",
         listOf(
             "Tadi Channel (Telegram)" to "The Multi-lens camera (t.me/TadiBlog/1130)",
-            "Google android/camera-samples" to "The multi-camera sample behind the Multi-lens camera"
+            "Google android/camera-samples" to "The multi-camera sample behind the Multi-lens camera",
+            "Oleg Seknin" to "BRACKET's centre and live preview",
+            "iG0Lka" to "The Minimal layout and MEM"
         )
     ),
     CreditGroup(
@@ -73,7 +78,9 @@ private val creditGroups = listOf(
         "REQUESTS, REPORTS AND TESTS",
         listOf(
             "柴芜" to "", "KavasCr" to "", "Psychofedex" to "", "iG0Lka" to "", "rayfon" to "", "dvrn.drmz" to "",
-            "rifandaadam" to "", "NaveenRayala" to ""
+            "rifandaadam" to "", "NaveenRayala" to "", "Internet Explorer" to "", "Lynette" to "",
+            "Aleksander Szymczak" to "", "Matt" to "", "Tom" to "", "Galițchi Cezar" to "", "Faisal Arnob" to "",
+            "itzdfplayer" to "", "Solarvors" to "", "Oleg I" to "", "QualityDoesMatter" to ""
         )
     ),
     CreditGroup("OPEN SOURCE", listOf("" to "The libraries Rawr uses are listed under Open-source licenses"))

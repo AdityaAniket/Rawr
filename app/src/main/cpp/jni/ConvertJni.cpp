@@ -1,5 +1,6 @@
 // JNI for the renderer's DNG library: probe, RAW thumbnail and DNG-to-DNG
 // conversion. Paths may be /proc/self/fd/N for content URIs.
+#include <cmath>
 #include <jni.h>
 
 #include <atomic>
@@ -8,6 +9,7 @@
 #include <string>
 
 #include "convert/DngConverter.h"
+#include "color/DcpProfile.h"
 #include "convert/DngProbe.h"
 
 namespace {
@@ -71,6 +73,40 @@ Java_com_rawr_camera_renderer_library_ConvertNative_thumbnail(JNIEnv* e, jobject
     for (size_t i = 0; i < size_t(w) * h; ++i)
         out[2 + i] = jint(0xff000000u | (uint32_t(rgb[i * 3]) << 16) | (uint32_t(rgb[i * 3 + 1]) << 8) | rgb[i * 3 + 2]);
     e->ReleaseIntArrayElements(result, out, 0);
+    return result;
+}
+
+// Histogram of the scene's luminance in quarter-stop bins from -10 to +8 stops around mid-grey (72 bins), or null.
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_rawr_camera_renderer_library_ConvertNative_sceneHistogram(JNIEnv* e, jobject, jstring path, jint maxSide) {
+    uint32_t w = 0, h = 0;
+    std::vector<float> luma;
+    const auto rgb = rawrcam::convert::thumbnailDng(str(e, path), uint32_t(maxSide), &w, &h, &luma);
+    if (rgb.empty() || luma.empty()) return nullptr;
+    constexpr int kBins = 72;
+    std::vector<jint> bins(kBins, 0);
+    for (float y : luma) {
+        if (!(y > 0.0f)) continue;
+        const float stops = std::log2(y / 0.18f);
+        const int bin = int(std::floor((stops + 10.0f) * 4.0f));
+        if (bin >= 0 && bin < kBins) ++bins[size_t(bin)];
+    }
+    jintArray result = e->NewIntArray(kBins);
+    if (!result) return nullptr;
+    e->SetIntArrayRegion(result, 0, kBins, bins.data());
+    return result;
+}
+
+// The tone curve of the camera profile embedded in a DNG, (x, y) pairs in [0, 1]; null when it has none (the render then
+// uses Adobe's default curve).
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_com_rawr_camera_renderer_library_ConvertNative_dcpToneCurve(JNIEnv* e, jobject, jstring path) {
+    const auto profile = rawrcam::color::loadEmbeddedDcp(str(e, path));
+    if (!profile || profile->toneCurve.size() < 4) return nullptr;
+    const jsize n = jsize(profile->toneCurve.size());
+    jfloatArray result = e->NewFloatArray(n);
+    if (!result) return nullptr;
+    e->SetFloatArrayRegion(result, 0, n, profile->toneCurve.data());
     return result;
 }
 

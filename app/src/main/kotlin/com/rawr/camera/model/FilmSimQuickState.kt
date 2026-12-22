@@ -34,7 +34,9 @@ data class FilmSimQuickDiscrete(
 data class FilmSimQuickFlag(
     val key: String,
     val shortLabel: String,
-    val enabled: Boolean
+    val enabled: Boolean,
+    /** What a reset puts it back to; null when it has no such value. */
+    val defaultEnabled: Boolean? = null
 )
 
 sealed interface FilmStripItem {

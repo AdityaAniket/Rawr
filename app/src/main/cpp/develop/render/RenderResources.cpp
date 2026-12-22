@@ -22,6 +22,8 @@
 #include <gainmap.h>
 #include <gainmap_blur.h>
 #include <gainmap_plain.h>
+#include <gainmap_tonemap.h>
+#include <gainmap_tonemap_plain.h>
 #include <tonemap.h>
 
 #include <algorithm>
@@ -180,6 +182,10 @@ void RenderResources::createPixels(const RenderedStillContext& rendered) {
             gci.shaderSpirvBytes = gainmap_spv_size;
             gci.plainShaderSpirv = reinterpret_cast<const uint32_t*>(gainmap_plain_spv);
             gci.plainShaderSpirvBytes = gainmap_plain_spv_size;
+            gci.tonemapShaderSpirv = reinterpret_cast<const uint32_t*>(gainmap_tonemap_spv);
+            gci.tonemapShaderSpirvBytes = gainmap_tonemap_spv_size;
+            gci.tonemapPlainShaderSpirv = reinterpret_cast<const uint32_t*>(gainmap_tonemap_plain_spv);
+            gci.tonemapPlainShaderSpirvBytes = gainmap_tonemap_plain_spv_size;
             gci.blurShaderSpirv = reinterpret_cast<const uint32_t*>(gainmap_blur_spv);
             gci.blurShaderSpirvBytes = gainmap_blur_spv_size;
             gci.maxFramesInFlight = 1;
@@ -189,8 +195,9 @@ void RenderResources::createPixels(const RenderedStillContext& rendered) {
     }
 }
 bool RenderResources::ToneKey::operator==(const ToneKey& other) const noexcept {
-    return std::tie(profile, lutId, strength, png16, device) ==
-           std::tie(other.profile, other.lutId, other.strength, other.png16, other.device);
+    return std::tie(profile, lutId, strength, png16, lookEngine, lookLutId, tonemapper, device) ==
+           std::tie(other.profile, other.lutId, other.strength, other.png16, other.lookEngine, other.lookLutId,
+                    other.tonemapper, other.device);
 }
 bool RenderResources::PostDemosaicKey::operator==(const PostDemosaicKey& other) const noexcept {
     return std::tie(width, height, fccSteps, normalized, edgeSigma, chromaBound, defringe, defringeEdge, defringeLuma,
@@ -198,23 +205,42 @@ bool RenderResources::PostDemosaicKey::operator==(const PostDemosaicKey& other) 
                                         other.chromaBound, other.defringe, other.defringeEdge, other.defringeLuma,
                                         other.device);
 }
+// The gain map's look tap: the look table alone (LookPixelStage.h packLookTap).
+void RenderResources::bakeLookTap() {
+    // Stills: the tap follows the exact look, whose colour equalizer runs per pixel (packPixelStage).
+    lookTable_ = tonemap::look::bakeLook(rawrcam::tonemap_integration::decodeLook(lookTapSpec_, true).look,
+                                         kGainmapLookTableSize, rawrcam::tonemap_integration::kLookBakeThreads);
+}
 double RenderResources::prepareEngines(const RenderedStillContext& rendered) {
     const auto engineBuildBegin = std::chrono::steady_clock::now();
     // Persistent engines (Settings > Experimental > Persistent Engine):
     // rebuild only on key mismatch, build-then-swap so a failed build
     // keeps the previous engine. Without persistence both are null
     // here and always rebuild — identical to the old behavior.
-    const ToneKey toneKey{rendered.colorRenderProfile, rendered.importedLutProfileId, rendered.lutStrength, rendered.png16, device_};
+    const auto effectiveLook = rendered.effectiveLook();
+    const auto* look = effectiveLook ? &*effectiveLook : nullptr;
+    const ToneKey toneKey{rendered.colorRenderProfile,
+                          rendered.importedLutProfileId,
+                          rendered.lutStrength,
+                          rendered.png16,
+                          look != nullptr,
+                          look ? look->lookLutId : std::string(),
+                          look ? static_cast<uint32_t>(rawrcam::tonemap_integration::decodeLook(*look).tonemapper.kind) : 0u,
+                          device_};
     const bool tonemapMatch = rendered.linearDngOnly || (tonemap_ && toneKey_ == toneKey);
     if (!tonemapMatch) {
         // The render LUT is only consumed when the engine is built
         // (baked into it), so a reused engine skips the file load
         // (~350 ms per shot on device).
         auto renderLut = rawrcam::tonemap_integration::loadRenderTransformLut(rendered.colorRenderProfile, filesDir_,
-                                                                              rendered.importedLutProfileId);
+                                                                              rendered.importedLutProfileId,
+                                                                              look, /*exactEqualizer=*/true);
         emit("COLOR_RENDER_PROFILE requestId=" + std::to_string(rendered.requestId) +
              " profile=" + rawrcam::tonemap_integration::colorRenderProfileName(rendered.colorRenderProfile) +
-             " lutStages=" + std::to_string(renderLut ? renderLut->stages.size() : 0));
+             " lutStages=" + std::to_string(renderLut ? renderLut->chain.stages.size() : 0) +
+             " lookEngine=" + (look ? "1" : "0") + " tonemapper=" +
+             std::to_string(renderLut ? static_cast<int>(renderLut->tonemapper) : 0) +
+             " lookLut=" + (renderLut && renderLut->hasLookLut() ? "1" : "0"));
         tonemap::TonemapCreateInfo tci{};
         tci.context.physicalDevice = physicalDevice_;
         tci.context.device = device_;
@@ -227,11 +253,34 @@ double RenderResources::prepareEngines(const RenderedStillContext& rendered) {
     // One pipeline per render path, built on its first use: the unused paths cost ~2x (Adreno 840).
     tci.specializeRenderPath = true;
         tci.maxFramesInFlight = 1;
-        if (renderLut) renderLut->intensity = rendered.lutStrength;
-        tci.lutChain = renderLut ? &*renderLut : nullptr;
+        if (renderLut) renderLut->chain.intensity = renderLut->base.intensity = rendered.lutStrength;
+        tci.lutChain = renderLut ? &renderLut->chain : nullptr;
+        rawrcam::tonemap_integration::applyLookEngine(renderLut ? &*renderLut : nullptr, tci);
         auto fresh = std::make_unique<tonemap::TonemapEngine>(tci);
+        lookSync_.reset();
         tonemap_ = std::move(fresh);
+        lookTable_.reset();
+        lookStage_.reset();
+        if (renderLut && renderLut->lookStage) {
+            lookSync_ = std::make_unique<rawrcam::tonemap_integration::LookEngineSync>(
+                *tonemap_, *renderLut, rawrcam::tonemap_integration::LookEngineSync::Mode::Inline,
+                [this](const std::string& line) { emit(line); });
+            // The HDR tap always samples the look table, so it takes the table form of the stage, not the engine's
+            // (which leaves the table out for looks without colour balance and curves).
+            lookStage_ = tonemap::look::packPixelStage(rawrcam::tonemap_integration::decodeLook(renderLut->spec, true).look);
+            lookTapSpec_ = renderLut->spec;
+            bakeLookTap();
+        }
         toneKey_ = toneKey;
+    }
+    // A reused look engine takes this still's look (no-op when unchanged), and the gain map's look tap follows.
+    if (lookSync_ && look) {
+        lookSync_->sync(*look);
+        if (!rawrcam::tonemap_integration::sameLookTable(*look, lookTapSpec_)) {
+            lookTapSpec_ = *look;
+            lookStage_ = tonemap::look::packPixelStage(rawrcam::tonemap_integration::decodeLook(*look, true).look);
+            bakeLookTap();
+        }
     }
     const std::uint32_t fccSteps = std::clamp(rendered.fccSteps, 1u, 8u);
     const float fccEdgeSigma =
@@ -272,6 +321,13 @@ void RenderResources::ensureLocalTone() {
         rawr::vk::GpuContext{physicalDevice_, device_, queueFamily_}, 1u);
     localToneDevice_ = device_;
 }
+void RenderResources::ensureDynamicRange() {
+    if (dynamicRange_ && dynamicRange_->device() == device_) return;
+    // A device change means the old one is gone; the caller has no work in flight.
+    dynamicRange_.reset();
+    dynamicRange_ = std::make_unique<DynamicRangeStage>(rawr::vk::GpuContext{physicalDevice_, device_, queueFamily_}, 1u,
+                                                        diagnostic_);
+}
 void RenderResources::ensureCaptureSharpening() {
     if (captureSharpening_ && captureSharpeningDevice_ == device_) return;
     // A device change means the old one is gone; the caller has no work in flight.
@@ -279,6 +335,15 @@ void RenderResources::ensureCaptureSharpening() {
     captureSharpening_ = std::make_unique<rawr::capsharp::CaptureSharpening>(
         rawr::vk::GpuContext{physicalDevice_, device_, queueFamily_});
     captureSharpeningDevice_ = device_;
+}
+void RenderResources::ensureFineDetail() {
+    if (fineDetail_ && noiseProbe_ && fineDetailDevice_ == device_) return;
+    // A device change means the old one is gone; the caller has no work in flight.
+    fineDetail_.reset();
+    noiseProbe_.reset();
+    fineDetail_ = std::make_unique<rawr::capsharp::FineDetail>(rawr::vk::GpuContext{physicalDevice_, device_, queueFamily_});
+    noiseProbe_ = std::make_unique<rawr::post::StillNoiseProbe>(physicalDevice_, device_);
+    fineDetailDevice_ = device_;
 }
 void RenderResources::closeFilmAssets() noexcept {
     if (filmAssets_.hanatos) {
@@ -541,12 +606,17 @@ void RenderResources::releaseCompletedProcessing() {
     // writer only needs mapped output bytes, not these GPU scratch arenas.
     // Renderer sessions explicitly requesting engine persistence retain them.
     if (enginePersistenceEnabled_.load(std::memory_order_relaxed)) return;
+    lookSync_.reset();
     tonemap_.reset();
     postDemosaic_.reset();
     localTone_.reset();
     localToneDevice_ = VK_NULL_HANDLE;
+    dynamicRange_.reset();
     captureSharpening_.reset();
     captureSharpeningDevice_ = VK_NULL_HANDLE;
+    fineDetail_.reset();
+    noiseProbe_.reset();
+    fineDetailDevice_ = VK_NULL_HANDLE;
     dcpStage_.reset();
     rawrcam::vulkan::destroyOwnedImage(device_, glowGain_);
 }
@@ -557,14 +627,21 @@ void RenderResources::releasePixels() noexcept {
     // match keys in start()/ensureFilm; only pixel-holding resources below
     // are always freed.
     if (!enginePersistenceEnabled_.load(std::memory_order_relaxed)) {
+        lookSync_.reset();
         tonemap_.reset();
         postDemosaic_.reset();
         localTone_.reset();
         localToneDevice_ = VK_NULL_HANDLE;
+        dynamicRange_.reset();
         captureSharpening_.reset();
         captureSharpeningDevice_ = VK_NULL_HANDLE;
+        fineDetail_.reset();
+        noiseProbe_.reset();
+        fineDetailDevice_ = VK_NULL_HANDLE;
     }
+    if (dynamicRange_) dynamicRange_->releaseScratch();
     if (captureSharpening_) captureSharpening_->releaseScratch();
+    if (fineDetail_) fineDetail_->releaseScratch();
     if (device_) {
         if (mapped_ && readbackMemory_) vkUnmapMemory(device_, readbackMemory_);
         mapped_ = nullptr;
@@ -625,9 +702,14 @@ void RenderResources::reset() noexcept {
     // below (destroyResources keeps it alive under persistence).
     localTone_.reset();
     localToneDevice_ = VK_NULL_HANDLE;
+    dynamicRange_.reset();
     captureSharpening_.reset();
     captureSharpeningDevice_ = VK_NULL_HANDLE;
+    fineDetail_.reset();
+    noiseProbe_.reset();
+    fineDetailDevice_ = VK_NULL_HANDLE;
     releasePixels();
+    lookSync_.reset();
     tonemap_.reset();
     postDemosaic_.reset();
     destroyFilm();

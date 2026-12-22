@@ -1,0 +1,36 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Clipped box mean (radius r) of the guided-filter coefficients: the Fast Guided Filter's (a, b) on the
+// small copy. Written over the small copy (no longer needed). Column strips with running sums.
+layout(local_size_x = 64) in;
+#include "dhz_common.glsl"
+
+const int STRIP = 32;
+int x, r;
+
+vec4 hsum(int y) {
+    vec4 s = vec4(0.0);
+    uint n = pc.lw * pc.lh;
+    for (int k = max(x - r, 0); k <= min(x + r, int(pc.lw) - 1); ++k) s += V[n + uint(y) * pc.lw + uint(k)];
+    return s;
+}
+
+void main() {
+    x = int(gl_GlobalInvocationID.x);
+    int y0 = int(gl_GlobalInvocationID.y) * STRIP;
+    if (x >= int(pc.lw) || y0 >= int(pc.lh)) return;
+    r = int(pc.radius);
+    int h = int(pc.lh);
+    vec4 acc = vec4(0.0);
+    for (int y = max(y0 - r, 0); y <= min(y0 + r, h - 1); ++y) acc += hsum(y);
+    float cx = float(min(x + r, int(pc.lw) - 1) - max(x - r, 0) + 1);
+    for (int k = 0; k < STRIP; ++k) {
+        int y = y0 + k;
+        if (y >= h) break;
+        if (k > 0) {
+            if (y + r < h) acc += hsum(y + r);
+            if (y - r - 1 >= 0) acc -= hsum(y - r - 1);
+        }
+        V[uint(y) * pc.lw + uint(x)] = acc / (cx * float(min(y + r, h - 1) - max(y - r, 0) + 1));
+    }
+}

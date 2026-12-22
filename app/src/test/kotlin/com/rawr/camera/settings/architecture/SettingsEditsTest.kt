@@ -2,6 +2,7 @@ package com.rawr.camera.settings.architecture
 
 import com.rawr.camera.model.ToneParameter
 import com.rawr.camera.model.withToneParameter
+import com.rawr.camera.model.RenderProfileSelection
 import com.rawr.camera.settings.model.*
 import kotlin.test.*
 
@@ -117,5 +118,110 @@ class AgxLookReducerTest {
         assertNull(deleted.videoAgxLookId)
         assertEquals(updated.values.activeAgxValues(), deleted.activeAgxValues())
         assertEquals(look.base.defaults, deleted.activeAgxDefaults())
+    }
+}
+
+class LookDraftTest {
+    private val defaults = SettingsCatalog.initialState().values
+    private val factory = FilmFactoryPresets.all.let { it[0].id to it[1].id }
+
+    private fun SettingsValues.grain(v: Float) = withFilmNumeric(SetFilmSimNumericValue(FilmSimNumericParameter.GrainAmount, v))
+
+    @Test fun filmEditSurvivesSwitchingAwayAndBack() {
+        val (a, b) = factory
+        val onA = defaults.withFilmPreset(a)
+        val edited = onA.grain(0.9f)
+        val onB = edited.withFilmPreset(b)
+        assertEquals(FilmFactoryPresets.all[1].look, onB.filmSimLook)
+        val back = onB.withFilmPreset(a)
+        assertEquals(0.9f, back.filmSimLook.grainAmount)
+        assertTrue(back.isFilmPresetModified())
+        assertTrue(back.filmDrafts.isEmpty())
+    }
+
+    @Test fun filmRevertAndUntouchedSwitchLeaveNoDraft() {
+        val (a, b) = factory
+        val onB = defaults.withFilmPreset(a).withFilmPreset(b)
+        assertTrue(onB.filmDrafts.isEmpty())
+        val reverted = defaults.withFilmPreset(a).grain(0.9f).withFilmPreset(a)
+        assertFalse(reverted.isFilmPresetModified())
+        assertTrue(reverted.filmDrafts.isEmpty())
+    }
+
+    @Test fun deletingAFilmPresetDropsItsDraft() {
+        val saved = reduceFilmSettings(SettingsCatalog.initialState().let { it.withValues(it.values.withFilmPreset(factory.first).grain(0.8f)) }, SaveFilmPreset("Mine"))
+        val mine = saved.values.selectedFilmPresetId!!
+        val away = saved.values.grain(0.5f).withFilmPreset(factory.second)
+        assertEquals(0.5f, away.filmDrafts.getValue(mine).grainAmount)
+        val deleted = reduceFilmSettings(saved.withValues(away), DeleteFilmPreset(mine)).values
+        assertTrue(deleted.filmDrafts.isEmpty())
+    }
+
+    @Test fun savingAndUpdatingFilmPresetsFromTheLiveEditStillWork() {
+        val start = SettingsCatalog.initialState().let { it.withValues(it.values.withFilmPreset(factory.first).grain(0.8f)) }
+        val saved = reduceFilmSettings(start, SaveFilmPreset("Mine"))
+        val mine = saved.values.filmPresets.single()
+        assertEquals(0.8f, mine.look.grainAmount)
+        assertFalse(saved.values.isFilmPresetModified())
+        val edited = saved.withValues(saved.values.grain(0.4f).withFilmPreset(factory.second).withFilmPreset(mine.id))
+        assertTrue(edited.values.isFilmPresetModified())
+        val updated = reduceFilmSettings(edited, UpdateFilmPreset(mine.id)).values
+        assertEquals(0.4f, updated.filmPresets.single().look.grainAmount)
+        assertFalse(updated.isFilmPresetModified())
+        assertTrue(updated.filmDrafts.isEmpty())
+    }
+
+    private val agx = SettingsCatalog.initialState().let {
+        it.copy(values = it.values.copy(colorRenderProfile = ColorRenderProfile.AgX, agxPreset = AgxPreset.Smooth))
+    }
+
+    @Test fun savedAgxLookDraftSurvivesSwitchingBetweenLooksOfOneBase() {
+        val one = reduceAgxLooks(agx.withValues(agx.values.withAgxValue(AgxParameter.Contrast, 2f)), SaveAgxLook("One"))
+        val a = one.values.agxLooks.single()
+        val two = reduceAgxLooks(one.withValues(one.values.withAgxLook(a.base, null).withAgxValue(AgxParameter.Contrast, 3f)), SaveAgxLook("Two"))
+        val b = two.values.agxLooks.single { it.id != a.id }
+        var v = two.values.withRenderProfile(RenderProfileSelection.SavedAgx(a.id))
+        assertEquals(2f, v.activeAgxValues().valueOf(AgxParameter.Contrast))
+        v = v.withAgxValue(AgxParameter.Contrast, 2.6f)
+        v = v.withRenderProfile(RenderProfileSelection.SavedAgx(b.id))
+        assertEquals(3f, v.activeAgxValues().valueOf(AgxParameter.Contrast))
+        assertFalse(v.isAgxModified())
+        v = v.withRenderProfile(RenderProfileSelection.SavedAgx(a.id))
+        assertEquals(2.6f, v.activeAgxValues().valueOf(AgxParameter.Contrast))
+        assertTrue(v.isAgxModified())
+        assertEquals(a, v.selectedAgxLook())
+    }
+
+    @Test fun builtInEditSurvivesSelectingASavedLookOnTheSameBase() {
+        val saved = reduceAgxLooks(agx.withValues(agx.values.withAgxValue(AgxParameter.Contrast, 2f)), SaveAgxLook("Mine"))
+        val look = saved.values.agxLooks.single()
+        var v = saved.values.withRenderProfile(RenderProfileSelection.Agx(look.base)).withAgxValue(AgxParameter.Contrast, 1.5f)
+        v = v.withRenderProfile(RenderProfileSelection.SavedAgx(look.id))
+        assertEquals(2f, v.activeAgxValues().valueOf(AgxParameter.Contrast))
+        v = v.withRenderProfile(RenderProfileSelection.Agx(look.base))
+        assertEquals(1.5f, v.activeAgxValues().valueOf(AgxParameter.Contrast))
+        assertNull(v.selectedAgxLook())
+    }
+
+    @Test fun reselectingTheActiveSavedLookReverts_andBuiltInReselectKeepsEdits() {
+        val saved = reduceAgxLooks(agx.withValues(agx.values.withAgxValue(AgxParameter.Contrast, 2f)), SaveAgxLook("Mine"))
+        val look = saved.values.agxLooks.single()
+        val edited = saved.values.withAgxValue(AgxParameter.Contrast, 2.5f)
+        assertFalse(edited.withRenderProfile(RenderProfileSelection.SavedAgx(look.id)).isAgxModified())
+        val builtIn = saved.values.withRenderProfile(RenderProfileSelection.Agx(look.base)).withAgxValue(AgxParameter.Contrast, 1.2f)
+        assertEquals(1.2f, builtIn.withRenderProfile(RenderProfileSelection.Agx(look.base)).activeAgxValues().valueOf(AgxParameter.Contrast))
+    }
+
+    @Test fun savingOrUpdatingClearsTheDraftAndDeletingDropsIt() {
+        val saved = reduceAgxLooks(agx.withValues(agx.values.withAgxValue(AgxParameter.Contrast, 2f)), SaveAgxLook("Mine"))
+        val look = saved.values.agxLooks.single()
+        val away = saved.values.withAgxValue(AgxParameter.Contrast, 2.5f).withRenderProfile(RenderProfileSelection.Agx(look.base))
+        assertEquals(2.5f, away.agxDrafts.getValue(look.id).valueOf(AgxParameter.Contrast))
+        val deleted = reduceAgxLooks(saved.withValues(away), DeleteAgxLook(look.id)).values
+        assertTrue(deleted.agxDrafts.isEmpty())
+        val back = away.withRenderProfile(RenderProfileSelection.SavedAgx(look.id))
+        val updated = reduceAgxLooks(saved.withValues(back), UpdateAgxLook(look.id)).values
+        assertTrue(updated.agxDrafts.isEmpty())
+        assertEquals(2.5f, updated.agxLooks.single().values.valueOf(AgxParameter.Contrast))
     }
 }

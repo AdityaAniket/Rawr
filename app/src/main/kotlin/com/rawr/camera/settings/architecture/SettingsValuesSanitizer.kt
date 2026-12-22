@@ -120,6 +120,15 @@ internal fun sanitizeSettingsValues(persisted: SettingsValues, defaults: Setting
             rec709Tone = validProfileTone(persisted.rec709Tone, ProfileTone.Neutral),
             agxTone = validProfileTone(persisted.agxTone, ProfileTone.Neutral),
             agxValues = persisted.agxValues.mapValues { (preset, values) -> AgxCatalog.sanitized(values, preset.defaults) },
+            agxDrafts = persisted.agxDrafts.filterKeys { key ->
+                persisted.agxLooks.any { it.id == key } || AgxPreset.entries.any { agxLookKey(it, null) == key }
+            }.mapValues { (key, values) ->
+                AgxCatalog.sanitized(values, persisted.agxLooks.firstOrNull { it.id == key }?.values
+                    ?: AgxPreset.entries.first { agxLookKey(it, null) == key }.defaults)
+            },
+            filmDrafts = persisted.filmDrafts.filterKeys { id ->
+                (FilmFactoryPresets.all + persisted.filmPresets).any { it.id == id }
+            },
             selectedAgxLookId = persisted.selectedAgxLookId?.takeIf { id ->
                 persisted.agxLooks.any { it.id == id && it.base == persisted.agxPreset }
             },

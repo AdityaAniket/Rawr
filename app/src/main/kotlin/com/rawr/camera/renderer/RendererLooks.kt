@@ -33,7 +33,7 @@ internal fun RendererFilmPresetActions(v: SettingsValues, dispatch: SettingsDisp
         if (user != null) add("Delete '${user.name}'" to { dialog = "delete" })
         add("Export current look" to {
             val name = base?.name ?: "Film look"
-            files.export(name, LookFileCodec.exportFilm(FilmPreset("", name, v.filmSimLook)))
+            files.export(name, LookFileCodec.exportFilm(FilmPreset("", name, v.filmValues())))
         })
         add("Import look file" to { files.import() })
     }

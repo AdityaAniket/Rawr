@@ -105,7 +105,7 @@ DngInfo probeDng(const std::string& path) {
 }
 
 std::vector<uint8_t> thumbnailDng(const std::string& path, uint32_t maxSide, uint32_t* outWidth,
-                                  uint32_t* outHeight) {
+                                  uint32_t* outHeight, std::vector<float>* sceneLuma) {
     std::vector<uint8_t> empty;
     std::string error;
     Document d;
@@ -207,11 +207,15 @@ std::vector<uint8_t> thumbnailDng(const std::string& path, uint32_t maxSide, uin
         }
     const double gain = sampled && luma > 0 ? std::clamp(0.18 / (luma / sampled), 0.5, floatSamples || loficMerge ? 512.0 : 8.0) : 1.0;
     std::vector<uint8_t> out(size_t(ow) * oh * 3);
+    if (sceneLuma) sceneLuma->assign(size_t(ow) * oh, 0.0f);
     for (size_t i = 0; i < size_t(ow) * oh; ++i) {
         const double* cam = &sum[i * 3];
         const double k = count[i] ? gain / count[i] : 0.0;
+        double lin[3];
+        for (int r = 0; r < 3; ++r) lin[r] = (toSrgb[r * 3] * cam[0] + toSrgb[r * 3 + 1] * cam[1] + toSrgb[r * 3 + 2] * cam[2]) * k;
+        if (sceneLuma) (*sceneLuma)[i] = count[i] ? float(0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]) : 0.0f;
         for (int r = 0; r < 3; ++r) {
-            double v = (toSrgb[r * 3] * cam[0] + toSrgb[r * 3 + 1] * cam[1] + toSrgb[r * 3 + 2] * cam[2]) * k;
+            double v = lin[r];
             v = std::clamp(v, 0.0, 1.0);
             v = v <= 0.0031308 ? 12.92 * v : 1.055 * std::pow(v, 1 / 2.4) - 0.055;
             out[i * 3 + r] = uint8_t(v * 255 + 0.5);

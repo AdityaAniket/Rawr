@@ -33,8 +33,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rawr.camera.architecture.CancelSelfTimer
 import com.rawr.camera.architecture.CaptureDispatch
-import com.rawr.camera.architecture.CycleOutputFormat
-import com.rawr.camera.architecture.CycleSelfTimer
 import com.rawr.camera.model.CaptureMode
 import com.rawr.camera.model.CaptureUiState
 import com.rawr.camera.settings.model.SelfTimer
@@ -81,16 +79,26 @@ internal fun EdCaptureTopBar(
                 // A DNG-only (200 MP) lens pins the button to DNG; the saved choice returns on other lenses.
                 val dngOnly = state.capabilities.dngOnly
                 val format = com.rawr.camera.model.CaptureOutputFormat.from(state.dngEnabled, state.jpegEnabled, dngOnly)
+                // Rawr 17U fork (Dec 19): the formats open to pick from (Choices.kt), not stepped.
+                var fileOpen by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+                if (fileOpen) ChoiceMenu(true, { fileOpen = false }, "FILE", com.rawr.camera.model.CaptureOutputFormat.entries.map { f ->
+                    ChoiceItem(when (f) {
+                        com.rawr.camera.model.CaptureOutputFormat.DngAndJpeg -> "BOTH"
+                        com.rawr.camera.model.CaptureOutputFormat.Jpeg -> "JPEG"
+                        com.rawr.camera.model.CaptureOutputFormat.Dng -> "DNG"
+                    }, if (f == com.rawr.camera.model.CaptureOutputFormat.DngAndJpeg) "DNG + JPEG" else "", f == format,
+                        "file_${f.name}") { dispatch(com.rawr.camera.architecture.SetOutputFormat(f)) }
+                }, state.orientation)
                 TextButton(
                     onClick = {
                         haptics.selection()
-                        dispatch(CycleOutputFormat)
+                        fileOpen = true
                     },
                     enabled = controlsEnabled && !dngOnly,
                     modifier = Modifier.size(48.dp).testTag(CaptureTestTags.TOPBAR_JPEG)
                         .semantics {
                             contentDescription = if (dngOnly) "Output format: DNG only on this lens"
-                            else "Output format: ${format.label}. Tap to cycle formats"
+                            else "Output format: ${format.label}. Tap to choose"
                         },
                     contentPadding = PaddingValues(0.dp)
                 ) {
@@ -175,21 +183,30 @@ private fun SelfTimerTopBarChoice(
     val haptics = LocalCaptureHaptics.current
     val remaining = state.selfTimerRemainingMs
     val counting = remaining != null
+    // Rawr 17U fork: the button opens the menu of the self-timer and AUTO TRIGGER (ShutterTimerMenu.kt); AUTO on
+    // shows as AUTO while no timer is set. A countdown still cancels with a tap.
+    val autoOn = AutoTriggerControl.setting != 0 && state.captureMode == com.rawr.camera.model.CaptureMode.Photo
+    var menuOpen by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     val label = if (counting) {
         "${((remaining + 999) / 1000).toInt().coerceAtLeast(1)}s"
+    } else if (state.selfTimer == SelfTimer.Off && autoOn) {
+        "AUTO"
     } else {
         state.selfTimer.shortLabel
     }
-    val armed = counting || state.selfTimer != SelfTimer.Off
+    val armed = counting || state.selfTimer != SelfTimer.Off || autoOn
     val description = if (counting) {
         "Self timer counting down $label. Tap to cancel."
     } else {
-        "Self timer ${state.selfTimer.label}. Tap to change."
+        "Self timer ${state.selfTimer.label}. Tap to choose the timer or Auto Trigger."
     }
+    Box {
+    ShutterTimerMenu(menuOpen, { menuOpen = false }, state, dispatch)
     TextButton(
         onClick = {
             haptics.selection()
-            dispatch(if (counting) CancelSelfTimer else CycleSelfTimer)
+            if (counting) dispatch(CancelSelfTimer)
+            else if (openShutterTimerMenu(state, dispatch)) menuOpen = true
         },
         enabled = enabled,
         modifier = Modifier.size(48.dp).testTag(CaptureTestTags.TOPBAR_SELF_TIMER)
@@ -214,6 +231,7 @@ private fun SelfTimerTopBarChoice(
                 modifier = Modifier.uprightInLandscape(state.orientation)
             )
         }
+    }
     }
 }
 

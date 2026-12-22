@@ -5,9 +5,12 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
+#include "color/DcpProfile.h"
 #include "local_tone/ExposureFusion.h"
+#include "tonemap/LookSpec.h"
 #include "diagnostics/timing/GpuTimingTracker.h"
 #include "metadata/FrameMetadataSnapshot.h"
 #include "pipeline/FrameSlotPool.h"
@@ -33,6 +36,9 @@ class RawIntegrityProbe;
 }  // namespace rawrcam::diagnostics
 namespace rawrcam::presentation {
 class SwapchainRenderer;
+}
+namespace rawrcam::develop::rendered {
+class DynamicRangeStage;
 }
 namespace rawrcam::monitoring {
 class MonitoringOverlayProcessor;
@@ -115,6 +121,10 @@ struct RawDevelopRecordInput {
     bool distortionCorrectionEnabled = false;
     // Video mode above 30 fps: frame inside the high-fps sensor mode's image area.
     bool videoHighFps = false;
+    // Rawr 17U fork: video mode, no recording: the viewfinder is gyro-stabilised like the recording will be.
+    bool idleVideoStabilize = false;
+    // False while a recording runs (its live viewfinder): the recorder alone sets the engine's room and applied time.
+    bool stabilizeOwnsEngine = true;
     // Multiframe on a buffer-direct frame: fills the ring straight from the import buffer where the bridge copy would
     // run, so the bridge is skipped (unset: the ring takes the bridge copy afterwards).
     std::function<void(VkBuffer buffer, uint32_t rowLengthPixels)> pushMultiframeFromBuffer{};
@@ -142,7 +152,10 @@ class RawDevelopRecorder final {
                        rawrcam::monitoring::ImageScopesProcessor& imageScopes,
                        rawrcam::presentation::SwapchainRenderer& presentation,
                        rawrcam::diagnostics::GpuTimingTracker& performance, Audit audit,
-                       rawr::local_tone::ExposureFusionProcessor* localTone = nullptr);
+                       rawr::local_tone::ExposureFusionProcessor* localTone = nullptr,
+                       rawrcam::develop::rendered::DynamicRangeStage* dynamicRange = nullptr,
+                       std::function<std::optional<tonemap_integration::LookDynamicRange>()> lookDynamicRange = {},
+                       std::function<void(const color::DcpProfilePtr&)> onDcpProfile = {});
 
     RawDevelopRecordResult record(const RawDevelopRecordInput& input, uint32_t auditSubmitCount) const;
     // Rawr 17U fork: split compare in the film sheet - while a card is held, the second half of the film frame
@@ -181,6 +194,11 @@ class RawDevelopRecorder final {
     Audit audit_;
     // Owned by RealtimePipeline (one low-res set per frame slot); null = off.
     rawr::local_tone::ExposureFusionProcessor* localTone_ = nullptr;
+    // Look engine only: the look's Dynamic Range stage (owned by RealtimePipeline, one slot per frame slot) and the
+    // look's settings for the frame being recorded. It replaces exposure fusion.
+    rawrcam::develop::rendered::DynamicRangeStage* dynamicRange_ = nullptr;
+    std::function<std::optional<tonemap_integration::LookDynamicRange>()> lookDynamicRange_;
+    std::function<void(const color::DcpProfilePtr&)> onDcpProfile_;
 };
 
 }  // namespace rawrcam::pipeline

@@ -5,10 +5,15 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.rawr.camera.settings.architecture.*
 import com.rawr.camera.settings.model.*
+import com.rawr.camera.model.TonemapCatalog
 
 @Composable
 internal fun HighlightReconstructionSettings(state: SettingsUiState, dispatch: SettingsDispatch) {
@@ -252,34 +257,60 @@ private fun highlightMethodLabel(method: Int): String =
     if (method == 1) "Inpaint Opposed" else "Color propagation"
 
 @Composable
+private fun RenderingRows(v: SettingsValues, dispatch: SettingsDispatch) {
+    // With the look engine on, the look owns Local tone (Rextone and the capture drawer).
+    if (!v.lookEngineEnabled) {
+        SettingsRow(
+            "Dynamic Range",
+            dynamicRangeSummary(v),
+            testTag = SettingsTestTags.row("Image", "dynamic_range"),
+            onClick = { dispatch.invoke(OpenSection(SettingsSection.DynamicRange)) }
+        )
+        SettingDivider()
+    }
+    SettingsRow(
+        "Tone & Color",
+        "Tone mapping, look and tone controls",
+        testTag = SettingsTestTags.row("Image", "tone_color"),
+        onClick = {
+            dispatch.invoke(OpenSection(SettingsSection.ImageTone))
+        }
+    )
+    SettingDivider()
+    FilmSimulationRow(v, dispatch)
+}
+
+@Composable
+internal fun FilmSimulationRow(v: SettingsValues, dispatch: SettingsDispatch) {
+    ToggleSubmenuRow(
+        title = "Film Simulation",
+        checked = v.filmOn(),
+        testTag = SettingsTestTags.row("Image", "film_simulation"),
+        onOpen = { dispatch.invoke(OpenSection(SettingsSection.FilmSim)) },
+        onCheckedChange = { dispatch.invoke(SetFilmSimEnabled(it)) }
+    )
+}
+
+/**
+ * Entry of the experimental look engine: the controls that set the look (tonemap + its main controls, colour,
+ * Look LUT).
+ */
+@Composable
 internal fun ImageSettings(state: SettingsUiState, dispatch: SettingsDispatch) {
     val v = state.values
     SettingsPageContainer(testTag = SettingsTestTags.sectionRoot("Image")) {
         SettingsGroup(title = "Rendering") {
-            SettingsRow(
-                "Dynamic Range",
-                dynamicRangeSummary(v),
-                testTag = SettingsTestTags.row("Image", "dynamic_range"),
-                onClick = { dispatch.invoke(OpenSection(SettingsSection.DynamicRange)) }
-            )
-            SettingDivider()
-            SettingsRow(
-                "Tone & Color",
-                "Tone mapping, look and tone controls",
-                testTag = SettingsTestTags.row("Image", "tone_color"),
-                onClick = {
-                    dispatch.invoke(OpenSection(SettingsSection.ImageTone))
-                }
-            )
-            SettingDivider()
-            ToggleSubmenuRow(
-                title = "Film Simulation",
-                checked = v.filmSimEnabled,
-                value = if (v.filmSimEnabled) com.rawr.camera.settings.model.FilmStocks.films.getOrElse(v.filmSimLook.film) { "" } else "Off",
-                testTag = SettingsTestTags.row("Image", "film_simulation"),
-                onOpen = { dispatch.invoke(OpenSection(SettingsSection.FilmSim)) },
-                onCheckedChange = { dispatch.invoke(SetFilmSimEnabled(it)) }
-            )
+            if (v.lookEngineEnabled) {
+                SettingsRow(
+                    "Rextone",
+                    "Build and manage your looks.",
+                    testTag = SettingsTestTags.row("Image", "looks"),
+                    trailing = if (v.isLookModified()) ({ UnsavedMarker() }) else null,
+                    onClick = { dispatch.invoke(OpenSection(SettingsSection.Looks)) }
+                )
+            } else {
+                RenderingRows(v, dispatch)
+            }
         }
         SettingsGroup(title = "Enhancement") {
             SettingsRow(

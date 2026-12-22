@@ -6,7 +6,7 @@ import com.rawr.camera.settings.model.*
 
 /** Representative settings capability and state data for previews and tests. */
 object SettingsFixtures {
-    const val DEFAULT_OUTPUT_COLOR_SPACE_ID = "output.srgb"
+    const val DEFAULT_OUTPUT_COLOR_SPACE_ID = "output.displayp3"
     const val DEFAULT_TRANSFER_FUNCTION_ID = "transfer.srgb"
 
     fun capabilities(fullySupported: Boolean = true) = SettingsCapabilities(
@@ -51,7 +51,6 @@ object SettingsFixtures {
         transferFunctions = listOf(ChoiceCandidate("transfer.srgb", "sRGB")),
         jpegChromaSubsamplingChoices =
             listOf(
-                ChoiceCandidate("png.444_16", "PNG 4:4:4 16-bit (Ultimate)"),
                 ChoiceCandidate("jpeg.444", "4:4:4"),
                 ChoiceCandidate("jpeg.422", "4:2:2"),
                 ChoiceCandidate("jpeg.420", "4:2:0")

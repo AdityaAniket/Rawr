@@ -19,6 +19,8 @@ sealed interface CaptureQuickEvent {
     /** The user rearranged the capture-screen slots or drawers. */
     data class SetArrangement(val arrangement: com.rawr.camera.model.ControlArrangement) : CaptureQuickEvent
     data class SetLevelMeter(val enabled: Boolean) : CaptureQuickEvent
+    /** The MEM places were saved, renamed or deleted. */
+    data class SetMemSlots(val slots: List<com.rawr.camera.mem.MemSlot?>) : CaptureQuickEvent
     data object ToggleRawrAe : CaptureQuickEvent
     data class SetMetering(val metering: RawrMetering) : CaptureQuickEvent
     /** Any rawr AE setting; the drawer sends the whole value with one field changed. */
@@ -55,6 +57,8 @@ sealed interface CaptureQuickEvent {
     /** Rawr 17U fork: focus peaking sensitivity from the MONITOR tab ("peaking.low" / "peaking.normal" / "peaking.high"). */
     data class SetPeakingSensitivity(val id: String) : CaptureQuickEvent
     data class SetDynamicRange(val level: AutoKeyExposure) : CaptureQuickEvent
+    /** Look engine on: the look's Local tone level replaces the old Dynamic Range. */
+    data class SetLocalTone(val on: Boolean) : CaptureQuickEvent
     /** Hold in the Look drawer: show the preview with the look at its defaults while true. */
     data class CompareLook(val active: Boolean) : CaptureQuickEvent
     /** Photo only; null turns capture sharpening off. */

@@ -57,6 +57,11 @@ struct GainmapCompute::Impl {
     VkShaderModule module = VK_NULL_HANDLE;
     VkPipeline plainPipeline = VK_NULL_HANDLE;
     VkShaderModule plainModule = VK_NULL_HANDLE;
+    // Tonemap-tap variants (GAINMAP_TONEMAP), built on first use: [0] full, [1] plain.
+    const uint32_t* tmSpv[2] = {nullptr, nullptr};
+    size_t tmSpvBytes[2] = {0, 0};
+    VkShaderModule tmModule[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkPipeline tmPipeline[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkDescriptorPool pool = VK_NULL_HANDLE;
     std::vector<VkDescriptorSet> sets;
     // 1x1 all-clear R16UI fallback for binding 3 when the caller has no clip
@@ -80,6 +85,18 @@ struct GainmapCompute::Impl {
     VkDeviceMemory agxMemory = VK_NULL_HANDLE;
     void* agxMapped = nullptr;
     VkDeviceSize agxStride = 0;
+    // Bindings 6 / 7: per-frame-slot look tap (GainmapParams::lookTapData, then lookStageData at stageOffset),
+    // host-coherent, grown on demand by ensureLookSlot. Always bound; read only with flags bit 4.
+    struct LookSlot {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        void* mapped = nullptr;
+        VkDeviceSize stageOffset = 0;
+        VkDeviceSize tapCapacity = 0;
+        VkDeviceSize tonemapOffset = 0;  // bindings 8 (fit, 512 bytes) / 9 (payload): the tonemap tap image
+    };
+    std::vector<LookSlot> lookSlots;
+    VkDeviceSize storageAlign = 16;
     // Blur stage (separable Gaussian over the encoded map): second pipeline
     // with its own descriptor pool/sets, plus a lazily-sized scratch image
     // (same dims/format as the map). Null when the caller passes no blur
@@ -108,16 +125,18 @@ struct GainmapCompute::Impl {
         mci.pCode = ci.shaderSpirv;
         check(vkCreateShaderModule(ctx.device, &mci, ctx.allocator, &module), "gainmap vkCreateShaderModule");
 
-        std::array<VkDescriptorSetLayoutBinding, 6> bindings{};
-        for (uint32_t i = 0; i < 6; ++i) {
+        std::array<VkDescriptorSetLayoutBinding, 10> bindings{};
+        for (uint32_t i = 0; i < 10; ++i) {
             bindings[i].binding = i;
-            bindings[i].descriptorType = i == 5 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            bindings[i].descriptorType = i == 5   ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+                                         : i >= 6 ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
+                                                  : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
             bindings[i].descriptorCount = 1;
             bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
         }
         VkDescriptorSetLayoutCreateInfo lci{};
         lci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-        lci.bindingCount = 6;
+        lci.bindingCount = 10;
         lci.pBindings = bindings.data();
         check(vkCreateDescriptorSetLayout(ctx.device, &lci, ctx.allocator, &setLayout),
               "gainmap vkCreateDescriptorSetLayout");
@@ -155,16 +174,22 @@ struct GainmapCompute::Impl {
                   "gainmap plain vkCreateComputePipelines");
         }
 
+        tmSpv[0] = ci.tonemapShaderSpirv;
+        tmSpvBytes[0] = ci.tonemapShaderSpirvBytes;
+        tmSpv[1] = ci.tonemapPlainShaderSpirv;
+        tmSpvBytes[1] = ci.tonemapPlainShaderSpirvBytes;
         const uint32_t frames = ci.maxFramesInFlight == 0 ? 1 : ci.maxFramesInFlight;
-        std::array<VkDescriptorPoolSize, 2> poolSizes{};
+        std::array<VkDescriptorPoolSize, 3> poolSizes{};
         poolSizes[0].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         poolSizes[0].descriptorCount = frames * 5;
         poolSizes[1].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         poolSizes[1].descriptorCount = frames;
+        poolSizes[2].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        poolSizes[2].descriptorCount = frames * 4;
         VkDescriptorPoolCreateInfo pci2{};
         pci2.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
         pci2.maxSets = frames;
-        pci2.poolSizeCount = 2;
+        pci2.poolSizeCount = 3;
         pci2.pPoolSizes = poolSizes.data();
         check(vkCreateDescriptorPool(ctx.device, &pci2, ctx.allocator, &pool), "gainmap vkCreateDescriptorPool");
 
@@ -207,6 +232,15 @@ struct GainmapCompute::Impl {
             check(vkBindBufferMemory(ctx.device, agxBuffer, agxMemory, 0), "gainmap agx bind");
             check(vkMapMemory(ctx.device, agxMemory, 0, VK_WHOLE_SIZE, 0, &agxMapped), "gainmap agx map");
             std::memset(agxMapped, 0, size_t(bci.size));
+        }
+
+        // Look tap slots (see member doc): a minimal table until a record brings a look.
+        {
+            VkPhysicalDeviceProperties props{};
+            vkGetPhysicalDeviceProperties(ctx.physicalDevice, &props);
+            storageAlign = std::max<VkDeviceSize>(props.limits.minStorageBufferOffsetAlignment, 16);
+            lookSlots.resize(frames);
+            for (uint32_t f = 0; f < frames; ++f) ensureLookSlot(f, kLookTapHeaderBytes + 16);
         }
 
         // All-clear 1x1 R16UI fallback for the clip binding (see member doc).
@@ -413,13 +447,70 @@ struct GainmapCompute::Impl {
         if (fallbackGlowMemory) vkFreeMemory(ctx.device, fallbackGlowMemory, ctx.allocator);
         if (agxBuffer) vkDestroyBuffer(ctx.device, agxBuffer, ctx.allocator);
         if (agxMemory) vkFreeMemory(ctx.device, agxMemory, ctx.allocator);
+        for (auto& s : lookSlots) destroyLookSlot(s);
         if (pipeline) vkDestroyPipeline(ctx.device, pipeline, ctx.allocator);
         if (module) vkDestroyShaderModule(ctx.device, module, ctx.allocator);
         if (plainPipeline) vkDestroyPipeline(ctx.device, plainPipeline, ctx.allocator);
+        for (int i = 0; i < 2; ++i) {
+            if (tmPipeline[i]) vkDestroyPipeline(ctx.device, tmPipeline[i], ctx.allocator);
+            if (tmModule[i]) vkDestroyShaderModule(ctx.device, tmModule[i], ctx.allocator);
+        }
         if (plainModule) vkDestroyShaderModule(ctx.device, plainModule, ctx.allocator);
         if (pool) vkDestroyDescriptorPool(ctx.device, pool, ctx.allocator);
         if (pipelineLayout) vkDestroyPipelineLayout(ctx.device, pipelineLayout, ctx.allocator);
         if (setLayout) vkDestroyDescriptorSetLayout(ctx.device, setLayout, ctx.allocator);
+    }
+
+    static constexpr VkDeviceSize kLookTapHeaderBytes = 7 * 16;  // toDwg[3], fromDwg[3], info
+
+    void destroyLookSlot(LookSlot& s) noexcept {
+        if (s.buffer) vkDestroyBuffer(ctx.device, s.buffer, ctx.allocator);
+        if (s.memory) vkFreeMemory(ctx.device, s.memory, ctx.allocator);
+        s = LookSlot{};
+    }
+
+    // Grows a slot to hold tapBytes of look tap plus the stage. Emits no commands; the slot's previous GPU use
+    // has completed (frame-slot contract), so its old buffer can go.
+    void ensureLookSlot(uint32_t slot, VkDeviceSize tapBytes) {
+        LookSlot& s = lookSlots[slot];
+        if (s.buffer != VK_NULL_HANDLE && tapBytes <= s.tapCapacity) return;
+        LookSlot fresh{};
+        fresh.tapCapacity = (tapBytes + storageAlign - 1) / storageAlign * storageAlign;
+        fresh.stageOffset = fresh.tapCapacity;
+        // 512-aligned (>= any storage buffer offset alignment) so the tonemap tap's two blocks bind at fixed offsets.
+        fresh.tonemapOffset = (fresh.stageOffset + GainmapParams::kLookStageBytes + 511) / 512 * 512;
+        VkBufferCreateInfo bci{};
+        bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        bci.size = fresh.tonemapOffset + GainmapParams::kTonemapTapBytes;
+        bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        check(vkCreateBuffer(ctx.device, &bci, ctx.allocator, &fresh.buffer), "gainmap look buffer");
+        VkMemoryRequirements mr{};
+        vkGetBufferMemoryRequirements(ctx.device, fresh.buffer, &mr);
+        VkPhysicalDeviceMemoryProperties mp{};
+        vkGetPhysicalDeviceMemoryProperties(ctx.physicalDevice, &mp);
+        constexpr VkMemoryPropertyFlags kHost = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        uint32_t type = ~0u;
+        for (uint32_t i = 0; i < mp.memoryTypeCount && type == ~0u; ++i)
+            if ((mr.memoryTypeBits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & kHost) == kHost) type = i;
+        if (type == ~0u) {
+            vkDestroyBuffer(ctx.device, fresh.buffer, ctx.allocator);
+            throw std::runtime_error("gainmap: no host-visible memory for the look buffer");
+        }
+        VkMemoryAllocateInfo ai{};
+        ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        ai.allocationSize = mr.size;
+        ai.memoryTypeIndex = type;
+        try {
+            check(vkAllocateMemory(ctx.device, &ai, ctx.allocator, &fresh.memory), "gainmap look memory");
+            check(vkBindBufferMemory(ctx.device, fresh.buffer, fresh.memory, 0), "gainmap look bind");
+            check(vkMapMemory(ctx.device, fresh.memory, 0, VK_WHOLE_SIZE, 0, &fresh.mapped), "gainmap look map");
+        } catch (...) {
+            destroyLookSlot(fresh);
+            throw;
+        }
+        std::memset(fresh.mapped, 0, size_t(bci.size));
+        destroyLookSlot(s);
+        s = fresh;
     }
 
     void destroyBlurScratch() noexcept {
@@ -500,6 +591,18 @@ bool GainmapCompute::validateParams(const GainmapParams& p, const char** reason)
         return false;
     };
     if (!(p.maxLog2 > p.minLog2)) return fail("gainmap: maxLog2 must exceed minLog2");
+    if (p.lookTapData != nullptr) {
+        if (p.lookTapFloats < 28 + 4 * 8) return fail("gainmap: look tap too small");
+        uint32_t n = 0;
+        std::memcpy(&n, p.lookTapData + 24, sizeof(n));
+        if (n < 2 || p.lookTapFloats != 28 + 4 * size_t(n) * n * n) return fail("gainmap: look tap size mismatch");
+        if (p.lookStageData == nullptr || p.lookStageBytes != GainmapParams::kLookStageBytes)
+            return fail("gainmap: look tap needs the look stage");
+    }
+    if (p.tonemapTapData != nullptr) {
+        if (p.lookTapData == nullptr) return fail("gainmap: tonemap tap needs the look tap");
+        if (p.tonemapTapBytes != GainmapParams::kTonemapTapBytes) return fail("gainmap: tonemap tap size mismatch");
+    }
     if (!(p.gamma > 0.0f) || !std::isfinite(p.gamma)) return fail("gainmap: gamma must be finite and > 0");
     // Strictly > 0 on the encode side: the shader divides by
     // (sdrLin + offsetSdr), so a zero SDR offset turns black texels into
@@ -583,8 +686,32 @@ void GainmapCompute::record(const GainmapRecordInfo& ri) {
                 sizeof(ri.params.gradeTapBlock));
     VkDescriptorBufferInfo agxInfo{impl_->agxBuffer, impl_->agxStride * ri.frameSlot,
                                    sizeof(ri.params.agxTapBlock) + sizeof(ri.params.gradeTapBlock)};
-    std::array<VkWriteDescriptorSet, 6> writes{};
-    for (int i = 0; i < 6; ++i) {
+    // Look tap: copy into the slot (grown first, before any command is recorded).
+    const bool lookTap = ri.params.lookTapData != nullptr;
+    if (lookTap) {
+        impl_->ensureLookSlot(ri.frameSlot, ri.params.lookTapFloats * sizeof(float));
+        auto& s = impl_->lookSlots[ri.frameSlot];
+        std::memcpy(s.mapped, ri.params.lookTapData, ri.params.lookTapFloats * sizeof(float));
+        std::memcpy(static_cast<char*>(s.mapped) + s.stageOffset, ri.params.lookStageData, ri.params.lookStageBytes);
+    }
+    const bool tonemapTap = ri.params.tonemapTapData != nullptr;
+    if (tonemapTap) {
+        const bool plainTm = !useClip && !useGlow;
+        const int v = plainTm && impl_->tmSpv[1] != nullptr ? 1 : 0;
+        if (impl_->tmSpv[v] == nullptr || impl_->tmSpvBytes[v] == 0 || (impl_->tmSpvBytes[v] % 4) != 0)
+            throw std::invalid_argument("gainmap: tonemap tap without the tonemap shader");
+        auto& s = impl_->lookSlots[ri.frameSlot];
+        std::memcpy(static_cast<char*>(s.mapped) + s.tonemapOffset, ri.params.tonemapTapData,
+                    GainmapParams::kTonemapTapBytes);
+    }
+    const auto& lookSlot = impl_->lookSlots[ri.frameSlot];
+    VkDescriptorBufferInfo lookTapInfo{lookSlot.buffer, 0, lookSlot.tapCapacity};
+    VkDescriptorBufferInfo lookStageInfo{lookSlot.buffer, lookSlot.stageOffset, GainmapParams::kLookStageBytes};
+    VkDescriptorBufferInfo tmFitInfo{lookSlot.buffer, lookSlot.tonemapOffset, 512};
+    VkDescriptorBufferInfo tmPayloadInfo{lookSlot.buffer, lookSlot.tonemapOffset + 512,
+                                         GainmapParams::kTonemapTapBytes - 512};
+    std::array<VkWriteDescriptorSet, 10> writes{};
+    for (int i = 0; i < 10; ++i) {
         writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[i].dstSet = impl_->sets[ri.frameSlot];
         writes[i].dstBinding = i;
@@ -598,7 +725,15 @@ void GainmapCompute::record(const GainmapRecordInfo& ri) {
     writes[4].pImageInfo = &glowInfo;
     writes[5].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     writes[5].pBufferInfo = &agxInfo;
-    vkUpdateDescriptorSets(impl_->ctx.device, 6, writes.data(), 0, nullptr);
+    writes[6].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[6].pBufferInfo = &lookTapInfo;
+    writes[7].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[7].pBufferInfo = &lookStageInfo;
+    writes[8].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[8].pBufferInfo = &tmFitInfo;
+    writes[9].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[9].pBufferInfo = &tmPayloadInfo;
+    vkUpdateDescriptorSets(impl_->ctx.device, 10, writes.data(), 0, nullptr);
 
     Push push{};
     push.mapWidth = ri.map.width;
@@ -621,7 +756,8 @@ void GainmapCompute::record(const GainmapRecordInfo& ri) {
     push.glowStrength = ri.params.glowStrength;
     push.glowMax = ri.params.glowMax;
     push.flags = (ri.params.fullResMap ? 1u : 0u) | (ri.params.writeHdrChromaticity ? 2u : 0u) |
-                 (ri.params.agxTap ? 4u : 0u) | (ri.params.gradeTap ? 8u : 0u);
+                 (ri.params.agxTap ? 4u : 0u) | (ri.params.gradeTap ? 8u : 0u) | (lookTap ? 16u : 0u) |
+                 (tonemapTap ? 32u : 0u) | (tonemapTap && ri.params.tonemapTapDisplayP3 ? 64u : 0u);
     // Shift the curve anchors into the exposed tap's luminance so the shader
     // needs no separate scale: log2(y * s) vs EV  <=>  log2(y) vs EV - log2(s).
     const float toneShift = std::log2(ri.params.adaptiveToneLumaScale);
@@ -639,7 +775,31 @@ void GainmapCompute::record(const GainmapRecordInfo& ri) {
     if (wantBlur) impl_->ensureBlurScratch(ri.map.width, ri.map.height);
 
     const bool plain = !useClip && !useGlow && impl_->plainPipeline != VK_NULL_HANDLE;
-    vkCmdBindPipeline(ri.commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, plain ? impl_->plainPipeline : impl_->pipeline);
+    VkPipeline bound = plain ? impl_->plainPipeline : impl_->pipeline;
+    if (tonemapTap) {
+        // Created before the first command of this record, on first use.
+        const int v = (!useClip && !useGlow && impl_->tmSpv[1] != nullptr) ? 1 : 0;
+        if (impl_->tmPipeline[v] == VK_NULL_HANDLE) {
+            VkShaderModuleCreateInfo tmci{};
+            tmci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+            tmci.codeSize = impl_->tmSpvBytes[v];
+            tmci.pCode = impl_->tmSpv[v];
+            check(vkCreateShaderModule(impl_->ctx.device, &tmci, impl_->ctx.allocator, &impl_->tmModule[v]),
+                  "gainmap tonemap vkCreateShaderModule");
+            VkComputePipelineCreateInfo tpci{};
+            tpci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+            tpci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            tpci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            tpci.stage.module = impl_->tmModule[v];
+            tpci.stage.pName = "main";
+            tpci.layout = impl_->pipelineLayout;
+            check(vkCreateComputePipelines(impl_->ctx.device, VK_NULL_HANDLE, 1, &tpci, impl_->ctx.allocator,
+                                           &impl_->tmPipeline[v]),
+                  "gainmap tonemap vkCreateComputePipelines");
+        }
+        bound = impl_->tmPipeline[v];
+    }
+    vkCmdBindPipeline(ri.commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, bound);
     vkCmdBindDescriptorSets(ri.commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, impl_->pipelineLayout, 0, 1,
                             &impl_->sets[ri.frameSlot], 0, nullptr);
     vkCmdPushConstants(ri.commandBuffer, impl_->pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);

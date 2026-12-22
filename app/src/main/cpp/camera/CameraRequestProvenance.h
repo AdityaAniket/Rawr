@@ -20,6 +20,7 @@ struct CameraRequestProvenance {
     uint64_t optimizedStillRequestId = 0;
     uint64_t focusEpoch = 0;
     bool focusTriggerStart = false;
+    bool loficCapture = false;
     std::optional<float> stillFocusDistance;
 
     static CameraRequestProvenance from(const CameraControlState& state, uint64_t serial) {
@@ -40,6 +41,7 @@ struct CameraRequestProvenance {
         const bool rawrAe = state.exposureMode != ExposureControlMode::Manual && state.rawrAeActive &&
                             state.rawrAeExposureTimeNs > 0 && state.rawrAeSensitivity > 0;
         if (rawrAe) {
+            result.loficCapture = state.loficCapture;
             result.exposureMode = ExposureControlMode::Manual;
             result.requestedExposureTimeNs = state.rawrAeExposureTimeNs;
             result.requestedSensitivity = state.rawrAeSensitivity;

@@ -22,6 +22,12 @@ internal object CaptureFileNames {
         return if (System.nanoTime() - p.second < 20_000_000_000L) p.first else ""
     }
 
+    /**
+     * NIGHT STAR TRAILS: the run's frames go to their own folder (Documents/Rawr Night/TRAILS_<date>, out of the
+     * galleries), not among the photos; null for every other still. Set and cleared by the run.
+     */
+    @Volatile var stillFolder: String? = null
+
     fun baseName(wallClockMillis: Long): String =
         "RAWR_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date(wallClockMillis))
 

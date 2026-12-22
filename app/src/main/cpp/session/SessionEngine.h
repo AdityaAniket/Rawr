@@ -86,6 +86,8 @@ class SessionEngine {
     // Frees it again when leaving Video mode.
     void releaseVideoProcessing();
     std::string videoStats();
+    std::string nightProbe() const;
+    void setNightProbeActive(bool on) { pipelineCallbacks_.setNightProbeActive(on); }
     void setVideoImageSettings(const rawrcam::video::VideoProcessingConfig& config);
     void setScopeDeviceRotationDegrees(int rotation);
     void setExposureMode(int mode);
@@ -109,6 +111,8 @@ class SessionEngine {
     void setFilmCompareLook(const spektrafilm_native::FilmLook* look, int mode);
     void setAssetManager(AAssetManager* assetManager);
     void setColorRenderProfile(uint32_t profileId, std::string importedProfileId);
+    void setLookEngineEnabled(bool enabled);
+    void setLook(rawrcam::tonemap_integration::LookSpec spec);
     void setMonitoringOverlay(uint32_t mode, float focusSensitivity);
     void setScopePresentationState(const rawrcam::monitoring::ScopePresentationState& state);
     void focusAtDisplay(float x, float y, uint64_t requestId);
@@ -193,7 +197,8 @@ class SessionEngine {
     }
     // Snapshot the adaptive curve independently of HAL gain; LOG always bypasses it.
     [[nodiscard]] float appliedAutoKeyEv() const noexcept {
-        if (autoKeyMode() == rawrcam::color::AutoKeyMode::Off || sceneReferredRender_.load(std::memory_order_relaxed))
+        if (autoKeyMode() == rawrcam::color::AutoKeyMode::Off || sceneReferredRender_.load(std::memory_order_relaxed) ||
+            lookEngineActive_.load(std::memory_order_relaxed))
             return 0.0f;
         std::lock_guard<std::mutex> lock(autoKeyMutex_);
         return autoKeyCurve_.liftEv;
@@ -228,7 +233,9 @@ class SessionEngine {
     [[nodiscard]] tonemap::LocalToneParams localToneFor(const tonemap::TonemapParams& tone,
                                                         const rawr::local_tone::LiftNoise& noise) const noexcept {
         const float shadows = localToneShadowsEv_.load(std::memory_order_relaxed);
-        if (!(shadows > 0.0f) || sceneReferredRender_.load(std::memory_order_relaxed) ||
+        // The look engine's Dynamic Range stage (from the look) replaces exposure fusion.
+        if (!(shadows > 0.0f) || lookEngineActive_.load(std::memory_order_relaxed) ||
+            sceneReferredRender_.load(std::memory_order_relaxed) ||
             tone.renderTransform == tonemap::RenderTransform::Log)
             return {};
         return {rawr::local_tone::noiseLimitedShadowsEv(shadows, noise),
@@ -236,12 +243,14 @@ class SessionEngine {
                 localToneMip_.load(std::memory_order_relaxed), unsigned(localToneBoost_.load(std::memory_order_relaxed)),
                 localToneDetail_.load(std::memory_order_relaxed)};
     }
-    // A default noise (unknown model) applies no limit.
+    // A default noise (unknown model) applies no limit. Under the look engine both the adaptive curve and exposure
+    // fusion are off: the look's Dynamic Range stage does their job.
     void applyAutoKey(tonemap::TonemapParams& tone, const rawr::local_tone::LiftNoise& noise = {}) const {
         tone.localTone = localToneFor(tone, noise);
         const bool local = tone.localTone.shadowsEv > 0.0f;
         std::lock_guard<std::mutex> lock(autoKeyMutex_);
-        tone.adaptiveTone = local || autoKeyMode() == rawrcam::color::AutoKeyMode::Off ||
+        tone.adaptiveTone = local || lookEngineActive_.load(std::memory_order_relaxed) ||
+                                    autoKeyMode() == rawrcam::color::AutoKeyMode::Off ||
                                     sceneReferredRender_.load(std::memory_order_relaxed) ||
                                     tone.renderTransform == tonemap::RenderTransform::Log
                                 ? tonemap::AdaptiveToneParams{}
@@ -261,6 +270,10 @@ class SessionEngine {
     // spot-AE, and face-box mapping. Call with mu_ held. Identity (disabled)
     // unless video mode armed with a valid in-sensor output size.
     rawrcam::geometry::SourceCropRect previewVideoCropRectLocked() const;
+    // Rawr 17U fork: frame (RAW buffer) minus camera (active array) position, normalized: a 60 fps mode fills only
+    // part of the buffer (image.cropEdgesHighFps) with the centre of the sensor, while faces and AF regions are in
+    // full active-array coordinates.
+    rawrcam::geometry::NormalizedPoint frameFromActiveShiftLocked() const;
     void shutdown();
     bool setPresentationSurface(JNIEnv* env, jobject surfaceObj, int displayRotationDegrees);
     uint64_t cameraSetupGeneration_ = 0;
@@ -485,6 +498,8 @@ class SessionEngine {
     // frames (long frames would be skipped). Guarded by mu_.
     bool bracketSkippedForPending_ = false;
     // Image > Shadow Lift: photo local tone mapping shadows EV (0 = adaptive curve).
+    // Settings > Experimental > Look Engine as the viewfinder runs it (read on the frame and capture threads).
+    std::atomic<bool> lookEngineActive_{false};
     std::atomic<float> localToneShadowsEv_{0.0f};
     std::atomic<float> localToneHighlightsEv_{2.0f}, localToneSigma_{5.0f}, localToneDetail_{0.75f};
     std::atomic<unsigned> localToneMip_{6};

@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cmath>
 namespace rawrcam::color {
-std::vector<float> dcpRenderData(const DcpProfile& p) {
+std::vector<float> dcpRenderData(const DcpProfile& p, bool toneCurve) {
     // Three table descriptors (h,s,v,offset), encodings, then tone offset/count.
     std::vector<float> data(20, 0.0f);
     const DcpHueSatTable* tables[] = {&p.hueSatMap1, &p.hueSatMap2, &p.lookTable};
@@ -18,7 +18,7 @@ std::vector<float> dcpRenderData(const DcpProfile& p) {
         data.insert(data.end(), t.data.begin(), t.data.end());
     }
     data[17] = float(std::exp2(p.baselineExposureOffset.value_or(0.0)));
-    if (p.toneCurve.empty()) return data;
+    if (!toneCurve || p.toneCurve.empty()) return data;
     // Natural cubic spline through the authored control points. Solve for
     // second derivatives with a tridiagonal elimination, then sample once.
     const size_t n = p.toneCurve.size() / 2;

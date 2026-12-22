@@ -86,11 +86,12 @@ std::string buildParametersBlock(const MultiframeTuningView& tuning, const Multi
         << "- Noise profile: " << output.noiseProfile << '\n'
         << "- JPEG input: " << output.jpegInput << '\n';
     out << '\n' << encoding::formatOutputParameters(output) << '\n' << encoding::formatAdaptiveTone(tonemap);
+    if (!tonemap.lookDescription.empty()) out << '\n' << encoding::formatLookParameters(tonemap, filmRendered && !filmDescription.empty());
     if (filmRendered && !filmDescription.empty()) {
         // Kotlin-curated film summary (stock/paper names live there); kept
         // verbatim so EXIF matches the app's film vocabulary.
         out << '\n' << filmDescription << '\n';
-    } else {
+    } else if (tonemap.lookDescription.empty()) {
         out << '\n' << encoding::formatToneParameters(tonemap);
     }
     return out.str();

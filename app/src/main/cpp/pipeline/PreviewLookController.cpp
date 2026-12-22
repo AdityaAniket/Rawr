@@ -171,6 +171,7 @@ void PreviewLookController::configureGeometry(uint32_t width, uint32_t height) {
 }
 void PreviewLookController::clearProcessing(bool teardownFilm) {
     ++filmBuildGeneration_;
+    lookSync_.reset();
     tonemap_.reset();
     if (teardownFilm) {
         clearFilmCache();
@@ -190,15 +191,66 @@ bool PreviewLookController::selectProfile(tonemap_integration::ColorRenderProfil
     tonemap_integration::applyRenderProfile(profile, tonemapParams_);
     publishTone_(tonemapParams_);
     importedLutProfileId_ = std::move(importedProfileId);
+    return rebuildTone("COLOR_RENDER_PROFILE_CHANGE_FAIL");
+}
+void PreviewLookController::publishDynamicRange() {
+    std::optional<tonemap_integration::LookDynamicRange> next;
+    if (lookEngine_) next = tonemap_integration::decodeDynamicRange(lookSpec_);
+    std::lock_guard<std::mutex> lock(dynamicRangeMutex_);
+    dynamicRange_ = next;
+}
+bool PreviewLookController::setLookEngine(bool enabled) {
+    if (enabled == lookEngine_) return true;
+    lookEngine_ = enabled;
+    publishDynamicRange();
+    return rebuildTone("LOOK_ENGINE_CHANGE_FAIL");
+}
+bool PreviewLookController::setLook(tonemap_integration::LookSpec spec, bool* rebuilt) {
+    *rebuilt = false;
+    {
+        std::lock_guard<std::mutex> lock(specMutex_);
+        spec.profileToneCurve = profileCurve_;  // the controls never carry it: it follows the lens's profile
+        if (spec == lookSpec_) return true;
+    }
+    const bool structural = !tonemap_integration::sameLookStructure(spec, lookSpec_);
+    {
+        std::lock_guard<std::mutex> lock(specMutex_);
+        lookSpec_ = std::move(spec);
+    }
+    publishDynamicRange();
+    if (!lookEngine_) return true;
+    if (structural) {
+        *rebuilt = true;
+        return rebuildTone("LOOK_CHANGE_FAIL");
+    }
+    std::lock_guard<std::mutex> lock(specMutex_);
+    if (lookSync_) lookSync_->sync(lookSpec_);
+    return true;
+}
+void PreviewLookController::noteDcpProfile(const color::DcpProfilePtr& profile) {
+    if (profile.get() == curveSource_) return;
+    curveSource_ = profile.get();
+    std::vector<float> curve = profile ? profile->toneCurve : std::vector<float>{};
+    std::lock_guard<std::mutex> lock(specMutex_);
+    if (curve == profileCurve_) return;
+    profileCurve_ = std::move(curve);
+    lookSpec_.profileToneCurve = profileCurve_;
+    if (lookEngine_ && lookSync_) lookSync_->sync(lookSpec_);
+}
+bool PreviewLookController::rebuildTone(const char* failTag) {
     if (!tonemap_ || !vulkanContext_.device()) return true;
     try {
         std::lock_guard<std::mutex> queueLock(queueSubmitMutex_);
         vkCheck(vkQueueWaitIdle(vulkanContext_.queue()), "vkQueueWaitIdle color render change");
+        {
+            std::lock_guard<std::mutex> lock(specMutex_);
+            lookSync_.reset();
+        }
         tonemap_.reset();
         createTone();
         return true;
     } catch (const std::exception& e) {
-        emit(std::string("COLOR_RENDER_PROFILE_CHANGE_FAIL error=") + e.what());
+        emit(std::string(failTag) + " error=" + e.what());
         return false;
     }
 }
@@ -219,8 +271,13 @@ void PreviewLookController::suppressForVideo(bool suppressed) {
     applyFilmSimState(requestedFilmEnabled_, filmLook_);
 }
 void PreviewLookController::createTone() {
+    {
+        std::lock_guard<std::mutex> lock(specMutex_);
+        lookSync_.reset();
+    }
     auto renderLut =
-        rawrcam::tonemap_integration::loadRenderTransformLut(colorRenderProfile_, filesDir_, importedLutProfileId_);
+        rawrcam::tonemap_integration::loadRenderTransformLut(colorRenderProfile_, filesDir_, importedLutProfileId_,
+                                                             look());
     tonemap::TonemapCreateInfo toneCreate{};
     toneCreate.context.physicalDevice = vulkanContext_.physicalDevice();
     toneCreate.context.device = vulkanContext_.device();
@@ -232,11 +289,22 @@ void PreviewLookController::createTone() {
     // One pipeline per render path, built on its first use: the unused paths cost ~2x (Adreno 840).
     toneCreate.specializeRenderPath = true;
     toneCreate.maxFramesInFlight = rawrcam::imaging::kRealtimeFramesInFlight;
-    toneCreate.lutChain = renderLut ? &*renderLut : nullptr;
+    toneCreate.lutChain = renderLut ? &renderLut->chain : nullptr;
+    rawrcam::tonemap_integration::applyLookEngine(renderLut ? &*renderLut : nullptr, toneCreate);
     tonemap_ = std::make_unique<tonemap::TonemapEngine>(toneCreate);
+    if (toneCreate.lookStage) {
+        auto sync = std::make_unique<tonemap_integration::LookEngineSync>(
+            *tonemap_, *renderLut, tonemap_integration::LookEngineSync::Mode::Worker,
+            [this](const std::string& line) { emit(line); });
+        std::lock_guard<std::mutex> lock(specMutex_);
+        lookSync_ = std::move(sync);
+    }
     emit(std::string("PREVIEW_COLOR_RENDER_PROFILE profile=") +
          rawrcam::tonemap_integration::colorRenderProfileName(colorRenderProfile_) +
-         " lutStages=" + std::to_string(renderLut ? renderLut->stages.size() : 0));
+         " lutStages=" + std::to_string(renderLut ? renderLut->chain.stages.size() : 0) +
+         " lookEngine=" + (lookEngine_ ? "1" : "0") +
+         " tonemapper=" + std::to_string(renderLut ? static_cast<int>(renderLut->tonemapper) : 0) +
+         " lookLut=" + (renderLut && renderLut->hasLookLut() ? "1" : "0"));
 }
 
 bool PreviewLookController::canPrepareFilm() const noexcept {
@@ -485,8 +553,9 @@ bool PreviewLookController::applyFilmSimState(bool enabled, const spektrafilm_na
     }
 }
 
-std::optional<tonemap::lut::LutChain> PreviewLookController::videoRenderLut() const {
-    return rawrcam::tonemap_integration::loadRenderTransformLut(colorRenderProfile_, filesDir_, importedLutProfileId_);
+std::optional<rawrcam::tonemap_integration::RenderTransformLut> PreviewLookController::videoRenderLut() const {
+    return rawrcam::tonemap_integration::loadRenderTransformLut(colorRenderProfile_, filesDir_, importedLutProfileId_,
+                                                                look());
 }
 
 void PreviewLookController::setFilmSimEnabled(bool enabled) {

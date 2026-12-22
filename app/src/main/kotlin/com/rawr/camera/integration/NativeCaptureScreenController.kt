@@ -29,6 +29,11 @@ class NativeCaptureScreenController(
     private val onRawCpuIngress: () -> Unit = {},
     /** A lens switch was accepted (persisted as the next launch's lens). */
     private val onLensSelected: (String) -> Unit = {},
+    /** A continuous-AF tap was accepted / ended (FramingChangeWatcher releases it when the framing changes). */
+    private val onTapFocusStarted: () -> Unit = {},
+    private val onTapFocusEnded: () -> Unit = {},
+    /** Native kept the tap past its dwell (continuous AF follows it until it is released). */
+    private val onTapFocusKept: () -> Unit = {},
     /** Rawr 17U fork: the last lens of each mode (Photo, Video), restored when the mode changes. */
     private val modeLens: (CaptureMode) -> String? = { null },
     private val rememberModeLens: (CaptureMode, String) -> Unit = { _, _ -> },
@@ -51,6 +56,17 @@ class NativeCaptureScreenController(
         /** The 1x at its widest (from apos-fandango's rawr-xiaomi14u; the 17 Ultra's 1x is about f/1.67). */
         const val NIGHT_F_NUMBER = 1.67
         const val NIGHT_SETTLE_MS = 600L
+        /** STAR TRAILS (from apos-fandango's Rawr X14U): the live build-up's width (the viewfinder's). */
+        const val TRAILS_PREVIEW_WIDTH = 1440
+        /** STAR TRAILS ends by itself at this phone temperature, keeping what it has. */
+        const val TRAILS_STOP_TEMP_C = 45f
+        /** A frame not in by its exposure plus this is counted lost (three in a row end the run). */
+        const val TRAILS_FRAME_MARGIN_MS = 15_000L
+        /** DRIVE on DOUBLE: the first photo's ghost width; a set's photo given up after this long. */
+        const val COMBINE_PREVIEW_WIDTH = 960
+        const val COMBINE_FRAME_MARGIN_MS = 10_000L
+        /** A press during a lens switch waits this long at most for the new lens's first exposure. */
+        const val PRESS_WAIT_FOR_LENS_MS = 3_000L
     }
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -121,7 +137,8 @@ class NativeCaptureScreenController(
 
     override fun dispatch(action: CaptureAction) {
         if (videoLocked() && (action is SetCaptureMode || action is ToggleVideoLog || action is SetVideoAspect ||
-                action is CycleVideoResolution || action is CycleVideoFps)) return
+                action is CycleVideoResolution || action is CycleVideoFps ||
+                action is com.rawr.camera.architecture.SetVideoResolution || action is com.rawr.camera.architecture.SetVideoFps)) return
         if ((action is ScrubTone || action is ScrubRenderExposure || action is SetAgxControl ||
                 action is SetRenderExposureTenths) &&
             state.value.captureMode == CaptureMode.Video && state.value.videoLogEnabled) return
@@ -135,7 +152,8 @@ class NativeCaptureScreenController(
                     syncOverlayArming()
                 }
                 selfTimer.reconcile()
-                if (action is SetCaptureMode || action is CycleVideoFps || action is RestoreCapturePreferences) {
+                if (action is SetCaptureMode || action is CycleVideoFps || action is com.rawr.camera.architecture.SetVideoFps ||
+                    action is RestoreCapturePreferences) {
                     val current = state.value
                     coordinator.setVideoMode(current.captureMode == CaptureMode.Video, current.videoFps)
                 }
@@ -284,6 +302,8 @@ class NativeCaptureScreenController(
             }
 
             is ActivateSpotAe -> {
+                android.util.Log.i("RawrTap", "SPOT_AE_ACTIVATE x=${action.point.x} y=${action.point.y} " +
+                    "mode=${state.value.exposureControl.mode} wasActive=${state.value.spotAe.active}")
                 if (state.value.exposureControl.mode == ExposureMode.Auto) {
                     update { CaptureTransitions.beginSpotAe(it, action.point) }
                     coordinator.setSpotAeTarget(true, action.point.x, action.point.y)
@@ -310,7 +330,22 @@ class NativeCaptureScreenController(
             }
 
             TriggerCapture -> {
-                selfTimer.trigger()
+                // Rawr 17U fork (Dec 19, vrel35): a press while the camera switches lenses (no exposure from the new
+                // lens yet) was taken on the closing camera and lost without a word: 1x -> 50MP Q, the shutter
+                // pressed 0.3 s after, no photo. It now waits for the new lens's first exposure (up to 3 s), then goes.
+                if (state.value.exposureApplied.shutter == null) {
+                    scope.launch {
+                        val started = android.os.SystemClock.uptimeMillis()
+                        while (state.value.exposureApplied.shutter == null &&
+                            android.os.SystemClock.uptimeMillis() - started < PRESS_WAIT_FOR_LENS_MS) delay(30L)
+                        android.util.Log.i("RawrCamCapture", "CAPTURE_PRESS_DEFERRED waitedMs=" +
+                            "${android.os.SystemClock.uptimeMillis() - started} ready=${state.value.exposureApplied.shutter != null} " +
+                            "lens=${state.value.selectedLensId}")
+                        selfTimer.trigger()
+                    }
+                } else {
+                    selfTimer.trigger()
+                }
             }
 
             is SetFlashMode -> {
@@ -321,15 +356,18 @@ class NativeCaptureScreenController(
             StopNight -> stopNight()
             is StartBracket -> startBracket(action)
             is com.rawr.camera.architecture.PreviewBracketFrame -> previewBracket(action.ev)
+            is com.rawr.camera.architecture.PressCombine -> pressCombine(action.kind)
+            com.rawr.camera.architecture.CancelCombine -> cancelCombine()
         }
     }
 
     private fun PresentationCaptureAction.isDurableCapturePreference(): Boolean = when (this) {
-        CycleOutputFormat, ToggleWaveformMode, is SetWaveformMode -> true
+        CycleOutputFormat, is SetOutputFormat, ToggleWaveformMode, is SetWaveformMode -> true
         is ToggleOverlayArmed, is ToggleFalseColor, is ToggleScope -> true
         ToggleFilmSim, ToggleMultiframe -> true
         is SetCaptureLayout, is SetCaptureGrid -> true
-        is SetCaptureMode, CycleVideoResolution, CycleVideoFps, ToggleVideoLog, is SetVideoAspect, is SetPhotoAspect, is SetTeleZoomMm -> true
+        is SetCaptureMode, CycleVideoResolution, CycleVideoFps, is com.rawr.camera.architecture.SetVideoResolution,
+        is com.rawr.camera.architecture.SetVideoFps, ToggleVideoLog, is SetVideoAspect, is SetPhotoAspect, is SetTeleZoomMm -> true
         CycleSelfTimer, is SetCaptureSelfTimer -> true
         else -> false
     }
@@ -506,6 +544,7 @@ class NativeCaptureScreenController(
         // Invalidate pending gestures and acknowledge their clear before the
         // new lens is selected. Older tap snapshots cannot reopen its box.
         coordinator.clearFocus(focusRequestIds.incrementAndGet())
+        onTapFocusEnded()
         selfTimer.cancel()
         update { current ->
             val pending = CaptureTransitions.applyCameraCapabilities(
@@ -537,6 +576,8 @@ class NativeCaptureScreenController(
         update { CaptureTransitions.beginAutofocus(it, p) }
         overlayTriggers.autofocusStart()
         coordinator.focusAt(p.x, p.y, requestId)
+        // Continuous AF holds the tap until the framing changes; a locked AF tap holds regardless.
+        if (state.value.focus.mode == FocusMode.Af) onTapFocusStarted() else onTapFocusEnded()
     }
 
     /**
@@ -549,6 +590,7 @@ class NativeCaptureScreenController(
         update(CaptureTransitions::clearAutofocus)
         overlayTriggers.autofocusCancel()
         coordinator.clearFocus(requestId)
+        onTapFocusEnded()
     }
 
     /** Face boxes are ephemeral display data: replace when changed, never accumulate. */
@@ -571,6 +613,7 @@ class NativeCaptureScreenController(
             }
         val target = state.focus.target.clamped(0f)
         coordinator.setFocusMode(nativeMode, target.x, target.y, requestId)
+        onTapFocusEnded()
         if (mode == FocusMode.AfLock) overlayTriggers.autofocusStart()
         update { NativeFocusPresentation.requestMode(it, mode) }
     }
@@ -580,6 +623,7 @@ class NativeCaptureScreenController(
         val requestId = focusRequestIds.incrementAndGet()
         update { NativeFocusPresentation.requestManualFocus(it, normalized) }
         coordinator.setManualFocusNormalized(normalized, requestId)
+        onTapFocusEnded()
         overlayTriggers.pulsePeakManual()
     }
 
@@ -593,6 +637,8 @@ class NativeCaptureScreenController(
         val run = com.rawr.camera.night.NightRun.run.value ?: return
         if (run.acquired || run.stopping) return
         com.rawr.camera.night.NightRun.stopping()
+        // STAR TRAILS: the run loop sees it, lets the frame in flight finish and saves what it has.
+        if (com.rawr.camera.night.NightRun.trailsFrames) return
         scope.launch(Dispatchers.IO) {
             val stopped = coordinator.stopLongExposureBurst()
             android.util.Log.i("RawrNight", "NIGHT_STOP stopped=$stopped")
@@ -628,6 +674,35 @@ class NativeCaptureScreenController(
         // What Photo had set (M / S / I), put back after the shot.
         val priorShutterNs = p.shutterValuesNs[current.exposureControl.requestedShutterId]
         val priorIso = p.isoValues[current.exposureControl.requestedIsoId]
+        if (shot.plan == com.rawr.camera.night.NightPlan.StarTrails) {
+            nightJob = scope.launch {
+                val probed = trailsProbe(shot)
+                com.rawr.camera.night.NightRun.arm(probed, android.os.SystemClock.uptimeMillis())
+                com.rawr.camera.night.NightRun.takeShot()  // no Night merge: the run takes single frames
+                try {
+                    // Rawr 17U fork (Dec 19): OIS off for the run. On the tripod the frames jumped 1-2 px against each
+                    // other (the house in frames 1-3), the trails zigzagged with it; put back after.
+                    coordinator.setOisEnabled(false)
+                    android.util.Log.i("RawrNight", "TRAILS_OIS off")
+                    coordinator.setExposureMode(ExposureMode.Manual.ordinal)
+                    coordinator.setManualExposureTimeNs((probed.frameShutterS * 1e9).toLong())
+                    coordinator.setManualSensitivity(probed.iso)
+                    delay(NIGHT_SETTLE_MS)
+                    runTrails(probed, token)
+                } finally {
+                    withContext(NonCancellable) {
+                        coordinator.setOisEnabled(com.rawr.camera.video.StabilizerState.ois.value)
+                        coordinator.setExposureMode(priorMode.ordinal)
+                        if (priorMode != ExposureMode.Auto) {
+                            priorShutterNs?.let(coordinator::setManualExposureTimeNs)
+                            priorIso?.let(coordinator::setManualSensitivity)
+                        }
+                        com.rawr.camera.night.NightRun.clear()
+                    }
+                }
+            }
+            return
+        }
         nightJob = scope.launch {
             com.rawr.camera.night.NightRun.arm(shot, android.os.SystemClock.uptimeMillis())
             try {
@@ -658,6 +733,210 @@ class NativeCaptureScreenController(
                 }
             }
         }
+    }
+
+    /**
+     * STAR TRAILS' probe at the press (from apos-fandango's Rawr X14U, Dec 9 / Dec 17, his astroProbe): waits (up to
+     * 2 s) for two viewfinder frames, reads the second's scene median and replans with it (NightPlanner.trailsForProbe:
+     * a bright sky gets a lower ISO, then shorter frames). Here the frames are the viewfinder's own AE exposure, not a
+     * Night one: the level is scaled by the exposure ratio. The plan as it was when no reading comes.
+     */
+    private suspend fun trailsProbe(shot: com.rawr.camera.night.NightShot): com.rawr.camera.night.NightShot {
+        coordinator.setNightProbeActive(true)
+        try {
+            val started = android.os.SystemClock.uptimeMillis()
+            var seen = 0
+            var last: org.json.JSONObject? = null
+            var lastKey = Double.NaN
+            while (android.os.SystemClock.uptimeMillis() - started < 2_000L) {
+                delay(100L)
+                val j = runCatching { org.json.JSONObject(coordinator.nightProbe()) }.getOrNull() ?: continue
+                if (!j.optBoolean("valid")) continue
+                val key = j.optDouble("keyEv")
+                if (key == lastKey) continue  // the same frame again
+                lastKey = key
+                last = j
+                if (++seen >= 2) break
+            }
+            val j = last ?: run {
+                android.util.Log.i("RawrNight", "NIGHT_PROBE none (no viewfinder frame): plan kept")
+                return shot
+            }
+            val keyRel = j.optDouble("keyEv") - j.optDouble("clipEv")
+            val (out, level) = com.rawr.camera.night.NightPlanner.trailsForProbe(
+                shot, j.optDouble("shutterNs") / 1e9, j.optDouble("iso"), keyRel)
+            android.util.Log.i("RawrNight", "NIGHT_PROBE shutter=${j.optDouble("shutterNs") / 1e9}s iso=${j.optDouble("iso")} " +
+                "key=${"%.2f".format(java.util.Locale.ROOT, keyRel)}EV p90=${"%.2f".format(java.util.Locale.ROOT, j.optDouble("p90Ev") - j.optDouble("clipEv"))}EV " +
+                "frames=$seen level=${"%.4f".format(java.util.Locale.ROOT, level)} -> ${out.frames} x ${out.frameShutterS}s " +
+                "iso${out.iso} tooBright=${out.tooBright}${if (out == shot) " (kept)" else ""}")
+            return out
+        } finally {
+            coordinator.setNightProbeActive(false)
+        }
+    }
+
+    /**
+     * NIGHT STAR TRAILS (from apos-fandango's Rawr X14U, Dec 17, his runTrails; here on this fork's still path): long
+     * stills one at a time (the next asked for when the last one's RAW is in), each added to the native running combine,
+     * the live build-up shown after each. Ends at the TIME, on the shutter, at 45 °C or when frames stop coming; then
+     * the result is saved as the run's photo (DNG / JPEG as Photo's format). The frames are DNGs in their own folder,
+     * Documents/Rawr Night/TRAILS_<date> (out of the galleries), for other stacking software.
+     */
+    private suspend fun runTrails(shot: com.rawr.camera.night.NightShot, token: Any) {
+        val frameNs = (shot.frameShutterS * 1e9).toLong()
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+        val started = android.os.SystemClock.uptimeMillis()
+        var frames = 0  // frames the camera gave (used, or left out by the combine as smeared)
+        var lost = 0
+        var version = 0
+        var reason = "time"
+        coordinator.trailsArm(frameNs, TRAILS_PREVIEW_WIDTH)
+        com.rawr.camera.night.NightRun.trailsFrames = true
+        com.rawr.camera.night.NightRun.trails(com.rawr.camera.night.NightRun.Trails(0, 0L))
+        // Documents, out of the galleries (vstar2: in DCIM every frame showed in Google Photos' timeline).
+        com.rawr.camera.storage.CaptureFileNames.stillFolder = "Documents/Rawr Night/TRAILS_$stamp"
+        android.util.Log.i("RawrNight", "TRAILS_START frame=${shot.frameShutterS}s iso=${shot.iso} frames=${shot.frames} folder=TRAILS_$stamp")
+        try {
+            while (currentCoroutineContext().isActive) {
+                val run = com.rawr.camera.night.NightRun.run.value
+                if (run == null || run.stopping) { reason = "stop"; break }
+                if (shot.frames in 1..frames) { reason = "time"; break }
+                val temp = com.rawr.camera.night.NightRun.phoneTempC
+                if (temp.isFinite() && temp >= TRAILS_STOP_TEMP_C) { reason = "heat ${"%.1f".format(java.util.Locale.ROOT, temp)}C"; break }
+                if (lost >= 3) { reason = "frames lost"; break }
+                val before = coordinator.trailsStatus()
+                com.rawr.camera.storage.CaptureFileNames.setNextStillSuffix("_TRAILS_%04d".format(java.util.Locale.US, frames + lost + 1))
+                enqueueStillCapture(token, CaptureOutputFormat.Dng)
+                // This frame's RAW in (used, left out as smeared, or refused), or given up after its exposure and a margin.
+                // vstar2 (Dec 18): a frame the combine left out as smeared didn't change the used count, so the run
+                // waited the whole margin for it and counted it lost: the frames taken in are counted now.
+                val limit = android.os.SystemClock.uptimeMillis() + (shot.frameShutterS * 1000).toLong() + TRAILS_FRAME_MARGIN_MS
+                var got = false
+                while (android.os.SystemClock.uptimeMillis() < limit) {
+                    delay(100L)
+                    val s = coordinator.trailsStatus()
+                    if (s[4] > before[4]) { got = true; break }
+                    if (s[1] > before[1]) break
+                }
+                if (got) { frames++; lost = 0 } else lost++
+                // The build-up after this frame (or the last one again when the frame was refused).
+                val p = coordinator.trailsPreview(version)
+                if (p != null) version = p[3]
+                val prev = com.rawr.camera.night.NightRun.trails.value
+                com.rawr.camera.night.NightRun.trails(com.rawr.camera.night.NightRun.Trails(
+                    frames, android.os.SystemClock.uptimeMillis() - started,
+                    p?.get(0) ?: prev?.width ?: 0, p?.get(1) ?: prev?.height ?: 0,
+                    p?.copyOfRange(4, p.size) ?: prev?.argb, version))
+                android.util.Log.i("RawrNight", "TRAILS_FRAME n=$frames got=$got lost=$lost status=${coordinator.trailsStatus().joinToString(",")}")
+            }
+        } finally {
+            withContext(NonCancellable) {
+                com.rawr.camera.night.NightRun.trails(com.rawr.camera.night.NightRun.trails.value?.copy(finishing = true, stopReason = reason))
+                // A frame still on its way (the stop came mid-exposure): let it in, up to its exposure.
+                val waitUntil = android.os.SystemClock.uptimeMillis() + (shot.frameShutterS * 1000).toLong() + 3_000L
+                while (coordinator.stillCaptureHoldsCamera() && android.os.SystemClock.uptimeMillis() < waitUntil) delay(200L)
+                com.rawr.camera.storage.CaptureFileNames.stillFolder = null
+                com.rawr.camera.storage.CaptureFileNames.setNextStillSuffix("")
+                val status = coordinator.trailsStatus()
+                android.util.Log.i("RawrNight", "TRAILS_END reason=$reason frames=${status[0]} refused=${status[1]} hot=${status[2]} " +
+                    "minutes=${"%.1f".format(java.util.Locale.ROOT, (android.os.SystemClock.uptimeMillis() - started) / 60000.0)}")
+                // The result: the next still adopts it (in Photo's format, among the photos).
+                if (status[0] > 0 && coordinator.trailsRequestResult()) {
+                    // It needs no camera frame: back to the viewfinder's exposure first, so the still doesn't ask the
+                    // camera for another long one.
+                    coordinator.setExposureMode(ExposureMode.Auto.ordinal)
+                    delay(300L)
+                    com.rawr.camera.storage.CaptureFileNames.setNextStillSuffix("_TRAILS")
+                    enqueueStillCapture(token)
+                    delay(1_500L)
+                }
+                com.rawr.camera.night.NightRun.trailsFrames = false
+                coordinator.trailsDisarm()
+            }
+        }
+    }
+
+    // ---- DRIVE on DOUBLE / DIPTYCH (Rawr 17U fork) ----------------------------------------------------------------
+    // Two presses, two ordinary photos (single frames, saved as usual, named _1 / _2); native keeps both RAWs
+    // (CombineSession) and after the second the combined one is taken as a third still that adopts the result, as
+    // NIGHT STAR TRAILS' result is (runTrails above, from apos-fandango's Rawr X14U). DOUBLE shows the first photo as a
+    // ghost over the viewfinder while the second is framed.
+    private var combineJob: Job? = null
+
+    private fun pressCombine(kind: Int) {
+        val drive = com.rawr.camera.burst.CombineDrive
+        if (combineJob?.isActive == true || nightJob?.isActive == true || bracketJob?.isActive == true) return
+        val token = foregroundToken() ?: return
+        val run = drive.run.value
+        val name = com.rawr.camera.burst.CombineDrive.name(kind)
+        if (run == null || run.kind != kind) {
+            // Not on the full-size (50 MP / 200 MP) routes: their frames don't come through as one packed RAW.
+            if (state.value.fullSizeCapture) {
+                android.util.Log.i("RawrCombine", "COMBINE_REFUSED full-size route")
+                drive.finished("NOT ON 50 MP")
+                return
+            }
+            coordinator.combineArm(kind, COMBINE_PREVIEW_WIDTH)
+        }
+        val shot = (run?.takeIf { it.kind == kind }?.taken ?: 0) + 1
+        drive.set((run?.takeIf { it.kind == kind } ?: com.rawr.camera.burst.CombineDrive.Run(kind)).copy(busy = true))
+        combineJob = scope.launch {
+            var ok = false
+            try {
+                val before = coordinator.combineStatus()
+                drive.shooting = true
+                com.rawr.camera.storage.CaptureFileNames.setNextStillSuffix("_${name}_$shot")
+                enqueueStillCapture(token)
+                // This photo's RAW kept (or refused), or given up after a margin.
+                val limit = android.os.SystemClock.uptimeMillis() + COMBINE_FRAME_MARGIN_MS
+                while (android.os.SystemClock.uptimeMillis() < limit) {
+                    delay(100L)
+                    val s = coordinator.combineStatus()
+                    if (s[0] > before[0]) { ok = true; break }
+                    if (s[1] > before[1]) break
+                }
+                android.util.Log.i("RawrCombine", "COMBINE_SHOT kind=$name n=$shot kept=$ok status=${coordinator.combineStatus().joinToString(",")}")
+                if (!ok) {
+                    coordinator.combineDisarm()
+                    drive.finished("NOT KEPT")
+                    return@launch
+                }
+                if (shot == 1) {
+                    val p = if (kind == com.rawr.camera.burst.CombineDrive.DOUBLE) coordinator.combinePreview(0) else null
+                    drive.set(com.rawr.camera.burst.CombineDrive.Run(kind, taken = 1,
+                        ghostWidth = p?.get(0) ?: 0, ghostHeight = p?.get(1) ?: 0,
+                        ghost = p?.copyOfRange(4, p.size), version = p?.get(3) ?: 0))
+                    return@launch
+                }
+                // Both in: the result is the next still's frame (no camera frame is waited for).
+                while (coordinator.stillCaptureHoldsCamera()) delay(100L)
+                if (!coordinator.combineRequestResult()) {
+                    coordinator.combineDisarm()
+                    drive.finished("NO RESULT")
+                    return@launch
+                }
+                com.rawr.camera.storage.CaptureFileNames.setNextStillSuffix("_$name")
+                enqueueStillCapture(token)
+                delay(1_500L)
+                drive.finished("$name · SAVED")
+            } finally {
+                withContext(NonCancellable) {
+                    drive.shooting = false
+                    com.rawr.camera.storage.CaptureFileNames.setNextStillSuffix("")
+                    if (drive.run.value?.busy == true) {
+                        coordinator.combineDisarm()
+                        drive.finished("STOPPED")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun cancelCombine() {
+        if (combineJob?.isActive == true) return
+        if (com.rawr.camera.burst.CombineDrive.run.value == null) return
+        coordinator.combineDisarm()
+        com.rawr.camera.burst.CombineDrive.finished("CANCELLED")
     }
 
     // ---- DRIVE on BRACKET (Rawr 17U fork; the idea and choices from apos-fandango's rawr-xiaomi14u) ----------------
@@ -823,8 +1102,8 @@ class NativeCaptureScreenController(
         }
     }
 
-    private fun enqueueStillCapture(token: Any) {
-        val format = CaptureOutputFormat.from(state.value.dngEnabled, state.value.jpegEnabled,
+    private fun enqueueStillCapture(token: Any, formatOverride: CaptureOutputFormat? = null) {
+        val format = formatOverride ?: CaptureOutputFormat.from(state.value.dngEnabled, state.value.jpegEnabled,
                                               state.value.capabilities.dngOnly)
         // Hold starts at the press; the capture serial hands ownership to native when submission begins.
         if (state.value.hdrPlusBracketedActive || state.value.fullSizeCapture) update { it.copy(bracketHoldPresses = it.bracketHoldPresses + 1, fullSizePressSerial = it.fullSizeCaptureSerial) }
@@ -887,6 +1166,12 @@ class NativeCaptureScreenController(
         val prepared = snapshotPresentation.prepare(state.value, snapshot) ?: return
         update { current ->
             prepared.project(current, focusRequestIds.get(), whiteBalanceRequestIds.get())
+        }
+        // Native owns the tap's lifetime: follow it, so a tap native dropped (camera reopen, teardown)
+        // stops the framing watcher too. Snapshots predating the latest gesture are ignored.
+        if (snapshot.focusRequestId >= focusRequestIds.get()) {
+            if (snapshot.tapKept) onTapFocusKept()
+            else if (!snapshot.tapAfActive) onTapFocusEnded()
         }
         selfTimer.reconcile()
     }

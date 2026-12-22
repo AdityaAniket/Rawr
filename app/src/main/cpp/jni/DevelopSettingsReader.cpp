@@ -81,6 +81,20 @@ std::uint32_t captureSharpenIterations(Json& recipe) {
     const std::string level = recipe.text("captureSharpeningLevel");
     return level == "Sharpest" ? 6u : level == "Sharp" ? 4u : level == "Medium" ? 3u : 2u;
 }
+bool captureSharpenFineDetail(Json& recipe) { return recipe.text("captureSharpeningMethod") == "FineDetail"; }
+void readLookDescription(Json& recipe, develop::DevelopSettings& out) {
+    if (!recipe.flag("lookEngine", false)) return;
+    out.lookDescription = recipe.text("lookDescription");
+    out.lookDescriptionFilm = recipe.text("lookDescriptionFilm");
+}
+std::optional<rawrcam::tonemap_integration::LookSpec> readLook(Json& recipe) {
+    if (!recipe.flag("lookEngine", false)) return std::nullopt;
+    rawrcam::tonemap_integration::LookSpec spec{};
+    spec.controls = rawrcam::tonemap_integration::parseLookControls(recipe.text("lookControls"));
+    spec.lookLutId = recipe.text("lookLut");
+    if (spec.lookLutId == "null") spec.lookLutId.clear();
+    return spec;
+}
 develop::DevelopSettings readRendererDevelopSettings(Json& json) {
     develop::DevelopSettings out{};
     out.importedLutProfileId = json.text("importedProfileId");
@@ -133,6 +147,9 @@ develop::DevelopSettings readRendererDevelopSettings(Json& json) {
     out.highlightThreshold = std::clamp(float(json.number("highlightThreshold", 1)), 0.5f, 2.0f);
     out.highlightCompression = std::clamp(float(json.number("highlightCompression", 45)), 0.0f, 300.0f);
     out.captureSharpenIterations = captureSharpenIterations(json);
+    out.captureSharpenFineDetail = captureSharpenFineDetail(json);
+    out.look = readLook(json);
+    readLookDescription(json, out);
 
     return out;
 }

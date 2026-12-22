@@ -99,6 +99,15 @@ object SettingsReducer {
             SettingsDestination.Section(SettingsSection.PhotoHub)
         }
 
+        // Look engine (rextone, #230): Rextone opens from the Looks page; Looks sits under the fork's Look hub.
+        SettingsSection.Rextone -> {
+            SettingsDestination.Section(SettingsSection.Looks)
+        }
+
+        SettingsSection.Looks -> {
+            SettingsDestination.Section(SettingsSection.LookHub)
+        }
+
         SettingsSection.ImageTone, SettingsSection.DynamicRange, SettingsSection.FilmSim -> {
             SettingsDestination.Section(SettingsSection.LookHub)
         }

@@ -31,6 +31,7 @@ internal fun reduceAppSettings(
     is SetShutterSound -> state.withValues(state.values.copy(shutterSound = action.enabled))
     is SetShutterSoundFollowSystem -> state.withValues(state.values.copy(shutterSoundFollowSystem = action.enabled))
     is SetVoiceShutter -> state.withValues(state.values.copy(voiceShutter = action.enabled))
+    is SetAutoTrigger -> state.withValues(state.values.copy(autoTrigger = action.id.coerceIn(0, 6)))
     is SetWatchRemote -> state.withValues(state.values.copy(watchRemote = action.enabled))
     is SetTeleZoomStyle -> state.withValues(state.values.copy(teleZoomStyle = action.id))
     is SetTeleZoomAlwaysOn -> state.withValues(state.values.copy(teleZoomAlwaysOn = action.enabled))
@@ -48,6 +49,14 @@ internal fun reduceAppSettings(
 
     is SetPersistentEngineEnabled -> {
         state.withValues(state.values.copy(persistentEngineEnabled = action.enabled))
+    }
+
+    is SetLookEngineEnabled -> {
+        state.withValues(state.values.copy(lookEngineEnabled = action.enabled).withLookLibraryReady())
+    }
+
+    is SetLook -> {
+        state.withValues(state.values.copy(look = action.look))
     }
 
     is SetCustomGpuDriverEnabled -> {

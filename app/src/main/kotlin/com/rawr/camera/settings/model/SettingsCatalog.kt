@@ -12,7 +12,7 @@ import com.rawr.camera.model.ImageToneState
  */
 
 object SettingsCatalog {
-    const val DEFAULT_OUTPUT_COLOR_SPACE_ID = "output.srgb"
+    const val DEFAULT_OUTPUT_COLOR_SPACE_ID = "output.displayp3"
     const val OUTPUT_DISPLAY_P3_ID = "output.displayp3"
     const val DEFAULT_TRANSFER_FUNCTION_ID = "transfer.srgb"
 
@@ -57,7 +57,7 @@ object SettingsCatalog {
             listOf(
                 ChoiceCandidate("dng.linear16", "Linear DNG 16-bit (Processed)", "Demosaiced, denoised, lossless 16-bit linear RAW"),
                 ChoiceCandidate("dng.lossless", "Lossless", "Compressed CFA DNG, smaller files"),
-                ChoiceCandidate("dng.uncompressed", "Uncompressed", "Legacy CFA layout, largest files")
+                ChoiceCandidate("dng.uncompressed", "Uncompressed", "Legacy layout, largest files")
             ),
         maxPostGainChoices =
             listOf(

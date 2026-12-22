@@ -292,6 +292,7 @@ internal fun RendererControls(stage: RendererStage, v: SettingsValues, dispatch:
                         EditorChoice("Strength",v.photoCaptureSharpeningLevel.label,CaptureSharpeningLevel.entries.map{it.label}){
                             send(SetPhotoCaptureSharpeningLevel(CaptureSharpeningLevel.entries[it]))
                         }
+                        EditorToggle("Fine detail (experimental)",v.photoCaptureSharpeningFineDetail){send(SetPhotoCaptureSharpeningFineDetail(it))}
                     }
                 }
             }
@@ -386,7 +387,7 @@ internal fun RendererControls(stage: RendererStage, v: SettingsValues, dispatch:
                 }
             }
             RendererStage.RENDER -> {
-                val mode=if(v.filmSimEnabled)"Film Sim" else if(v.colorRenderProfile==ColorRenderProfile.AgX)"AgX" else "RAWR"
+                val mode=if(v.filmOn())"Film Sim" else if(v.colorRenderProfile==ColorRenderProfile.AgX)"AgX" else "RAWR"
                 EditorChoice("Tone Mapping",mode,listOf("RAWR","AgX","Film Sim")){
                     send(SetFilmSimEnabled(it==2))
                     if(it==0)send(SetColorRenderProfile(ColorRenderProfile.RawrBase))
@@ -395,8 +396,8 @@ internal fun RendererControls(stage: RendererStage, v: SettingsValues, dispatch:
                 val modeState = rememberSaveableStateHolder()
                 key(mode) {
                 modeState.SaveableStateProvider(mode) {
-                if(v.filmSimEnabled) {
-                    val presets = (FilmFactoryPresets.all + v.filmPresets).distinctBy { it.id }
+                if(v.filmOn()) {
+                    val presets = (v.filmPresets + FilmFactoryPresets.all).distinctBy { it.id }
                     val presetLabel = v.selectedFilmPreset()?.name?.let {
                         if (v.isFilmPresetModified()) "$it · Modified" else it
                     } ?: "Custom"
@@ -404,7 +405,7 @@ internal fun RendererControls(stage: RendererStage, v: SettingsValues, dispatch:
                         send(SelectFilmPreset(presets[it].id))
                     }
                     RendererFilmPresetActions(v, dispatch)
-                    FilmSimCatalog.sections.filter { it.section != FilmSimSection.Output }.forEach { section -> RendererFilmGroup(section.section, v.filmSimLook, dispatch) {
+                    FilmSimCatalog.sections.filter { it.section != FilmSimSection.Output }.forEach { section -> RendererFilmGroup(section.section, v.filmValues(), dispatch) {
                         section.subsections.forEach { sub ->
                           // The group header toggle already owns these enables.
                           val controls = sub.controls.filterNot { it is FilmControl.Flag && it.flag in headerOwnedFilmFlags }
@@ -414,10 +415,10 @@ internal fun RendererControls(stage: RendererStage, v: SettingsValues, dispatch:
                           EditorGroup(title) {
                             controls.forEach { control -> when(control) {
                                 is FilmControl.Numeric -> { val s=FilmSimSpecs.forParameter(control.parameter)
-                                    EditorNumber(s.label,v.filmSimLook.numericValue(s.parameter),s.minimum,s.maximum,s.step,s.defaultValue){send(SetFilmSimNumericValue(s.parameter,it))} }
+                                    EditorNumber(s.label,v.filmValues().numericValue(s.parameter),s.minimum,s.maximum,s.step,v.filmNumericBase(s.parameter)){send(SetFilmSimNumericValue(s.parameter,it))} }
                                 is FilmControl.Discrete -> { val options=control.field.options()
-                                    EditorChoice(editorDisplayName(control.field.name),options.getOrElse(v.filmSimLook.discretePosition(control.field)){"Custom"},options){send(SetFilmSimDiscreteValue(control.field,control.field.storedValue(it)))} }
-                                is FilmControl.Flag -> EditorToggle(editorDisplayName(control.flag.name),v.filmSimLook.flagValue(control.flag)){send(SetFilmSimFlag(control.flag,it))}
+                                    EditorChoice(editorDisplayName(control.field.name),options.getOrElse(v.filmValues().discretePosition(control.field)){"Custom"},options){send(SetFilmSimDiscreteValue(control.field,control.field.storedValue(it)))} }
+                                is FilmControl.Flag -> EditorToggle(editorDisplayName(control.flag.name),v.filmValues().flagValue(control.flag)){send(SetFilmSimFlag(control.flag,it))}
                             } }
                           }
                         }

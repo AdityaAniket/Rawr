@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "camera/CameraWhiteBalanceControls.h"
+#include "imaging/LoficAutoExposure.h"
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -84,7 +85,12 @@ std::optional<CameraPriorityAudit> CameraResultState::observe(CameraControlState
     // Learn the active sensitivity coordinate conversion only from frames whose
     // request provenance actually owns sensitivity. Camera2 Auto/S priority does
     // not own that axis and must never be used to calibrate it.
-    if (provenance && provenance->requestedSensitivity > 0 && frame.sensitivity > 0 &&
+    // The LOFIC HAL can return its base ISO for an interior request (e.g. 127 -> 50).
+    // Learning 50/127 here would make the next frame look ~1.35 EV too dark.
+    const bool loficFloor = frame.cameraContext && frame.cameraContext->rawPacked14 &&
+                            frame.sensitivity == imaging::lofic_ae::kIsoBase;
+    if (provenance && !loficFloor && !provenance->loficCapture && !frame.loficExposureTransient &&
+        provenance->requestedSensitivity > 0 && frame.sensitivity > 0 &&
         provenance->exposureMode == ExposureControlMode::Manual &&
         // Endpoint requests can be clamped in forced sensor modes. Their
         // result/request quotient is not a measurement of the gain scale.

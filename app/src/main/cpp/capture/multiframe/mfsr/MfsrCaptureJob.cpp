@@ -373,6 +373,7 @@ void MfsrCaptureJob::runStages(Published& published) {
     outputInfo.dualLabel = "n/a";
     outputInfo.fccSteps = mergedJpeg.develop.fccSteps;
     outputInfo.captureSharpenIterations = mergedJpeg.develop.captureSharpenIterations;
+    outputInfo.captureSharpenFineDetail = mergedJpeg.develop.captureSharpenFineDetail;
     outputInfo.lscEnabled = mergedJpeg.develop.lensShadingCorrectionEnabled;
     outputInfo.highlightReconstructionEnabled = mergedJpeg.develop.highlightReconstructionEnabled;
     outputInfo.highlightMethodLabel =
@@ -381,7 +382,9 @@ void MfsrCaptureJob::runStages(Published& published) {
     outputInfo.subsampling = rawrcam::encoding::jpeg::subsamplingLabel(mergedJpeg.output.subsampling);
     outputInfo.colorProfile = mergedJpeg.output.rendererDisplayName;
     const TonemapUiValues toneUi =
-        rawrcam::encoding::jpeg::toneParametersFrom(frozenTonemap, mergedJpeg.develop.colorRenderProfile);
+        rawrcam::encoding::jpeg::toneParametersFrom(frozenTonemap, mergedJpeg.develop.colorRenderProfile,
+                                                    mergedJpeg.develop.lookDescription,
+                                                    mergedJpeg.develop.lookDescriptionFilm);
     MultiframeStageTimings mfStages{};
     mfStages.sharpnessMs = sharpnessMs;
     mfStages.baseSelectMs = work->baseSelectMs;
@@ -666,6 +669,9 @@ void MfsrCaptureJob::runStages(Published& published) {
                                : motionCombine == 1 ? "long-exposure stack CFA (Smooth: frames averaged)"
                                : motionCombine == 2 ? "long-exposure stack CFA (Light trails: brightest moments)"
                                                     : "long-exposure stack CFA (Smooth handheld: frames aligned, then averaged)";
+        outputInfo.chromaDenoiseLabel = result->context && result->context->chromaDenoise
+                                            ? "chroma (measured per image, merged)"
+                                            : "off";
         {
             const bool filmActual = completed.filmRendered && !jpegContext.output.filmDescription.empty();
             jpegContext.output.imageDescription =
@@ -1067,8 +1073,11 @@ void MfsrCaptureJob::runStages(Published& published) {
                         persistence::resolvedRecipe(work->frozenTonemap, scaledGain, work->filmEnabled, work->filmLook);
                     LOGI("MULTIFRAME_UNDER_LAYER frames=%u outputScale=-%.2fEV", tuning.underFrames, mergeResult->outputScaleEv);
                 }
-                // HDR+ Quality is an exposure-weighted mean on the raw grid; Rexture (per-pixel weights) has no
-                // closed-form noise, keep the reference profile there.
+                // The merged DNG's NoiseProfile is measured from its own mosaic (every algorithm: the reference frame's
+                // sensor profile describes one frame, and on some devices not even that). Where the mosaic cannot be
+                // measured, HDR+ Quality (an exposure-weighted mean on the raw grid) falls back to the reference profile
+                // scaled by its closed-form noise; Rexture (per-pixel weights) has none and keeps the reference profile.
+                mergedDng.measureNoiseProfile = true;
                 if (tuning.mergeAlgorithm != kMergeAlgorithmRexture && job->metadata.size() == job->frames.size()) {
                     mergedDng.noiseVarianceScale = mergedNoiseVarianceScale(
                         job->metadata, job->referenceIndex, tuning.mergeAlgorithm == kMergeAlgorithmHdrPlusBracketed);
@@ -1304,6 +1313,7 @@ void MfsrCaptureJob::runStages(Published& published) {
                     camera.geometry.activeArray, job->referenceMetadata.scalerCropRegion);
                 mergedJpeg.output.captureSensorSizeMm = camera.sensorPhysicalSizeMm;
                 mergedJpeg.output.captureLensFacing = camera.lensFacing;
+                mergedJpeg.output.captureLensId = camera.lensId;
                 const auto widestAperture = rawrcam::encoding::widestLensAperture(camera.availableApertures);
                 mergedJpeg.output.captureLensOptics =
                     rawrcam::encoding::lensIdentityOptics(camera.availableFocalLengthsMm, widestAperture);
@@ -1432,6 +1442,7 @@ void MfsrCaptureJob::runStages(Published& published) {
                 renderedContext.filmLook.filmExposureEv += liftEv;
                 renderedContext.sensorToLinearSrgb = job->referenceColor.cameraToLinearSrgbRowMajor;
                 develop::applyDevelopSettings(renderedContext, mergedJpeg.develop);
+                renderedContext.mergedInput = true;
                 // The single-frame denoisers (Image > Denoise: wavelet) never
                 // runs here; Kotlin resolves them off and native
                 // enforces it. The multiframe Chroma Denoise toggle instead runs
@@ -1625,6 +1636,7 @@ void MfsrCaptureJob::runStages(Published& published) {
                     mergedJpeg.output.highlightReconstructionMs = renderedDone->highlightReconstructionMs;
                     mergedJpeg.output.refinementMs = renderedDone->refinementMs;
                     mergedJpeg.output.tonemapMs = renderedDone->tonemapMs;
+                    mergedJpeg.output.lookStageMs = renderedDone->lookStageMs;
                     mergedJpeg.output.denoiseMs = renderedDone->denoiseMs;
                     mergedJpeg.output.gainmapMs = renderedDone->gainmapMs;
                     mergedJpeg.output.postTailMs = renderedDone->postTailMs;

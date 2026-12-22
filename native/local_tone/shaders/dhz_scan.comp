@@ -1,0 +1,55 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// One workgroup: find the histogram bin holding the wanted rank (pass 0: floor(0.95 count), the
+// quantile of hazeremoval.c), extend the prefix, clear the histogram for the next pass. After the
+// last pass the prefix is the exact key of the quantile.
+layout(local_size_x = 256) in;
+#include "dhz_common.glsl"
+
+shared uint part[256];
+
+void main() {
+    uint t = gl_LocalInvocationIndex;
+    uint s = 0u;
+    for (uint k = 0u; k < 8u; ++k) s += hist[t * 8u + k];
+    part[t] = s;
+    barrier();
+    for (uint off = 1u; off < 256u; off <<= 1u) {
+        uint v = t >= off ? part[t - off] : 0u;
+        barrier();
+        part[t] += v;
+        barrier();
+    }
+    uint incl = part[t], excl = incl - s, total = part[255];
+    uint rank = pc.pass_ == 0u ? uint(floor(float(total) * 0.95)) : st.rank;
+    uint prefix = st.prefix;
+    bool mine = total > 0u && rank >= excl && rank < incl;
+    uint bin = 0u, below = excl;
+    if (mine) {
+        uint run = excl;
+        for (uint k = 0u; k < 8u; ++k) {
+            uint c = hist[t * 8u + k];
+            if (rank < run + c) {
+                bin = t * 8u + k;
+                below = run;
+                break;
+            }
+            run += c;
+        }
+    }
+    barrier();
+    for (uint k = 0u; k < 8u; ++k) hist[t * 8u + k] = 0u;
+    if (mine) {
+        uint p = pc.pass_ == 0u ? bin : (prefix << pc.bits) | bin;
+        st.prefix = p;
+        st.rank = rank - below;
+        if (pc.pass_ == 0u) st.total = total;
+        if (pc.pass_ == 2u) {
+            if (pc.mode == 0u) st.crit = dhzUnkey(p);
+            else st.critB = dhzUnkey(p);
+        }
+    } else if (t == 0u && total == 0u && pc.pass_ == 0u) {
+        if (pc.mode == 0u) st.crit = 0.0;
+        else st.critB = 0.0;
+    }
+}

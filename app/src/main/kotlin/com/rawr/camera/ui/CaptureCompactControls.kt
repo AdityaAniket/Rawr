@@ -140,8 +140,11 @@ private fun CompactStripStack(
             filmQuick!!.selectedPresetId?.let { filmQuick.activePresetName }
                 ?: com.rawr.camera.settings.model.FilmStocks.films.getOrNull(filmQuick.discretes["Film"]?.selectedIndex ?: -1)
                 ?: filmQuick.activePresetName
+        } else if (renderProfiles.look != null) {
+            // Look engine on (#230): the name of the look in use.
+            renderProfiles.looks.firstOrNull { it.id == renderProfiles.activeLookId }?.name ?: "RAWR NTRL"
         } else renderProfiles.options.firstOrNull { it.id == renderProfiles.selectedId }?.label ?: "RAWR NTRL"
-        val lookModified = if (filmOwner) filmQuick!!.modified || filmQuick.params.values.any { !it.isDefault } else !renderProfiles.log && (state.renderExposureTenths != 0 ||
+        val lookModified = if (filmOwner) filmQuick!!.modified || filmQuick.params.values.any { !it.isDefault } else if (renderProfiles.look != null) renderProfiles.lookModified || state.renderExposureTenths != 0 else !renderProfiles.log && (state.renderExposureTenths != 0 ||
             com.rawr.camera.model.TonemapCatalog.tone.any {
                 !com.rawr.camera.model.TonemapCatalog.isDefault(state, requireNotNull(it.param))
             } || renderProfiles.agx?.modified == true)
@@ -155,7 +158,12 @@ private fun CompactStripStack(
             .padding(horizontal = 6.dp, vertical = 4.dp)
             .background(androidx.compose.ui.graphics.Color(0xEB0E0E10), androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
             .padding(6.dp) else Modifier
-        if (filmOwner) {
+        // Rawr 17U fork: look engine on (#230) - a film look's sheet has a LOOKS chip that shows the look library
+        // instead; picking a look or closing the sheet goes back to the usual sheet.
+        val engineLooks = renderProfiles.look != null
+        var looksOverFilm by remember { mutableStateOf(false) }
+        LaunchedEffect(renderProfiles.activeLookId, LookSheetState.open) { looksOverFilm = false }
+        if (filmOwner && !(engineLooks && looksOverFilm)) {
             FilmStrip(
                 quick = if (state.captureMode == com.rawr.camera.model.CaptureMode.Video) filmQuick.forVideoSheet()
                     else filmQuick,
@@ -173,9 +181,10 @@ private fun CompactStripStack(
                 onHoldLook = { held -> onFilmEvent(CaptureFilmEvent.HoldLook(held?.edit, held?.mode ?: 0)) },
                 open = LookSheetState.open && quick.showLook,
                 onCloseSheet = { LookSheetState.open = false },
-                onImportPhotoLook = { name, look -> onFilmEvent(CaptureFilmEvent.ImportPreset(name, look)) }
+                onImportPhotoLook = { name, look -> onFilmEvent(CaptureFilmEvent.ImportPreset(name, look)) },
+                onLooks = if (engineLooks) ({ looksOverFilm = true }) else null
             )
-        } else if ((!state.filmSimEnabled || forceTonemapStrip) && LookSheetState.open && quick.showLook) {
+        } else if ((!state.filmSimEnabled || forceTonemapStrip || (engineLooks && looksOverFilm)) && LookSheetState.open && quick.showLook) {
             LookSheetPanel(
                 profiles = renderProfiles,
                 state = state,

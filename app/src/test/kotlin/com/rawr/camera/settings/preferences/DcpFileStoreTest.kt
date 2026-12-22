@@ -18,6 +18,12 @@ class DcpFileStoreTest {
     private fun store(inspect: (String) -> Array<String> = { arrayOf("", "Test profile", "") }) =
         DcpFileStore(temporary.root, inspect) { null }
 
+    @Test fun fileNameLabelsProfileInsteadOfGenericEmbeddedName() {
+        val files = store { arrayOf("", "Adobe Standard", "") }
+        assertEquals("My Look", files.add(byteArrayOf(21), "My Look.dcp").name)
+        assertEquals("Adobe Standard", files.add(byteArrayOf(22)).name)
+    }
+
     @Test fun equalImportsShareOneFileAndKeepTheProfileName() {
         val files = store()
         val bytes = byteArrayOf(1, 2, 3)

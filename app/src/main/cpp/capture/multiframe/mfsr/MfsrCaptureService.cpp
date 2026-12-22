@@ -358,6 +358,16 @@ std::uint64_t MfsrCaptureService::start(std::unique_ptr<PendingMultiframeCapture
                     restored->mergedJpeg.output.pressedAtBoottimeNs = original.mergedJpeg.output.pressedAtBoottimeNs;
                     // Not part of the journal: carried over from the live request.
                     restored->mergedJpeg.develop.multiframeNativeRgb = original.mergedJpeg.develop.multiframeNativeRgb;
+                    // The look and its description are not in the journal either: without them a restored burst
+                    // (every full-size one) renders without the look the shot was taken with.
+                    restored->mergedJpeg.develop.look = original.mergedJpeg.develop.look;
+                    restored->mergedJpeg.develop.lookDescription = original.mergedJpeg.develop.lookDescription;
+                    restored->mergedJpeg.develop.lookDescriptionFilm = original.mergedJpeg.develop.lookDescriptionFilm;
+                    // Nor are the output gamut (Display P3 option) and the photo aspect crop: a restored burst would
+                    // write sRGB at the sensor's aspect.
+                    restored->mergedJpeg.output.outputGamut = original.mergedJpeg.output.outputGamut;
+                    restored->mergedJpeg.output.aspectNum = original.mergedJpeg.output.aspectNum;
+                    restored->mergedJpeg.output.aspectDen = original.mergedJpeg.output.aspectDen;
                     MfsrCaptureJob::Context ctx{vulkan_,
                                                 queue0Mutex_,
                                                 filesDir_,
@@ -504,7 +514,8 @@ void MfsrCaptureService::spoolLoop() {
             // age. Rexture merges around it; in HDR+ Quality it is also what stands alone where a frame is gated out of a
             // moving tile. CPU-held frames (full-size bursts) have nothing on the GPU to score. Any failure keeps the
             // frozen middle reference.
-            if (!burst.cpuFrame && !burst.acquiredJournal &&
+            // Rawr 17U fork: not when AUTO TRIGGER on LIGHTNING fixed the base on the flash (anchorTimestampNs).
+            if (!burst.cpuFrame && !burst.acquiredJournal && burst.anchorTimestampNs == 0 &&
                 burst.frames.size() >= 2u && burst.frames.size() <= 32u && burst.metadata.size() == burst.frames.size() &&
                 burst.colors.size() == burst.frames.size()) {
                 try {

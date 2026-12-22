@@ -28,8 +28,14 @@ foreach(NAME cs_radius cs_apron cs_luma_blocks cs_tile_stats cs_select cs_contra
     FLAGS --target-env=vulkan1.1 -O -I${CS_SHADERS} -I${SC}
     DEPENDS ${CS_SHADERS}/cs_common.glsl ${SC}/cfa_common.glsl)
 endforeach()
+# Fine-detail sharpening (include/capture_sharpening/FineDetail.h).
+foreach(NAME fd_luma fd_main)
+  embed_spirv(${NAME} ${CS_SHADERS}/${NAME}.comp ${NAME}_spv OUTPUT_DIR ${CS_GEN} HEADERS_VAR CS_HEADERS
+    FLAGS --target-env=vulkan1.1 -O -I${CS_SHADERS}
+    DEPENDS ${CS_SHADERS}/fd_common.glsl)
+endforeach()
 
-add_library(capture_sharpening STATIC src/CaptureSharpening.cpp ${CS_HEADERS})
+add_library(capture_sharpening STATIC src/CaptureSharpening.cpp src/FineDetail.cpp ${CS_HEADERS})
 add_library(rawr::capture_sharpening ALIAS capture_sharpening)
 target_include_directories(capture_sharpening PUBLIC include PRIVATE ${CS_GEN})
 target_link_libraries(capture_sharpening PUBLIC rawr::vk_common ${VULKAN_LIB})
@@ -45,4 +51,7 @@ if(CAPTURE_SHARPENING_BUILD_TESTS)
   add_executable(capture_sharpening_validate tests/capture_sharpening_validate.cpp)
   target_include_directories(capture_sharpening_validate PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../vk_common/testing)
   target_link_libraries(capture_sharpening_validate PRIVATE rawr::capture_sharpening)
+  add_executable(fine_detail_bench tests/fine_detail_bench.cpp)
+  target_include_directories(fine_detail_bench PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../vk_common/testing)
+  target_link_libraries(fine_detail_bench PRIVATE rawr::capture_sharpening)
 endif()

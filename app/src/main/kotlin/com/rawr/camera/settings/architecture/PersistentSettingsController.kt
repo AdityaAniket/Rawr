@@ -58,6 +58,8 @@ class PersistentSettingsController(
             is ResetAgxValue -> state.withValues(state.values.withAgxDefault(action.parameter))
             is SaveAgxLook, is ApplyAgxLook, is RenameAgxLook, is DeleteAgxLook,
             is UpdateAgxLook, is ImportAgxLook -> reduceAgxLooks(state, action)
+            is SelectLook, is SaveLookAsNew, is SaveActiveLook, is RevertLook, is AddLookToLibrary, is ImportLookWithLuts, is DuplicateLook,
+            is RenameLook, is DeleteLook, is MoveLook, is SetLookEnabled, is SetRextoneReferences -> reduceLookLibrary(state, action)
 
             is SetFilmSimEnabled, is SetFilmSimNumericValue,
             is SetFilmSimDiscreteValue, is SetFilmSimFlag, is SelectFilmPreset,
@@ -79,7 +81,7 @@ class PersistentSettingsController(
             is SetVideoFccEnabled, is SetVideoEncoder,
             is SetPhotoDefringeEnabled, is SetPhotoDefringeStrength, is SetPhotoDefringeEdgeThreshold,
             is SetPhotoDefringeLumaFloor, is SetVideoDefringeEnabled, is SetVideoDefringeStrength,
-            is SetPhotoCaptureSharpeningEnabled, is SetPhotoCaptureSharpeningLevel,
+            is SetPhotoCaptureSharpeningEnabled, is SetPhotoCaptureSharpeningLevel, is SetPhotoCaptureSharpeningFineDetail,
             is SetPhotoLensShadingEnabled,
             is SetVideoLensShadingEnabled, is SetDistortionCorrectionEnabled, is SetVideoDistortionCorrectionEnabled,
             is SetPhotoHighlightEnabled,
@@ -94,9 +96,9 @@ class PersistentSettingsController(
             is ReportImageToneApplication -> reduceRuntimeSettings(state, action, defaults)
 
             is SetSaveLocationTree, is SetPipelineDiagnosticsEnabled, is SetExperimentalZeroCopyEnabled,
-            is SetSaveBaseDng, is SetExperimentalMultiframeEnabled, is SetUltraHdrEnabled, is SetShutterSound, is SetShutterSoundFollowSystem, is SetVoiceShutter, is SetWatchRemote, is SetTeleZoomStyle, is SetTeleZoomAlwaysOn, is SetPriorityToggleStyle, is SetPriorityToggleIso, is SetPriorityToggleShutter, is SetAePriorityDisabled,
+            is SetSaveBaseDng, is SetExperimentalMultiframeEnabled, is SetUltraHdrEnabled, is SetShutterSound, is SetShutterSoundFollowSystem, is SetVoiceShutter, is SetAutoTrigger, is SetWatchRemote, is SetTeleZoomStyle, is SetTeleZoomAlwaysOn, is SetPriorityToggleStyle, is SetPriorityToggleIso, is SetPriorityToggleShutter, is SetAePriorityDisabled,
             is SetRawrAeSettings,
-            is SetPersistentEngineEnabled, is SetCustomGpuDriverEnabled, is SetCustomGpuDriverInstalled,
+            is SetPersistentEngineEnabled, is SetLookEngineEnabled, is SetLook, is SetCustomGpuDriverEnabled, is SetCustomGpuDriverInstalled,
             is SetPersistZslRingEnabled, is SetPersistZslRingOnShutterEnabled -> reduceAppSettings(state, action)
 
             is SetChoice -> reduceChoiceSettings(state, action)

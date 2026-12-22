@@ -28,4 +28,10 @@ develop::DevelopSettings readRendererDevelopSettings(Json& json);
 // Recipe keys captureSharpeningEnabled / captureSharpeningLevel (Low, Medium, Sharp,
 // Sharpest) as Richardson-Lucy iterations; 0 = off.
 std::uint32_t captureSharpenIterations(Json& recipe);
+// Recipe key captureSharpeningMethod: "FineDetail" selects the experimental fine-detail stage.
+bool captureSharpenFineDetail(Json& recipe);
+// The look engine's look from a recipe ("lookEngine", "lookControls", "lookLut"); null when the engine is off.
+std::optional<rawrcam::tonemap_integration::LookSpec> readLook(Json& recipe);
+// The look's description text for the JPEG / DNG metadata (recipe "lookDescription"); left empty when the engine is off.
+void readLookDescription(Json& recipe, develop::DevelopSettings& out);
 }  // namespace rawrcam::jni

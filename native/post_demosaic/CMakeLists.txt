@@ -74,7 +74,7 @@ foreach(STAGE prepare reduce reconstruct)
     FLAGS --target-env=vulkan1.1 -O -I${CMAKE_CURRENT_LIST_DIR}/shaders
     DEPENDS ${CMAKE_CURRENT_LIST_DIR}/shaders/lab_defringe_common.glsl)
 endforeach()
-add_library(post_demosaic STATIC src/PostDemosaicProcessor.cpp src/LabDefringe.cpp ${PD_HEADERS})
+add_library(post_demosaic STATIC src/PostDemosaicProcessor.cpp src/LabDefringe.cpp src/StillNoiseProbe.cpp ${PD_HEADERS})
 add_library(rawr::post_demosaic ALIAS post_demosaic)
 target_include_directories(post_demosaic PUBLIC include PRIVATE ${PD_GEN})
 target_link_libraries(post_demosaic

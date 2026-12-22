@@ -156,6 +156,7 @@ class PostDemosaicProcessor final {
     struct MeasuredNoise {
         float a = 0.0f, b = 0.0f, levelScale = 1.0f;
         bool valid = false;
+        float bMax = 0.0f;  // the ceiling on b / a this render used (0 = none)
     };
     [[nodiscard]] MeasuredNoise lastMeasuredNoise() noexcept {
         resolveMeasuredNoise();

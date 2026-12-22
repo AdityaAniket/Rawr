@@ -55,6 +55,48 @@ void requestProvenance() {
     assert(CameraRequestProvenance::from(controls(ExposureControlMode::Manual), 1).expectedAePriority ==
            camera2_priority::kOff);
     assert(request.optimizedStillRequestId == 0);
+    // A delayed still can carry the previous ISO for a frame or two. It must not
+    // teach preview AE a different sensor/request ratio, even after the override clears.
+    state.rawrAeActive = true;
+    state.rawrAeExposureTimeNs = 40'000'000;
+    state.rawrAeSensitivity = 147;
+    state.loficCapture = true;
+    const auto shot = CameraRequestProvenance::from(state, 43);
+    state.loficCapture = false;
+    assert(shot.loficCapture && !CameraRequestProvenance::from(state, 44).loficCapture);
+    CameraResultState results;
+    results.seedSensitivityRatio(1.0);
+    auto delayed = frame();
+    delayed.sensitivity = 370;
+    results.observe(state, delayed, echoes(), &shot, 44, true);
+    assert(results.sensitivityReportedPerRequest() == 1.0);
+}
+
+void loficClampedResultIsNotCalibration() {
+    auto state = controls(ExposureControlMode::Auto);
+    state.capabilities.sensitivityMin = 50;
+    state.capabilities.sensitivityMax = 797;
+    state.rawrAeActive = true;
+    state.rawrAeExposureTimeNs = 40'000'000;
+    state.rawrAeSensitivity = 127;
+    auto request = CameraRequestProvenance::from(state, 42);
+    auto observed = frame();
+    auto context = std::make_shared<rawrcam::metadata::CameraContextMetadata>();
+    context->rawPacked14 = true;
+    observed.cameraContext = context;
+    observed.sensitivity = 50;
+    CameraResultState results;
+    results.seedSensitivityRatio(1.0);
+    results.observe(state, observed, echoes(), &request, 42, true);
+    assert(state.appliedSensitivity == 50 && results.sensitivityReportedPerRequest() == 1.0);
+    request.requestedSensitivity = 128;
+    observed.sensitivity = 127;
+    results.observe(state, observed, echoes(), &request, 42, true);
+    assert(results.sensitivityReportedPerRequest() == 127.0 / 128.0);
+    context->rawPacked14 = false;
+    observed.sensitivity = 50;
+    results.observe(state, observed, echoes(), &request, 42, true);
+    assert(results.sensitivityReportedPerRequest() == 50.0 / 128.0);
 }
 
 void repeatingTelemetryAndOneShotIsolation() {
@@ -217,6 +259,9 @@ void sensitivityCoordinate() {
     observedFrame.sensitivity = 101;
     assert(!results.observe(state, observedFrame, echoes(), &request, 1, false)->ownedAxisMismatch);
     observedFrame.sensitivity = 102;
+    // Same inclusive 2% tolerance without a learned ratio as with a calibrated one.
+    assert(!results.observe(state, observedFrame, echoes(), &request, 1, false)->ownedAxisMismatch);
+    observedFrame.sensitivity = 103;
     assert(results.observe(state, observedFrame, echoes(), &request, 1, false)->ownedAxisMismatch);
     request.exposureMode = ExposureControlMode::Manual;
     request.requestedSensitivity = 0;
@@ -420,6 +465,7 @@ void focusOwnershipAndFreshness() {
 int main() {
     focusOwnershipAndFreshness();
     requestProvenance();
+    loficClampedResultIsNotCalibration();
     repeatingTelemetryAndOneShotIsolation();
     frameRateObservation();
     whiteBalanceFreezing();

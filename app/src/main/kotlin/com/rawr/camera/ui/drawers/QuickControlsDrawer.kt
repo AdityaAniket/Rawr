@@ -121,12 +121,16 @@ internal class DrawerContext(
     val onOpenMonitoring: () -> Unit,
     val onOpenSettings: () -> Unit,
     val onOpenRenderer: () -> Unit,
+    /** Opens Rextone on the look in use. */
+    val onOpenRextone: () -> Unit = {},
     /** The slot picked in the Customize page, if any. */
     val editSlot: ControlSlot?,
     val onEditSlot: (ControlSlot?) -> Unit,
     val onClose: () -> Unit,
     /** Undo and redo for the look's controls, kept while the drawer is closed. */
-    val lookHistory: LookHistory
+    val lookHistory: LookHistory,
+    /** The MEM places and what applies them. */
+    val mem: MemSession
 ) {
     /** Look and Customize are locked while recording, so a drawer with nothing else in it has nothing to offer. */
     fun usable(pages: List<DrawerPage>): Boolean =
@@ -360,6 +364,7 @@ private fun DrawerPageContent(page: DrawerPage, context: DrawerContext) {
                 context.onQuickEvent(CaptureQuickEvent.SetArrangement(context.quick.arrangement.copy(minimal = !context.quick.arrangement.minimal)))
             }
         )
+        DrawerPage.Mem -> MemPage(context)
         DrawerPage.Look, DrawerPage.Customize -> Unit
     }
 }
@@ -377,7 +382,8 @@ private fun LookPage(context: DrawerContext, embedded: Boolean, modifier: Modifi
         onClose = context.onClose,
         embedded = embedded,
         modifier = modifier,
-        history = context.lookHistory
+        history = context.lookHistory,
+        onOpenRextone = context.onOpenRextone
     )
 }
 
@@ -432,7 +438,7 @@ private fun RawrAeRows(quick: ViewfinderQuickState, onQuickEvent: (CaptureQuickE
     val enabled = !quick.locked
     fun set(value: com.rawr.camera.settings.model.RawrAeSettings) = onQuickEvent(CaptureQuickEvent.SetRawrAe(value))
     SegmentedRow(
-        "metering", "Metering", listOf("Matrix", "Centre", "Avg", "High"), ae.metering.ordinal, enabled
+        "metering", "Metering", listOf("Matrix", "Centre", "Avg", "High", "Spot"), ae.metering.ordinal, enabled
     ) { onQuickEvent(CaptureQuickEvent.SetMetering(RawrMetering.entries[it])) }
     SegmentedRow(
         "night_look", "Night look", RawrNightLook.entries.map { it.label }, ae.nightLook.ordinal, enabled
@@ -524,10 +530,13 @@ private fun QuickImagePage(quick: ViewfinderQuickState, onQuickEvent: (CaptureQu
             )
         }
     }
-    val ranges = com.rawr.camera.settings.model.AutoKeyExposure.entries
-    SegmentedRow(
-        "dynamic_range", "Dynamic range", listOf("Off", "Low", "Medium", "Strong"), quick.dynamicRange.ordinal, !quick.locked
-    ) { onQuickEvent(CaptureQuickEvent.SetDynamicRange(ranges[it])) }
+    // With the look engine on, Local tone is a switch in the look, not here.
+    if (quick.localTone == null) {
+        val ranges = com.rawr.camera.settings.model.AutoKeyExposure.entries
+        SegmentedRow(
+            "dynamic_range", "Dynamic range", listOf("Off", "Low", "Medium", "Strong"), quick.dynamicRange.ordinal, !quick.locked
+        ) { onQuickEvent(CaptureQuickEvent.SetDynamicRange(ranges[it])) }
+    }
     val levels = com.rawr.camera.settings.model.CaptureSharpeningLevel.entries
     SegmentedRow(
         "sharpening", "Capture sharpening", listOf("Off", "Low", "Med", "Sharp", "Max"),
@@ -561,8 +570,21 @@ private fun QuickToolsPage(
         else -> "Scopes off"
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        QuickTile("grid", "Grid", Modifier.weight(1f), detail = gridLabel) {
-            dispatch(SetCaptureGrid(GridMode.entries[(state.grid.ordinal + 1) % GridMode.entries.size]))
+        // Rawr 17U fork (Dec 19): the grids open to pick from (Choices.kt), not stepped.
+        var gridOpen by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+        val gridChoices = {
+            GridMode.entries.map { g ->
+                com.rawr.camera.ui.ChoiceItem(when (g) {
+                    GridMode.Off -> "Off"
+                    GridMode.Thirds -> "Thirds"
+                    GridMode.FourByFour -> "4 × 4"
+                    GridMode.Cross -> "Cross"
+                }, "", g == state.grid, "grid_${g.name}") { dispatch(SetCaptureGrid(g)) }
+            }
+        }
+        androidx.compose.foundation.layout.Box(Modifier.weight(1f)) {
+            QuickTile("grid", "Grid", Modifier.fillMaxWidth(), detail = gridLabel) { gridOpen = true }
+            com.rawr.camera.ui.ChoiceMenu(gridOpen, { gridOpen = false }, "Grid", gridChoices(), state.orientation)
         }
         QuickTile("monitor", "Monitoring", Modifier.weight(1f), detail = scopeLabel, onClick = onOpenMonitoring)
     }

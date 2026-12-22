@@ -78,6 +78,7 @@ internal object CaptureRecipe {
         put("rextureNativeRgb",
             v.multiframeRextureNativeRgb && v.activeMultiframeTuning.mergeAlgorithm == MultiframeMergeAlgorithm.Rexture)
         put("captureSharpeningLevel", v.photoCaptureSharpeningLevel.name)
+        put("captureSharpeningMethod", if (v.photoCaptureSharpeningFineDetail) "FineDetail" else "RichardsonLucy")
         // Photo denoise writes the stable recipe keys from the sealed value.
         val legacyDenoise = v.photoDenoise.toLegacy()
         put("denoiseEnabled", legacyDenoise.enabled)
@@ -85,8 +86,18 @@ internal object CaptureRecipe {
         put("denoiseDetail", legacyDenoise.waveletDetail)
         put("denoiseLuma", legacyDenoise.waveletLuma)
         put("denoiseScales", legacyDenoise.waveletScales)
-        put("filmSimEnabled", v.filmSimEnabled)
+        put("filmSimEnabled", v.filmOn())
         put("colorRenderProfile", v.colorRenderProfile.name)
+        put("lookEngine", v.lookEngineEnabled)
+        if (v.lookEngineEnabled) {
+            val look = v.effectiveLookForMode()
+            put("lookControls", look.toControls().joinToString(","))
+            put("lookLut", look.lookLutId ?: JSONObject.NULL)
+            // What the look did, as text for the JPEG / DNG description (the controls above carry the numbers).
+            val lutName = { id: String -> v.userLutProfiles.firstOrNull { it.id == id }?.name?.takeIf { it.isNotBlank() } }
+            put("lookDescription", com.rawr.camera.settings.model.LookDescription.full(look, lutName))
+            put("lookDescriptionFilm", com.rawr.camera.settings.model.LookDescription.stage(look))
+        }
         if (v.colorRenderProfile == com.rawr.camera.settings.model.ColorRenderProfile.AgX) put("agx", JSONObject().apply {
             val values = v.agxValuesFor(v.agxPreset)
             put("preset", v.agxPreset.name)
@@ -116,7 +127,7 @@ internal object CaptureRecipe {
             put("jpegChromaSubsamplingId", value.jpegChromaSubsamplingId)
         })
         put("film", JSONObject().apply {
-            val value = v.filmSimLook
+            val value = v.filmValues()
             put("film", value.film)
             put("paper", value.paper)
             put("inputColorSpace", value.inputColorSpace)

@@ -566,7 +566,7 @@ internal object LensProfileCodec {
                         choice = choice,
                         useCase = useCase(p),
                         bufferUsage = bufferUsage(p),
-                        mergeFrameLimit = p.optInt("mergeFrameLimit").coerceIn(0, 90),
+                        mergeFrameLimit = p.optInt("mergeFrameLimit").coerceIn(0, 30),
                         mergeFramesOneByOne = p.optBoolean("mergeFramesOneByOne"),
                         includePreview = p.optBoolean("includePreview", true),
                         bufferCount = p.optJSONObject("buffers")?.optInt("count", 0) ?: 0,

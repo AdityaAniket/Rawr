@@ -48,7 +48,7 @@ struct Anchor {
 
 }  // namespace
 
-NoiseEstimate fitNoiseModel(const NoiseTile* tiles, size_t count, float kappa) {
+NoiseEstimate fitNoiseModel(const NoiseTile* tiles, size_t count, float kappa, float maxCrossover) {
     NoiseEstimate out;
     if (count < 64) return out;
     std::vector<float> lev(count);
@@ -140,6 +140,7 @@ NoiseEstimate fitNoiseModel(const NoiseTile* tiles, size_t count, float kappa) {
     }
     out.a = std::exp(bestA);
     out.b = std::exp(bestB);
+    if (maxCrossover > 0.0f) out.b = std::min(out.b, maxCrossover * out.a);
     out.valid = true;
     return out;
 }

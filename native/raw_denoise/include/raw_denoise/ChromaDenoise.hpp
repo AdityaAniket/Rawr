@@ -41,6 +41,11 @@ struct ChromaModel {
     bool valid = false;        // false: the image could not be measured, the fallback model was used
 };
 
+// Ceiling on a measured noise model's b / a: 4x the highest normal measurement (0.0485, a Nexus 6 single at ISO 1280), far below the
+// fit's failures (3.3 on a clean ISO 50 merge whose dark areas are all texture). Too low only leaves a little chroma noise in the deepest
+// shadows; no ceiling lets such a fit wipe their colour.
+inline constexpr float kMaxNoiseCrossover = 0.2f;
+
 struct ChromaParams {
     // Green-channel noise model of the image being denoised, normalised domain: variance = a * x + b.
     float noiseA = 0.0f;
@@ -57,6 +62,9 @@ struct ChromaParams {
     bool mergedInput = false;    // input is a multiframe merge: merged band noise shape, no black-clip bias correction
     float clipBias = 1.0f;       // black-clip bias correction for single frames (0 = off)
     float lumaFine = 2.0f;       // Wiener threshold of the luma fine band (luma reference for the colour ratios)
+    // A measured model keeps b <= maxCrossover * a (b / a = the level where read noise equals shot noise, normalised). Normal shots measure
+    // 0-0.05 (16 cameras, noisiest frames); a fit fooled by texture-only shadows returned 3.3 and turned them neon green. 0 = no ceiling.
+    float maxCrossover = kMaxNoiseCrossover;
     // Working memory: half-resolution planes, 7 bytes per input pixel (9 with the single-frame clip-bias correction). Images whose planes exceed
     // the budget are processed in horizontal strips that overlap by stripHalo half-resolution rows on each side; with the full reach of the
     // filters (133 rows) the output is identical to one pass over the whole image.
@@ -97,6 +105,8 @@ class ChromaDenoise {
     // noiseA * m^2 and noiseB * m^2. Needs ChromaShaders::bandStats (and ::level for the GPU step).
     void recordLevelProbe(VkCommandBuffer command, VkImageView srcView, uint32_t width, uint32_t height, const ChromaParams& params);
     float levelMultiplier() const;
+    // The unmapped probe reading behind levelMultiplier() (1 = the 4-frame table level; diagnostics).
+    float levelReading() const;
     // Strips used by the last record() (1 = whole image).
     uint32_t lastStripCount() const noexcept;
 

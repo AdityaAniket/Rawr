@@ -28,14 +28,23 @@ layout(local_size_x = VIDEO_QT, local_size_y = VIDEO_QT, local_size_z = 1) in;
 // a shared RGB tile and every output pixel interpolates from it: each demosaiced pixel then serves the ~4 output
 // pixels around it instead of being recomputed per tap. The ring around the tile is what costs: with
 // VIDEO_FAST_WARP_TURN (horizon levelling: turn and 1.1x zoom, a pixel moves up to ~4 px inside the tile at 10
-// degrees) it is 3 cells, ~2.4x the GPU work of the plain pass on the 17U; the shift-only variant needs 1 cell.
+// degrees) it is 3 cells, ~2.4x the GPU work of the plain pass on the 17U; the stabilisation warp (shake, roll and
+// rolling shutter: a few px of rotation inside the tile) needs 2.
+// Rawr 17U fork (mikebilly): both variants sample through the stabiliser's 3D homography (warpSource below).
 #ifdef VIDEO_FAST_WARP
 #ifdef VIDEO_FAST_WARP_TURN
 #define VIDEO_QUAD_CELL_RING 4
 #define VIDEO_RGB_CELL_RING 3
+#elif defined(VIDEO_FAST_WARP_TIGHT)
+// Rawr 17U fork: no ring at all, the plain pass's tile. The stabiliser's crop zoom (1.20x and up) makes a 32 px
+// output tile read about 26.7 px of sensor, so its samples stay inside the tile's own cells as long as the reach from
+// the tile centre is under 14.5 px (StabilizerWarpPlan::tightTile, checked per frame). The demosaic work is then the
+// plain pass's (256 cells a tile; the 2-cell ring makes it 400 and widens the plane and the RAW cache by half).
+#define VIDEO_QUAD_CELL_RING 1
+#define VIDEO_RGB_CELL_RING 0
 #else
-#define VIDEO_QUAD_CELL_RING 2
-#define VIDEO_RGB_CELL_RING 1
+#define VIDEO_QUAD_CELL_RING 3
+#define VIDEO_RGB_CELL_RING 2
 #endif
 // The RGB tile reuses the shared memory of the plane and the RAW cache (built into registers first, then written
 // after a barrier), which keeps the workgroup's shared memory near the plain pass's and its occupancy up.
@@ -50,20 +59,46 @@ layout(std140, binding = 2) uniform FastParams {
     vec4 shaper;  // x: toe offset c; y: log2(c); z: 1 / (log2(max + c) - log2(c)); w: LUT size n
     uvec4 yuv0;   // yOffsetWords, yStrideWords, cOffsetWords, cStrideWords
     uvec4 yuv1;   // swapUV, monitorEnabled, BT.2020 matrix (HDR video, Rawr 17U fork)
-    vec4 warp;    // VIDEO_FAST_WARP: scale * cos, scale * sin of the rotation; x, y shift in sensor pixels
-    vec4 rs;      // VIDEO_FAST_WARP (Rawr 17U fork): rolling shutter - x, y extra shift per sensor row; z: centre row
+    vec4 warp;          // VIDEO_FAST_WARP: cx, cy (sensor pixels), focalPx, invOutHeight (1 / crop rows)
+    vec4 warpRows[15];  // 5 vertical rolling-shutter slices x 3 rows of 3x3 M_k = scale * R_shake(t_k)^T
 } fp;
 #include "video_quad_core.glsl"
 
+// The stabiliser's homography at output position o and normalised row rn (identity rows when the frame is not warped).
+// Outside VIDEO_FAST_WARP too: the film's small-image pass follows the same window (Rawr 17U fork, film with Level horizon).
+// Rawr 17U fork: split in two, so a cell works its rows out once and each of its pixels only applies them.
+void homographyRowsAt(float rn, out vec3 r0, out vec3 r1, out vec3 r2) {
+    float s = clamp(rn, 0.0, 1.0) * 4.0;
+    int idx = min(int(floor(s)), 3);
+    float f = s - float(idx);
+    int b0 = idx * 3;
+    int b1 = b0 + 3;
+    r0 = mix(fp.warpRows[b0 + 0].xyz, fp.warpRows[b1 + 0].xyz, f);
+    r1 = mix(fp.warpRows[b0 + 1].xyz, fp.warpRows[b1 + 1].xyz, f);
+    r2 = mix(fp.warpRows[b0 + 2].xyz, fp.warpRows[b1 + 2].xyz, f);
+}
+vec2 applyHomography(vec2 o, vec3 r0, vec3 r1, vec3 r2) {
+    vec3 v = vec3(o - fp.warp.xy, fp.warp.z);
+    float pz = max(dot(r2, v), fp.warp.z * 0.25);
+    float invZ = fp.warp.z / pz;
+    return fp.warp.xy + vec2(dot(r0, v), dot(r1, v)) * invZ;
+}
+vec2 evalHomography(vec2 o, float rn) {
+    vec3 r0, r1, r2;
+    homographyRowsAt(rn, r0, r1, r2);
+    return applyHomography(o, r0, r1, r2);
+}
+
 #ifdef VIDEO_FAST_WARP
-// Sensor position sampled for output position o (sensor pixels, centres at +0.5): rotation (and the levelling zoom,
-// scale < 1) about the record crop's centre, then the shift. Image axes: x right, y down; a positive angle turns x towards y.
+
+// Sensor position sampled for output position o (sensor pixels, centres at +0.5): 3D pinhole perspective homography
+// (shake, roll, horizon levelling and its zoom) interpolated across 5 vertical rolling-shutter slices, refined in 1
+// step to the sampled sensor row's readout time.
 vec2 warpSource(vec2 o) {
-    vec2 c = vec2(pc.cropX, pc.cropY) + 0.5 * vec2(pc.outWidth, pc.outHeight);
-    vec2 d = o - c;
-    vec2 s = c + vec2(fp.warp.x * d.x - fp.warp.y * d.y, fp.warp.y * d.x + fp.warp.x * d.y) + fp.warp.zw;
-    // Rawr 17U fork, rolling shutter: a row read later saw the camera turned further; its source moves with it.
-    return s + fp.rs.xy * (s.y - fp.rs.z);
+    float rn0 = (o.y - float(pc.cropY)) * fp.warp.w;
+    vec2 q0 = evalHomography(o, rn0);
+    float rn1 = (q0.y - float(pc.cropY)) * fp.warp.w;
+    return evalHomography(o, rn1);
 }
 
 ivec2 videoTileBase() {
@@ -120,7 +155,7 @@ void warpBuildRgb() {
 }
 
 vec3 warpRgbAt(ivec2 q) {
-    ivec2 local = q - gTileBase + ivec2(kRgbRing);
+    ivec2 local = clamp(q - gTileBase + ivec2(kRgbRing), ivec2(0), ivec2(kRgbSide - 1));
     int at = local.y * kRgbSide + local.x;
     vec2 rg = unpackHalf2x16(RGB_RG(at));
     vec2 b = unpackHalf2x16(RGB_B(at >> 1));
@@ -177,11 +212,10 @@ void main() {
     int side = scale.x >= 3.0 ? 4 : 2;
     vec2 centre = (vec2(p) + 0.5) * scale;
     // Rawr 17U fork: horizon levelling - the small image follows the turned, zoomed window as the RAW to YUV pass
-    // does (fp.warp: scale * cos, scale * sin, shift; 1, 0, 0, 0 when the frame is not turned), so the film and the
-    // pixels it is laid on line up. The block stays axis-aligned: at this size the turn inside it does not matter.
-    vec2 c = vec2(pc.cropX, pc.cropY) + 0.5 * vec2(pc.outWidth, pc.outHeight);
-    vec2 d = vec2(pc.cropX, pc.cropY) + centre - c;
-    vec2 source = c + vec2(fp.warp.x * d.x - fp.warp.y * d.y, fp.warp.y * d.x + fp.warp.x * d.y) + fp.warp.zw;
+    // does (the stabiliser's homography, mikebilly's; identity rows when the frame is not warped), so the film and
+    // the pixels it is laid on line up. The block stays axis-aligned: at this size the turn inside it does not matter.
+    vec2 o = vec2(pc.cropX, pc.cropY) + centre;
+    vec2 source = evalHomography(o, (o.y - float(pc.cropY)) * fp.warp.w);
     // An even origin keeps the CFA phase (the crop is even).
     ivec2 origin = ivec2(source - 0.5 * float(side) + 0.5) & ~1;
     vec4 shading = lensShadingGainsAt(vec2(origin) + 0.5 * float(side));
@@ -297,8 +331,16 @@ void main() {
     if (outPixel.x >= int(pc.outWidth) || outPixel.y >= int(pc.outHeight)) return;
     ivec2 base = ivec2(pc.cropX, pc.cropY) + outPixel;
 #ifdef VIDEO_FAST_WARP
+    // Rawr 17U fork: the homography's rows once per cell, at the readout time of the row its centre samples (the
+    // refinement warpSource does per pixel). The cell's pixels are a row apart, a 2000th of the frame's readout, so
+    // the rows are theirs too; each pixel then costs three dot products instead of two full evaluations.
+    vec2 cellCentre = vec2(base) + 1.0;
+    vec3 wr0, wr1, wr2;
+    homographyRowsAt((cellCentre.y - float(pc.cropY)) * fp.warp.w, wr0, wr1, wr2);
+    vec2 cellSource = applyHomography(cellCentre, wr0, wr1, wr2);
+    homographyRowsAt((cellSource.y - float(pc.cropY)) * fp.warp.w, wr0, wr1, wr2);
     // Lens shading once per cell at its warped centre; green averages the two rows' map channels.
-    vec4 shadingWarp = lensShadingGainsAt(warpSource(vec2(base) + 1.0));
+    vec4 shadingWarp = lensShadingGainsAt(applyHomography(cellCentre, wr0, wr1, wr2));
     vec3 warpGain = vec3(shadingWarp.x, 0.5 * (shadingWarp.y + shadingWarp.z), shadingWarp.w);
 #else
     videoLoadCellPlane(base);
@@ -323,7 +365,7 @@ void main() {
         [[unroll]] for (int dx = 0; dx < 2; ++dx) {
             ivec2 q = base + ivec2(dx, dy);
 #ifdef VIDEO_FAST_WARP
-            vec2 source = warpSource(vec2(q) + 0.5) - 0.5;
+            vec2 source = applyHomography(vec2(q) + 0.5, wr0, wr1, wr2) - 0.5;
             ivec2 i0 = ivec2(floor(source));
             vec2 f = source - vec2(i0);
             vec3 top = mix(warpRgbAt(i0), warpRgbAt(i0 + ivec2(1, 0)), f.x);

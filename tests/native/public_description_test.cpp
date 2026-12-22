@@ -43,6 +43,18 @@ int main() {
                                          " (" + std::to_string(iterations) + " iterations)\n"));
         }
     }
+    develop.captureSharpenFineDetail = true;
+    for (const auto iterations : {2u, 3u, 4u, 6u}) {
+        develop.captureSharpenIterations = iterations;
+        const auto description = jpeg::buildPublicDescription(develop, tone, "RAWR NTRL", 98,
+                                                              jpeg::ChromaSubsampling::Yuv420, false, "", 0.0f, 0.0f,
+                                                              0.0f, false);
+        const char* expected = iterations == 2 ? "Fine detail Low (strength 0.50)" :
+                               iterations == 3 ? "Fine detail Medium (strength 0.75)" :
+                               iterations == 4 ? "Fine detail Sharp (strength 1.00)" : "Fine detail Sharpest (strength 1.30)";
+        assert(contains(description, std::string("- Capture sharpening: ") + expected + "\n"));
+    }
+    develop.captureSharpenFineDetail = false;
     develop.captureSharpenIterations = 0;
     assert(contains(neutral, "- JPEG quality: 98, 4:2:0\n- Color profile: RAWR NTRL\n"));
     assert(!contains(neutral, "Chroma denoise"));

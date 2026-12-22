@@ -14,5 +14,8 @@ enum class VideoLogProfile(val label: String, val nativeId: Int, val gamut: LutG
     // Rawr 17U fork (labels short enough for the look chips): the same HDR video rendered by OpenDRT (Jed Smith, GPL-3; native profiles 13/14), signalled
     // as HLG / PQ like the two above.
     HlgOpenDrt("HLG ODRT", 13, LutGamut.Rec2020, LutTransfer.Hlg),
-    PqOpenDrt("PQ ODRT", 14, LutGamut.Rec2020, LutTransfer.Pq)
+    PqOpenDrt("PQ ODRT", 14, LutGamut.Rec2020, LutTransfer.Pq);
+
+    /** Rawr 17U fork: an HDR picture (HLG or PQ, ready to watch), not a log curve to grade - it only shares the LOG key. */
+    val isHdr: Boolean get() = transfer == LutTransfer.Hlg || transfer == LutTransfer.Pq
 }

@@ -1,11 +1,13 @@
+#include "diagnostics/logging/InAppLogBuffer.h"
 #include "pipeline/BracketPreview.h"
 #include <android/asset_manager_jni.h>
 #include <android/log.h>
-#include "diagnostics/logging/InAppLogBuffer.h"
 #include <android/native_window_jni.h>
 #include <sys/system_properties.h>
 #include <tonemap/TonemapMath.h>
 #include "camera/DigitalZoom.h"
+#include "encoding/ProcessingParameters.h"
+#include "encoding/SoftwareName.h"
 
 #include <algorithm>
 #include <atomic>
@@ -24,6 +26,9 @@
 #include "camera/CameraVideoCapabilities.h"
 #include "camera/NativeCameraController.h"
 #include "capture/CaptureRequest.h"
+#include "capture/single/TrailsSession.h"
+#include "capture/single/CombineSession.h"
+#include "capture/single/AutoTrigger.h"
 #include "color/DcpProfile.h"
 #include "diagnostics/logging/RuntimeTraceRecorder.h"
 #include "jni/CaptureGps.h"
@@ -209,13 +214,10 @@ void fillJpegContext(JNIEnv* env, rawrcam::capture::JpegCaptureRequest& jpeg, ji
          denoise, lensShadingCorrectionEnabled, highlightReconstructionEnabled, distortionCorrectionEnabled,
          demosaicAlgorithm});
     jpeg.output.rendererDisplayName = jString(env, rendererDisplayName);
-    jpeg.output.subsampling = jpegSubsampling == 4
-                                  ? rawrcam::encoding::jpeg::ChromaSubsampling::Png444_16
-                                  : (jpegSubsampling == 3
-                                  ? rawrcam::encoding::jpeg::ChromaSubsampling::Png444
-                                  : (jpegSubsampling == 0 ? rawrcam::encoding::jpeg::ChromaSubsampling::Yuv444
+    jpeg.output.subsampling = jpegSubsampling == 0
+                                  ? rawrcam::encoding::jpeg::ChromaSubsampling::Yuv444
                                   : (jpegSubsampling == 1 ? rawrcam::encoding::jpeg::ChromaSubsampling::Yuv422
-                                                          : rawrcam::encoding::jpeg::ChromaSubsampling::Yuv420)));
+                                                          : rawrcam::encoding::jpeg::ChromaSubsampling::Yuv420);
     jpeg.output.outputGamut = gPhotoDisplayP3.load(std::memory_order_relaxed)
                                   ? rawrcam::encoding::jpeg::OutputGamut::DisplayP3
                                   : rawrcam::encoding::jpeg::OutputGamut::SRgb;
@@ -334,6 +336,15 @@ extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreview
 extern "C" JNIEXPORT jstring JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_videoStats(JNIEnv* env,
                                                                                                      jobject, jlong h) {
     return env->NewStringUTF(rawrcam::session::videoStats(handle(h)).c_str());
+}
+extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setNightProbeActive(JNIEnv*,
+                                                                                                          jobject, jlong h,
+                                                                                                          jboolean on) {
+    rawrcam::session::setNightProbeActive(handle(h), on == JNI_TRUE);
+}
+extern "C" JNIEXPORT jstring JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_nightProbe(JNIEnv* env,
+                                                                                                     jobject, jlong h) {
+    return env->NewStringUTF(rawrcam::session::nightProbe(handle(h)).c_str());
 }
 extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setVideoImageSettings(
     JNIEnv*, jobject, jlong h, jboolean lensShadingEnabled, jboolean highlightEnabled, jint highlightMethod,
@@ -606,7 +617,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreview
 }
 extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setExpectedMergeFrames(
     JNIEnv*, jobject, jlong h, jint frames) {
-    rawrcam::session::setExpectedMergeFrames(handle(h), static_cast<uint32_t>(std::clamp(frames, 1, 90)));
+    rawrcam::session::setExpectedMergeFrames(handle(h), static_cast<uint32_t>(std::clamp(frames, 1, 30)));
 }
 extern "C" JNIEXPORT void JNICALL
 Java_com_rawr_camera_integration_NativePreviewEngine_setExperimentalZeroCopy(JNIEnv*, jobject, jlong h, jboolean v) {
@@ -846,6 +857,23 @@ static void fillHighlightIntent(JNIEnv* env, rawrcam::capture::JpegCaptureReques
     jpeg.develop.highlightThreshold = std::isfinite(values[1]) ? std::clamp(values[1], 0.5f, 2.0f) : 1.0f;
     jpeg.develop.highlightCompression = std::isfinite(values[2]) ? std::clamp(values[2], 0.0f, 300.0f) : 45.0f;
 }
+// A DNG written without a JPEG has no render to describe, but it still records the look the capture was taken with
+// (the recipe's look text), so the metadata says what a render of it would apply.
+static void describeLookForDng(JNIEnv* env, rawrcam::encoding::dng::DngCaptureContext& dng, jstring captureRecipe) {
+    if (!captureRecipe) return;
+    rawrcam::jni::Json recipe(env, captureRecipe);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return;
+    }
+    if (!recipe.flag("lookEngine", false)) return;
+    rawrcam::encoding::ToneParameters tone;
+    tone.lookDescription = recipe.text("lookDescription");
+    if (tone.lookDescription.empty()) return;
+    tone.exposureEV = dng.captureTone ? dng.captureTone->exposureEV : 0.0f;
+    dng.imageDescription = std::string(rawrcam::encoding::kCapturedWith) + "\nSingle frame\n\nPARAMETERS\n" +
+                           rawrcam::encoding::formatLookParameters(tone, false);
+}
 // Capture sharpening travels in the capture recipe (render intent, also
 // frozen into the DNG so the Renderer starts from the captured level).
 static void fillCaptureSharpening(JNIEnv* env, rawrcam::capture::JpegCaptureRequest& jpeg, jstring captureRecipe) {
@@ -856,7 +884,10 @@ static void fillCaptureSharpening(JNIEnv* env, rawrcam::capture::JpegCaptureRequ
         return;
     }
     jpeg.develop.captureSharpenIterations = rawrcam::jni::captureSharpenIterations(recipe);
+    jpeg.develop.captureSharpenFineDetail = rawrcam::jni::captureSharpenFineDetail(recipe);
     jpeg.develop.multiframeNativeRgb = recipe.flag("rextureNativeRgb", false);
+    jpeg.develop.look = rawrcam::jni::readLook(recipe);
+    rawrcam::jni::readLookDescription(recipe, jpeg.develop);
 }
 static std::optional<tinydng_gps> captureGps(JNIEnv* env, jobject value) {
     const auto gps = rawrcam::jni::readCaptureGps(env, value);
@@ -913,6 +944,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_rawr_camera_integration_NativePrevie
     dng.appLensShadingCorrection = lensShadingCorrectionEnabled == JNI_TRUE;
     dng.appDistortionCorrection = distortionCorrectionEnabled == JNI_TRUE;
     freezeCaptureIntent(env, dng, captureTone, captureFilmValues, captureFilmEnums, captureFilmEnabled == JNI_TRUE);
+    describeLookForDng(env, dng, captureRecipe);
     rawrcam::capture::JpegCaptureRequest jpeg{};
     fillJpegContext(env, jpeg, jpegFd, rotation, static_cast<int64_t>(wallClockMillis),
                     static_cast<int16_t>(utcOffsetMinutes), dng.deviceMake, deviceModel, jpegDisplayName,
@@ -1132,6 +1164,23 @@ extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreview
     JNIEnv* env, jobject, jlong h, jint v, jstring profileId) {
     rawrcam::session::setColorRenderProfile(handle(h), static_cast<uint32_t>(std::max(v, 0)), jString(env, profileId));
 }
+extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setLookEngineEnabled(
+    JNIEnv*, jobject, jlong h, jboolean v) {
+    rawrcam::session::setLookEngineEnabled(handle(h), v == JNI_TRUE);
+}
+// Look engine look: look_controls::kCount values (tonemap/LookSpec.h) + the Look LUT's imported profile id.
+extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setLook(
+    JNIEnv* env, jobject, jlong h, jfloatArray controls, jstring lookLutId) {
+    rawrcam::tonemap_integration::LookSpec spec{};
+    if (controls) {
+        const jsize n = std::min<jsize>(env->GetArrayLength(controls),
+                                        static_cast<jsize>(rawrcam::tonemap_integration::look_controls::kCount));
+        spec.controls.resize(static_cast<size_t>(n));
+        env->GetFloatArrayRegion(controls, 0, n, spec.controls.data());
+    }
+    spec.lookLutId = jString(env, lookLutId);
+    rawrcam::session::setLook(handle(h), std::move(spec));
+}
 extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setTonemapParameters(
     JNIEnv*, jobject, jlong h, jfloat a, jfloat b, jfloat c, jfloat d, jfloat e, jfloat f, jfloat g, jfloat i,
     jfloat j) {
@@ -1270,6 +1319,111 @@ Java_com_rawr_camera_integration_NativePreviewEngine_installJavaCameraBackend(JN
 extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setBracketPreviewEv(
     JNIEnv*, jobject, jfloat ev) {
     x14u::bracketPreviewEv().store(float(ev), std::memory_order_relaxed);
+}
+
+// ---- Rawr 17U fork: AUTO TRIGGER (Photo): fires the shutter when the scene moves or flashes. ---------------------------
+// mode 0 off, 1 motion, 2 lightning; sensitivity 0 low, 1 medium, 2 high.
+extern "C" JNIEXPORT void JNICALL
+Java_com_rawr_camera_integration_NativePreviewEngine_autoTriggerArm(JNIEnv*, jobject, jint mode, jint sensitivity) {
+    rawrcam::capture::AutoTrigger::instance().arm(int(mode), int(sensitivity));
+}
+extern "C" JNIEXPORT void JNICALL
+Java_com_rawr_camera_integration_NativePreviewEngine_autoTriggerDisarm(JNIEnv*, jobject) {
+    rawrcam::capture::AutoTrigger::instance().disarm();
+}
+extern "C" JNIEXPORT jint JNICALL
+Java_com_rawr_camera_integration_NativePreviewEngine_autoTriggerCount(JNIEnv*, jobject) {
+    return jint(rawrcam::capture::AutoTrigger::instance().triggerCount());
+}
+
+// ---- NIGHT STAR TRAILS (from apos-fandango's Rawr X14U, Dec 17) ---------------------------------------------------
+// The run's stills are ordinary long exposures; while armed, each one's RAW also goes into the running combine.
+extern "C" JNIEXPORT void JNICALL
+Java_com_rawr_camera_integration_NativePreviewEngine_trailsArm(JNIEnv*, jobject, jlong frameExposureNs, jint previewWidth) {
+    rawrcam::capture::TrailsSession::instance().arm(frameExposureNs, static_cast<uint32_t>(std::max(64, previewWidth)));
+}
+extern "C" JNIEXPORT void JNICALL
+Java_com_rawr_camera_integration_NativePreviewEngine_trailsDisarm(JNIEnv*, jobject) {
+    rawrcam::capture::TrailsSession::instance().disarm();
+}
+// [frames, refused, hotPixels, lastAddMs, offered] (offered: this fork, frames taken in, used or left out as smeared)
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_rawr_camera_integration_NativePreviewEngine_trailsStatus(JNIEnv* env, jobject) {
+    const auto s = rawrcam::capture::TrailsSession::instance().status();
+    const jint v[5] = {jint(s.frames), jint(s.refused), jint(s.hotPixels), jint(std::lround(s.lastAddMs)), jint(s.offered)};
+    jintArray out = env->NewIntArray(5);
+    if (out) env->SetIntArrayRegion(out, 0, 5, v);
+    return out;
+}
+// The live build-up newer than `sinceVersion`: [width, height, frames, version, ARGB pixels...], or null.
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_rawr_camera_integration_NativePreviewEngine_trailsPreview(JNIEnv* env, jobject, jint sinceVersion) {
+    rawrcam::capture::TrailsSession::Preview p;
+    if (!rawrcam::capture::TrailsSession::instance().preview(static_cast<uint32_t>(sinceVersion), p)) return nullptr;
+    const std::size_t n = std::size_t(p.width) * p.height;
+    if (n == 0 || p.rgba.size() < n * 4) return nullptr;
+    std::vector<jint> v(n + 4);
+    v[0] = jint(p.width);
+    v[1] = jint(p.height);
+    v[2] = jint(p.frames);
+    v[3] = jint(p.version);
+    for (std::size_t i = 0; i < n; ++i) {
+        const uint8_t* px = &p.rgba[i * 4];
+        v[i + 4] = jint((0xFFu << 24) | (uint32_t(px[0]) << 16) | (uint32_t(px[1]) << 8) | uint32_t(px[2]));
+    }
+    jintArray out = env->NewIntArray(jsize(v.size()));
+    if (out) env->SetIntArrayRegion(out, 0, jsize(v.size()), v.data());
+    return out;
+}
+// The run is over: the next still request takes the result. False when no frame was added.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_rawr_camera_integration_NativePreviewEngine_trailsRequestResult(JNIEnv*, jobject) {
+    return rawrcam::capture::TrailsSession::instance().requestResult() ? JNI_TRUE : JNI_FALSE;
+}
+// Rawr 17U fork: DRIVE on DOUBLE (kind 1) / DIPTYCH (kind 2), CombineSession.
+extern "C" JNIEXPORT void JNICALL
+Java_com_rawr_camera_integration_NativePreviewEngine_combineArm(JNIEnv*, jobject, jint kind, jint previewWidth) {
+    rawrcam::capture::CombineSession::instance().arm(
+        kind == 2 ? rawrcam::capture::CombineSession::Kind::Diptych : rawrcam::capture::CombineSession::Kind::Double,
+        static_cast<uint32_t>(std::max(64, previewWidth)));
+}
+extern "C" JNIEXPORT void JNICALL
+Java_com_rawr_camera_integration_NativePreviewEngine_combineDisarm(JNIEnv*, jobject) {
+    rawrcam::capture::CombineSession::instance().disarm();
+}
+// [frames kept, frames refused, kind (0 = not armed), result pending].
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_rawr_camera_integration_NativePreviewEngine_combineStatus(JNIEnv* env, jobject) {
+    const auto s = rawrcam::capture::CombineSession::instance().status();
+    const jint v[4] = {jint(s.frames), jint(s.refused), jint(s.kind), s.resultPending ? 1 : 0};
+    jintArray out = env->NewIntArray(4);
+    if (out) env->SetIntArrayRegion(out, 0, 4, v);
+    return out;
+}
+// The first frame's picture newer than `sinceVersion`: [width, height, 1, version, ARGB pixels...], or null.
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_rawr_camera_integration_NativePreviewEngine_combinePreview(JNIEnv* env, jobject, jint sinceVersion) {
+    rawrcam::capture::CombineSession::Preview p;
+    if (!rawrcam::capture::CombineSession::instance().preview(static_cast<uint32_t>(sinceVersion), p)) return nullptr;
+    const std::size_t n = std::size_t(p.width) * p.height;
+    if (n == 0 || p.rgba.size() < n * 4) return nullptr;
+    std::vector<jint> v(n + 4);
+    v[0] = jint(p.width);
+    v[1] = jint(p.height);
+    v[2] = 1;
+    v[3] = jint(p.version);
+    for (std::size_t i = 0; i < n; ++i) {
+        const uint8_t* px = &p.rgba[i * 4];
+        v[i + 4] = jint((0xFFu << 24) | (uint32_t(px[0]) << 16) | (uint32_t(px[1]) << 8) | uint32_t(px[2]));
+    }
+    jintArray out = env->NewIntArray(jsize(v.size()));
+    if (out) env->SetIntArrayRegion(out, 0, jsize(v.size()), v.data());
+    return out;
+}
+// Both frames are in: the next still request takes the result.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_rawr_camera_integration_NativePreviewEngine_combineRequestResult(JNIEnv*, jobject) {
+    return rawrcam::capture::CombineSession::instance().requestResult() ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jstring JNICALL Java_com_rawr_camera_integration_InternalTraceNative_copyInAppLogcat(

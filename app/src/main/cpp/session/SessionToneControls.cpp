@@ -41,6 +41,42 @@ void SessionEngine::setColorRenderProfile(uint32_t profileId, std::string import
     }
 }
 
+// Settings > Experimental > Look Engine (viewfinder + video; stills carry it in their capture recipe).
+void SessionEngine::setLookEngineEnabled(bool enabled) {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (videoSession_.ready()) return;
+    const bool changed = realtime_.setLookEngine(enabled);
+    lookEngineActive_.store(look_.lookEngine(), std::memory_order_relaxed);
+    if (!changed) return;
+    videoSession_.renderLutChanged();
+    try {
+        const auto renderLut = look_.videoRenderLut();
+        videoSession_.updateRenderLut(renderLut ? &*renderLut : nullptr);
+    } catch (const std::exception& error) {
+        appendDiagnostic(std::string("VIDEO_RENDER_LUT_UPDATE_FAIL error=") + error.what());
+        videoSession_.stop();
+    }
+    appendDiagnostic(std::string("LOOK_ENGINE enabled=") + (enabled ? "1" : "0"));
+}
+
+// The look engine's look (viewfinder + video; stills carry it in their capture recipe). A new tonemap kind or
+// Look LUT rebuilds the engines, which waits for the next recording; anything else syncs live.
+void SessionEngine::setLook(rawrcam::tonemap_integration::LookSpec spec) {
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto* current = look_.look();
+    if (videoSession_.ready() && current && !rawrcam::tonemap_integration::sameLookStructure(spec, *current)) return;
+    videoSession_.requestLook(spec);
+    if (!realtime_.setLook(std::move(spec))) return;
+    videoSession_.renderLutChanged();
+    try {
+        const auto renderLut = look_.videoRenderLut();
+        videoSession_.updateRenderLut(renderLut ? &*renderLut : nullptr);
+    } catch (const std::exception& error) {
+        appendDiagnostic(std::string("VIDEO_RENDER_LUT_UPDATE_FAIL error=") + error.what());
+        videoSession_.stop();
+    }
+}
+
 void SessionEngine::setMonitoringOverlay(uint32_t mode, float focusSensitivity) {
     std::lock_guard<std::mutex> lock(mu_);
     monitoringCoordinator_.setOverlay(mode, focusSensitivity);

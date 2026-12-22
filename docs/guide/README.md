@@ -7,9 +7,9 @@ in order the first time, or jump to the part you need.
 |---|---|
 | [0. About](00-about.md) | What Rawr and this fork are, the phones, release and debug builds |
 | [1. Getting started](01-getting-started.md) | Installing, permissions, the first-start card, your first photo |
-| [2. Capture screen](02-capture-screen.md) | The four screens, the keys, the values, the lenses, the modes, monitoring |
-| [3. Settings, menu by menu](03-settings.md) | Every page of the settings and what it holds |
-| [4. How-to](04-how-to.md) | Short recipes for common situations |
+| [2. Capture screen](02-capture-screen.md) | The four screens, the keys, MEM, the values, the lenses, the five modes, DRIVE, photo frames, monitoring |
+| [3. Settings, menu by menu](03-settings.md) | Every page of the settings, option by option |
+| [4. How-to](04-how-to.md) | Short recipes: low light, HDR, bursts, time-lapses, long exposures, panoramas, frames, backups |
 | [5. Problems and reporting](05-problems.md) | Common problems, and how to report one |
 | [6. Glossary](06-glossary.md) | The terms used in the app and this guide |
 

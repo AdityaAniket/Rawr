@@ -72,29 +72,6 @@ internal fun AboutSettings(dispatch: SettingsDispatch) {
     }
 }
 
-/** Rawr 17U fork: Ed's backup rows, moved from About to their own page under System. */
-@Composable
-internal fun BackupSettings(onExportBackup: () -> Unit = {}, onImportBackup: () -> Unit = {}) {
-    SettingsPageContainer(testTag = SettingsTestTags.sectionRoot("Backup")) {
-        SettingsGroup(
-            description = "Settings, lens profiles and, if chosen, LUT profiles as a zip. Save location and GPU driver stay on this phone."
-        ) {
-            SettingsRow(
-                "Export Backup",
-                "Zip",
-                testTag = SettingsTestTags.row("About", "export_backup"),
-                onClick = onExportBackup
-            )
-            SettingDivider()
-            SettingsRow(
-                "Import Backup",
-                testTag = SettingsTestTags.row("About", "import_backup"),
-                onClick = onImportBackup
-            )
-        }
-    }
-}
-
 @Composable
 internal fun StorageSettings(state: SettingsUiState, onPickSaveDirectory: () -> Unit) {
     val id = state.values.saveLocationId
@@ -119,6 +96,30 @@ internal fun StorageSettings(state: SettingsUiState, onPickSaveDirectory: () -> 
                 saveLocation,
                 testTag = SettingsTestTags.row("Storage", "save_location"),
                 onClick = onPickSaveDirectory
+            )
+        }
+    }
+}
+
+@Composable
+internal fun BackupSettings(onExportBackup: () -> Unit = {}, onImportBackup: () -> Unit = {}) {
+    SettingsPageContainer(testTag = SettingsTestTags.sectionRoot("Backup")) {
+        SettingsGroup(
+            description = "Pick what goes in: settings, saved looks, lens profiles and LUT profiles, as one zip. " +
+                "Save location and GPU driver stay on this phone."
+        ) {
+            SettingsRow(
+                "Export Backup",
+                "Zip",
+                testTag = SettingsTestTags.row("Backup", "export_backup"),
+                onClick = onExportBackup
+            )
+            SettingDivider()
+            SettingsRow(
+                "Import Backup",
+                "Pick a zip, then choose what to restore",
+                testTag = SettingsTestTags.row("Backup", "import_backup"),
+                onClick = onImportBackup
             )
         }
     }

@@ -210,7 +210,7 @@ rawrcam::vulkan::ImportedRaw& RawCpuUploadPool::upload(uint32_t slotIndex, AImag
 
 rawrcam::vulkan::ImportedRaw& RawCpuUploadPool::gpuUnpack(uint32_t slotIndex,
                                                           const rawrcam::vulkan::ImportedRaw& camera, uint32_t bits,
-                                                          int64_t timestampNs, float viewfinderGain) {
+                                                          int64_t timestampNs, float viewfinderGain, int32_t frameIso) {
     if (!device_ || slotIndex >= slots_.size() || !width_ || !height_)
         throw std::runtime_error("RAW GPU unpack: pool not configured");
     if (!camera.gpuUnpack || !camera.importBufferAvailable || !camera.importBuffer)
@@ -242,9 +242,10 @@ rawrcam::vulkan::ImportedRaw& RawCpuUploadPool::gpuUnpack(uint32_t slotIndex,
     const bool parityFrame = parity_.armed && !parity_.recorded && parity_.slot == slotIndex;
     if (bits == 14u && !parityFrame && rawrcam::imaging::LoficGrab::viewfinderMergeEnabled()) {
         auto& grab = rawrcam::imaging::LoficGrab::instance();
-        const int32_t iso = grab.viewfinderIso();
+        const int32_t iso = frameIso > 0 ? frameIso : grab.viewfinderIso();
         const float k = 207.0f * std::min(float(iso > 0 ? iso : 50) / 50.0f, 15.94f);
-        const auto range = rawrcam::imaging::loficViewfinderRange(k, viewfinderGain, tonemap::kMaxAePostGain);
+        const auto range = rawrcam::imaging::loficViewfinderRange(k, viewfinderGain, tonemap::kMaxAePostGain,
+                                                                 grab.exposureIntent().liveMeterEnabled);
         const auto t0 = std::chrono::steady_clock::now();
         bool merged = false;
         try {

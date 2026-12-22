@@ -2,6 +2,7 @@ package com.rawr.camera.settings.preferences
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import com.rawr.camera.integration.NativePreviewEngine
 import com.rawr.camera.settings.model.LensDcp
 import com.rawr.camera.settings.model.LensProfile
@@ -16,11 +17,13 @@ import java.security.MessageDigest
 class DcpFileStore internal constructor(
     val dir: File,
     private val inspect: (String) -> Array<String>,
+    private val displayName: (Uri) -> String? = { null },
     private val open: (Uri) -> java.io.InputStream?
 ) {
     constructor(context: Context) : this(
         File(context.filesDir, DIR),
         { NativePreviewEngine().inspectCameraProfile(it) },
+        { queryDisplayName(context, it) },
         { context.contentResolver.openInputStream(it) }
     )
 
@@ -30,11 +33,15 @@ class DcpFileStore internal constructor(
             input.readNBytes(MAX_BYTES + 1)
         }
         require(bytes.size <= MAX_BYTES) { "Not a camera profile (file too large)" }
-        return add(bytes)
+        return add(bytes, displayName(uri))
     }
 
-    /** Stores [bytes] under its content name and reads its profile name natively. */
-    fun add(bytes: ByteArray): LensDcp {
+    /**
+     * Stores [bytes] under its content name. The label is the picked file's name, because the embedded
+     * ProfileName is often generic (many exported profiles all say "Adobe Standard"); it falls back to
+     * the embedded name when [fileLabel] is unknown.
+     */
+    fun add(bytes: ByteArray, fileLabel: String? = null): LensDcp {
         require(bytes.size <= MAX_BYTES) { "Not a camera profile (file too large)" }
         dir.mkdirs()
         val name = fileName(bytes)
@@ -47,7 +54,8 @@ class DcpFileStore internal constructor(
             check(staged.renameTo(target)) { "Unable to store the profile" }
             // A fresh import isn't referenced until the lens is saved: sync() keeps it a while.
             target.setLastModified(System.currentTimeMillis())
-            return BundledDcpProfiles.reference(name, profileName.ifBlank { name.removeSuffix(".dcp") })
+            val label = fileLabel?.trim()?.removeSuffix(".dcp")?.removeSuffix(".DCP")?.trim().orEmpty()
+            return BundledDcpProfiles.reference(name, label.ifBlank { profileName.ifBlank { name.removeSuffix(".dcp") } })
         } finally {
             staged.delete()
         }
@@ -81,6 +89,12 @@ class DcpFileStore internal constructor(
     }
 
     companion object {
+        private fun queryDisplayName(context: Context, uri: Uri): String? = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
+
         const val DIR = "dcp_profiles"
         internal const val MAX_BYTES = 16 * 1024 * 1024
         private const val UNSAVED_GRACE_MS = 24L * 60 * 60 * 1000

@@ -26,6 +26,20 @@ endfunction()
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
+# Look engine colour tools (darktable ports) and the LUT bake. Built without -ffast-math (NaN handling).
+set(TONEMAP_LOOK_SOURCES
+    src/look/ColorBalanceRgb.cpp
+    src/look/ColorEqualizer.cpp
+    src/look/GamutLimit.cpp
+    src/look/GradingCurves.cpp
+    src/look/LookBake.cpp
+    src/look/LookTonemap.cpp
+    src/tonemappers/BaseCurve.cpp
+    src/tonemappers/FilmicRgb.cpp
+    src/tonemappers/ProfileCurve.cpp
+    src/tonemappers/ScreenFit.cpp
+    src/tonemappers/Sigmoid.cpp)
+
 add_library(tonemap_math INTERFACE)
 target_include_directories(tonemap_math INTERFACE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -43,6 +57,21 @@ if(TONEMAP_BUILD_TESTS)
     target_include_directories(tonemap_math_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_link_libraries(tonemap_math_test PRIVATE tonemap_math)
     tonemap_enable_project_warnings(tonemap_math_test)
+
+    set(TONEMAP_LUT_CORE_SOURCES src/color/ColorSpace.cpp src/lut/Lut3D.cpp src/lut/LutChain.cpp src/lut/LutGpuPayload.cpp)
+    add_executable(tonemap_look_cb_gl_test tests/look/test_colorbalance_gamutlimit.cpp ${TONEMAP_LOOK_SOURCES} ${TONEMAP_LUT_CORE_SOURCES})
+    target_compile_definitions(tonemap_look_cb_gl_test PRIVATE
+        TONEMAP_LOOK_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/look_fixtures/cb_gl.txt")
+    add_executable(tonemap_look_ce_cv_test tests/look/test_colorequal_curves.cpp ${TONEMAP_LOOK_SOURCES} ${TONEMAP_LUT_CORE_SOURCES})
+    target_compile_definitions(tonemap_look_ce_cv_test PRIVATE
+        TONEMAP_LOOK_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/look_fixtures")
+    add_executable(tonemap_look_bake_test tests/look/test_look_bake.cpp ${TONEMAP_LOOK_SOURCES} ${TONEMAP_LUT_CORE_SOURCES})
+    target_compile_definitions(tonemap_look_bake_test PRIVATE
+        TONEMAP_NTRL_CUBE="${CMAKE_CURRENT_SOURCE_DIR}/../../app/src/main/cpp/tonemap/luts/rawr_ntrl.cube")
+    foreach(t tonemap_look_cb_gl_test tonemap_look_ce_cv_test tonemap_look_bake_test)
+        target_include_directories(${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        tonemap_enable_project_warnings(${t})
+    endforeach()
 endif()
 
 option(TONEMAP_BUILD_VULKAN "Build Vulkan backend and GPU validation runner" ON)
@@ -53,7 +82,8 @@ if(TONEMAP_BUILD_VULKAN)
             src/color/ColorSpace.cpp
             src/lut/Lut3D.cpp
             src/lut/LutChain.cpp
-            src/lut/LutGpuPayload.cpp)
+            src/lut/LutGpuPayload.cpp
+            ${TONEMAP_LOOK_SOURCES})
         target_include_directories(tonemap_engine PUBLIC
             $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
             $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
@@ -67,7 +97,8 @@ if(TONEMAP_BUILD_VULKAN)
             src/color/ColorSpace.cpp
             src/lut/Lut3D.cpp
             src/lut/LutChain.cpp
-            src/lut/LutGpuPayload.cpp)
+            src/lut/LutGpuPayload.cpp
+            ${TONEMAP_LOOK_SOURCES})
             target_include_directories(tonemap_engine PUBLIC
                 $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
                 $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
@@ -85,6 +116,45 @@ if(TONEMAP_BUILD_VULKAN)
             add_executable(tonemap_vulkan_test tests/vulkan_runner.cpp)
             target_link_libraries(tonemap_vulkan_test PRIVATE tonemap_engine)
             tonemap_enable_project_warnings(tonemap_vulkan_test)
+
+            # Look engine GPU tests: SPIR-V is compiled here, the tests take it plus the NTRL cube as arguments.
+            find_program(TONEMAP_GLSLC glslc)
+            if(TONEMAP_GLSLC)
+                set(_look_spv ${CMAKE_CURRENT_BINARY_DIR}/look_stage_test.spv)
+                set(_tonemap_f32_spv ${CMAKE_CURRENT_BINARY_DIR}/tonemap_f32.spv)
+                set(_tonemappers_spv ${CMAKE_CURRENT_BINARY_DIR}/tonemappers_test.spv)
+                file(GLOB _tonemap_glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/*/*.glsl)
+                add_custom_command(OUTPUT ${_look_spv}
+                    COMMAND ${TONEMAP_GLSLC} --target-env=vulkan1.1 -O
+                            ${CMAKE_CURRENT_SOURCE_DIR}/tests/look/look_stage_test.comp -o ${_look_spv}
+                    DEPENDS tests/look/look_stage_test.comp ${_tonemap_glsl} VERBATIM)
+                add_custom_command(OUTPUT ${_tonemap_f32_spv}
+                    COMMAND ${TONEMAP_GLSLC} --target-env=vulkan1.1 -O -DRAWR_TONEMAP_RENDER_PATH=1
+                            -DRAWR_TONEMAP_OUTPUT_RGBA32F=1 -I${CMAKE_CURRENT_SOURCE_DIR}/shaders
+                            ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tonemap.comp -o ${_tonemap_f32_spv}
+                    DEPENDS shaders/tonemap.comp ${_tonemap_glsl} VERBATIM)
+                add_custom_command(OUTPUT ${_tonemappers_spv}
+                    COMMAND ${TONEMAP_GLSLC} --target-env=vulkan1.1 -O
+                            ${CMAKE_CURRENT_SOURCE_DIR}/tests/tonemappers/tonemappers_test.comp -o ${_tonemappers_spv}
+                    DEPENDS tests/tonemappers/tonemappers_test.comp ${_tonemap_glsl} VERBATIM)
+                set(_tonemappers_bench_spv ${CMAKE_CURRENT_BINARY_DIR}/tonemappers_bench.spv)
+                add_custom_command(OUTPUT ${_tonemappers_bench_spv}
+                    COMMAND ${TONEMAP_GLSLC} --target-env=vulkan1.1 -O
+                            ${CMAKE_CURRENT_SOURCE_DIR}/tests/tonemappers/tonemappers_bench.comp -o ${_tonemappers_bench_spv}
+                    DEPENDS tests/tonemappers/tonemappers_bench.comp ${_tonemap_glsl} VERBATIM)
+                add_custom_target(tonemap_look_gpu_spv DEPENDS ${_look_spv} ${_tonemap_f32_spv} ${_tonemappers_spv}
+                                                               ${_tonemappers_bench_spv})
+                add_executable(tonemap_look_stage_gpu_test tests/look/test_look_stage_gpu.cpp)
+                add_executable(tonemap_look_engine_gpu_test tests/look/test_look_engine_gpu.cpp)
+                add_executable(tonemap_tonemappers_gpu_test tests/tonemappers/test_tonemappers_gpu.cpp)
+                add_executable(tonemap_tonemappers_bench tests/tonemappers/bench_tonemappers.cpp)
+                foreach(t tonemap_look_stage_gpu_test tonemap_look_engine_gpu_test tonemap_tonemappers_gpu_test
+                          tonemap_tonemappers_bench)
+                    target_link_libraries(${t} PRIVATE tonemap_engine)
+                    add_dependencies(${t} tonemap_look_gpu_spv)
+                    tonemap_enable_project_warnings(${t})
+                endforeach()
+            endif()
         endif()
     endif()
 endif()
