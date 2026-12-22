@@ -594,9 +594,14 @@ if(ANDROID)
   if(NOT EXISTS ${X14U_OPENCV_INSTALL}/.done)
     set(_src ${X14U_OPENCV_DIR}/opencv-${X14U_OPENCV_VERSION})
     if(NOT EXISTS ${_src}/CMakeLists.txt)
-      file(DOWNLOAD https://github.com/opencv/opencv/archive/refs/tags/${X14U_OPENCV_VERSION}.tar.gz
+      file(DOWNLOAD https://codeload.github.com/opencv/opencv/tar.gz/refs/tags/${X14U_OPENCV_VERSION}
         ${X14U_OPENCV_DIR}/opencv-${X14U_OPENCV_VERSION}.tar.gz STATUS _dl SHOW_PROGRESS)
       list(GET _dl 0 _dl_code)
+      if(NOT _dl_code EQUAL 0)
+        file(DOWNLOAD https://github.com/opencv/opencv/archive/refs/tags/${X14U_OPENCV_VERSION}.tar.gz
+          ${X14U_OPENCV_DIR}/opencv-${X14U_OPENCV_VERSION}.tar.gz STATUS _dl SHOW_PROGRESS)
+        list(GET _dl 0 _dl_code)
+      endif()
       if(NOT _dl_code EQUAL 0)
         message(FATAL_ERROR "OpenCV download failed: ${_dl}")
       endif()

@@ -141,6 +141,35 @@ jobs:
           echo "::warning::Robolectric runtime not fetched; unit tests may fail with MavenArtifactFetcher errors"
           exit 1
 
+      # Cache and pre-fetch OpenCV 4.10.0 source/build so CMake's single-attempt file(DOWNLOAD)
+      # never fails with HTTP 429/5xx errors on GitHub-hosted runners.
+      - uses: actions/cache@v4
+        if: vars.RUNNER != 'self-hosted'
+        with:
+          path: build/opencv
+          key: opencv-4.10.0-arm64-v8a-ndk29
+
+      - name: Fetch OpenCV 4.10.0 source
+        run: |
+          if [ -f "build/opencv/opencv-4.10.0/CMakeLists.txt" ] || [ -f "build/opencv/4.10.0-arm64-v8a/.done" ]; then
+            echo "OpenCV 4.10.0 already present"
+            exit 0
+          fi
+          mkdir -p build/opencv
+          tarball="build/opencv/opencv-4.10.0.tar.gz"
+          for url in             "https://codeload.github.com/opencv/opencv/tar.gz/refs/tags/4.10.0"             "https://github.com/opencv/opencv/archive/refs/tags/4.10.0.tar.gz"; do
+            echo "Fetching OpenCV from $url"
+            if curl -fSL --retry 6 --retry-delay 5 --retry-all-errors --connect-timeout 30                  -H "User-Agent: Mozilla/5.0"                  -o "$tarball.part" "$url"; then
+              mv "$tarball.part" "$tarball"
+              tar -xzf "$tarball" -C build/opencv
+              echo "OpenCV 4.10.0 extracted cleanly"
+              exit 0
+            fi
+            rm -f "$tarball.part"
+          done
+          echo "::error::Failed to fetch OpenCV 4.10.0 source"
+          exit 1
+
       # One Gradle run for both (shared configuration). Add [skip tests] to the
       # commit message to only assemble.
       - name: Unit tests + assemble debug APK
