@@ -783,7 +783,6 @@
  "Merge Algorithm": "Алгоритм совмещения",
  "Merged frames are requested": "Запрашиваются совмещаемые кадры",
  "Merged photo frame limit": "Предел кадров совмещённого фото",
- "Merged photo frame limit must be between 0 and 30": "Предел кадров совмещённого фото должен быть от 0 до 30",
  "Metering": "Замер",
  "Metering applies to Rawr AE only.": "Замер действует только для Rawr AE.",
  "Metering: how Rawr AE reads the scene. Matrix weighs the whole frame, Centre favours the middle, Avg is a plain average, High protects the highlights. Tap the viewfinder for spot.": "Замер: как Rawr AE читает сцену. Матричный учитывает весь кадр, Центр — середину, Avg — простое среднее, High защищает света. Коснитесь видоискателя для точечного.",
@@ -2462,5 +2461,6 @@
  "• Colour for colour changes.": "• Цвет — для изменений цвета.",
  "• Curves for contrast.": "• Кривые — для контраста.",
  "• Look LUT for a finished look.": "• Look LUT — для финального стиля.",
- "• Spatial for scenes with very bright and very dark parts.": "• Пространственные — для сцен с очень светлыми и очень тёмными участками."
+ "• Spatial for scenes with very bright and very dark parts.": "• Пространственные — для сцен с очень светлыми и очень тёмными участками.",
+ "Merged photo frame limit must be between 0 and 90": "Предел кадров совмещённого фото должен быть от 0 до 90"
 }

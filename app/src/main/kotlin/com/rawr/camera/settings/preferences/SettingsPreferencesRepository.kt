@@ -221,7 +221,7 @@ class SettingsPreferencesRepository(context: Context, private val defaults: Sett
                                     outputColorSpaceId = "output.srgb",
                                     transferFunctionId = "transfer.srgb",
                                     jpegQuality = values.imageTone.jpegQuality.takeIf { it in 95f..100f } ?: 98f,
-                                    jpegChromaSubsamplingId = "jpeg.420"
+                                    jpegChromaSubsamplingId = "png.444_16"
                                 )
                         )
                     }

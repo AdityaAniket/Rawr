@@ -90,7 +90,7 @@ struct RenderedStillContext {
     // Luma-band force (Y0 threshold scale, 0..1; shipped tuning 0.25) and
     // wavelet band count (1..7, shipped 7), forwarded to
     // PostDemosaicProcessor. Out-of-range values clamp at record time.
-    float denoiseForceY = 0.25f;
+    float denoiseForceY = 0.35f;
     int denoiseMaxScale = 7;
     // Wavelet edge-stop sharpness (0.02 = shipped; the multiframe chroma denoise raises it so colour edges do not bleed).
     float denoiseEdgeK = 0.02f;

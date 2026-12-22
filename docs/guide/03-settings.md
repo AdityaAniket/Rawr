@@ -54,7 +54,7 @@ the Xiaomi 17 Ultra.
 - **Rexturation:** recovers fine detail the merge softens, with slightly more grain. **Rexturation Grain:**
   **Even** keeps a fine, even grain (faint texture a little softer); **Full** is the full strength, more texture
   and more grain.
-- **Long Frames** (experimental): up to two longer exposures after the shutter for cleaner shadows, on lenses
+- **Long Frames** (experimental): up to five longer exposures after the shutter for cleaner shadows, on lenses
   that merge viewfinder frames. They count in the maximum frames.
 - **Quad Merge** (experimental): on full-resolution quad lenses, merges the frames as the sensor gives them:
   more colour detail and faster, but moving parts can show colour speckle. Best with 12 or more frames.

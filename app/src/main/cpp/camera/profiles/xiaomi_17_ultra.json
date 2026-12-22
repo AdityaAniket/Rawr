@@ -68,7 +68,7 @@
           "buffers": {
             "usage": "0x100003"
           },
-          "mergeFrameLimit": 30
+          "mergeFrameLimit": 90
         }
       },
       "vendorKeys": [
@@ -253,7 +253,7 @@
           "buffers": {
             "usage": "0x100003"
           },
-          "mergeFrameLimit": 30
+          "mergeFrameLimit": 90
         }
       },
       "vendorKeys": [
@@ -315,7 +315,7 @@
             "usage": "0x100003",
             "count": 8
           },
-          "mergeFrameLimit": 30
+          "mergeFrameLimit": 90
         }
       },
       "vendorKeys": [
@@ -383,7 +383,7 @@
             "usage": "0x100003",
             "count": 8
           },
-          "mergeFrameLimit": 30
+          "mergeFrameLimit": 90
         }
       },
       "vendorKeys": [
@@ -450,7 +450,7 @@
           "buffers": {
             "usage": "0x100003"
           },
-          "mergeFrameLimit": 30
+          "mergeFrameLimit": 90
         }
       },
       "vendorKeys": [
@@ -747,7 +747,7 @@
           "buffers": {
             "usage": "0x100003"
           },
-          "mergeFrameLimit": 30
+          "mergeFrameLimit": 90
         }
       },
       "vendorKeys": [
@@ -818,7 +818,7 @@
             "usage": "0x100003",
             "count": 8
           },
-          "mergeFrameLimit": 30
+          "mergeFrameLimit": 90
         }
       },
       "vendorKeys": [
@@ -895,7 +895,7 @@
             "usage": "0x100003",
             "count": 8
           },
-          "mergeFrameLimit": 30
+          "mergeFrameLimit": 90
         }
       },
       "vendorKeys": [

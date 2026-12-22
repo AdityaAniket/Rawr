@@ -534,7 +534,7 @@ void attachLensProfile(CaptureJob& job, const std::optional<geometry::LensDistor
 
 AcquiredRawJournal::AcquiredRawJournal(const std::string& filesDir, uint64_t frameBytes, uint32_t frames)
     : bytes_(frameBytes), expected_(frames) {
-    if (!bytes_ || bytes_ > 1024 * MiB || frames < 2 || frames > 30)
+    if (!bytes_ || bytes_ > 1024 * MiB || frames < 2 || frames > 90)
         throw std::runtime_error("capture_job_acquisition_geometry_invalid");
     const auto directory = std::filesystem::path(filesDir) / "still_jobs";
     std::filesystem::create_directories(directory);

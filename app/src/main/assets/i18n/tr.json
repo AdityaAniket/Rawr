@@ -783,7 +783,6 @@
  "Merge Algorithm": "Birleştirme Algoritması",
  "Merged frames are requested": "Birleştirilmiş kareler istendi",
  "Merged photo frame limit": "Birleştirilmiş fotoğraf kare sınırı",
- "Merged photo frame limit must be between 0 and 30": "Birleştirilmiş fotoğraf kare sınırı 0 ile 30 arasında olmalıdır",
  "Metering": "Ölçüm",
  "Metering applies to Rawr AE only.": "Ölçüm yalnızca Rawr AE için geçerlidir.",
  "Metering: how Rawr AE reads the scene. Matrix weighs the whole frame, Centre favours the middle, Avg is a plain average, High protects the highlights. Tap the viewfinder for spot.": "Ölçüm: Rawr AE'nin sahneyi nasıl okuduğu. Matris tüm kareyi tartır, Merkez ortayı tercih eder, Ort düz ortalamadır, Yüksek parlak alanları korur. Nokta ölçümü için vizöre dokunun.",
@@ -2832,5 +2831,6 @@
  "• Colour for colour changes.": "• Renk değişiklikleri için Renk.",
  "• Curves for contrast.": "• Kontrast için Eğriler.",
  "• Look LUT for a finished look.": "• Son bir görünüm için Look LUT.",
- "• Spatial for scenes with very bright and very dark parts.": "• Çok açık ve çok koyu kısımları olan sahneler için Uzamsal."
+ "• Spatial for scenes with very bright and very dark parts.": "• Çok açık ve çok koyu kısımları olan sahneler için Uzamsal.",
+ "Merged photo frame limit must be between 0 and 90": "Birleştirilmiş fotoğraf kare sınırı 0 ile 90 arasında olmalıdır"
 }

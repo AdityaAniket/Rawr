@@ -291,11 +291,15 @@ uint32_t SessionEngine::prepareExperimentalMultiframe(uint32_t maxFrames, uint32
     if (!collector) return normalCount;
     const auto requestId = collector->requestId();
     lock.unlock();
+    // Dynamic headroom: up to five capped exposures (250 ms each) plus in-flight preview frames and readout latency.
+    const int64_t expectedLongNs =
+        std::min<int64_t>(250'000'000, std::max<int64_t>(base->exposureTimeNs * 4, base->exposureTimeNs));
+    const int64_t waitMs = std::clamp<int64_t>(
+        ((static_cast<int64_t>(collector->expected()) * expectedLongNs) / 1'000'000) + 900, 900, 4500);
     std::vector<capture::multiframe::FrozenBurst> frames;
     try {
         if (controller->captureRextureLongFrames(requestId, *base, collector->expected())) {
-            // Up to two capped handheld exposures, plus preview requests already in flight.
-            frames = collector->take(std::chrono::steady_clock::now() + std::chrono::milliseconds(650));
+            frames = collector->take(std::chrono::steady_clock::now() + std::chrono::milliseconds(waitMs));
         }
     } catch (const std::exception& e) {
         LOGW("MULTIFRAME_REXTURE_LONG_FRAME_ACQUIRE_FAIL %s", e.what());
@@ -305,8 +309,9 @@ uint32_t SessionEngine::prepareExperimentalMultiframe(uint32_t maxFrames, uint32
     std::uint32_t appended = 0;
     for (auto& frame : frames)
         if (multiframe.appendRextureLongFrame(std::move(frame), limit)) ++appended;
-    LOGI("MULTIFRAME_REXTURE_LONG_FRAME_RESULT request=%llu expected=%u received=%zu accepted=%u",
-         static_cast<unsigned long long>(requestId), collector->expected(), frames.size(), appended);
+    LOGI("MULTIFRAME_REXTURE_LONG_FRAME_RESULT request=%llu expected=%u received=%zu accepted=%u waitMs=%lld",
+         static_cast<unsigned long long>(requestId), collector->expected(), frames.size(), appended,
+         static_cast<long long>(waitMs));
     return multiframe.preparedFrameCount();
 }
 bool SessionEngine::stopLongExposureBurst() {

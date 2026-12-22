@@ -47,7 +47,7 @@ struct DevelopSettings {
     float denoiseDetail = 1.0f;
     // Luma-band force (Y0 threshold scale, 0..1; shipped tuning 0.25) and
     // wavelet band count (1..7, shipped 7). Clamped at record time.
-    float denoiseForceY = 0.25f;
+    float denoiseForceY = 0.35f;
     int denoiseMaxScale = 7;
     // Multiframe only: chroma-only profiled wavelet on the merge, noise from
     // the burst fit / frame count (independent of the single-frame denoise).

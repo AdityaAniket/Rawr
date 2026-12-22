@@ -36,6 +36,8 @@ int main() {
     assert(rextureLongFrameBudget(2, 30) == 0u);
     assert(rextureLongFrameBudget(3, 30) == 1u);
     assert(rextureLongFrameBudget(4, 30) == 2u);
+    assert(rextureLongFrameBudget(7, 30) == 5u);
+    assert(rextureLongFrameBudget(10, 30) == 5u);
     assert(rextureLongFrameBudget(30, 1) == 1u);
     assert(rextureLongFrameBudget(30, 0) == 0u);
     constexpr auto bracketTag = rawrcam::metadata::kFirstMultiframeBracketRequestId;

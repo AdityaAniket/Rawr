@@ -1010,7 +1010,6 @@
  "Merge Algorithm": "মার্জ অ্যালগরিদম",
  "Merged frames are requested": "মার্জ করা ফ্রেম অনুরোধ করা হয়",
  "Merged photo frame limit": "মার্জ করা ছবির ফ্রেম সীমা",
- "Merged photo frame limit must be between 0 and 30": "মার্জ করা ছবির ফ্রেম সীমা 0 থেকে 30-এর মধ্যে হতে হবে",
  "Metering": "মিটারিং",
  "Metering applies to Rawr AE only.": "মিটারিং শুধু Rawr AE-র জন্য প্রযোজ্য।",
  "Metering: how Rawr AE reads the scene. Matrix weighs the whole frame, Centre favours the middle, Avg is a plain average, High protects the highlights. Tap the viewfinder for spot.": "মিটারিং: Rawr AE দৃশ্য কীভাবে পড়ে। ম্যাট্রিক্স পুরো ফ্রেম বিবেচনা করে, সেন্টার মাঝখানকে প্রাধান্য দেয়, Avg সাধারণ গড়, High হাইলাইট রক্ষা করে। স্পটের জন্য ভিউফাইন্ডারে ট্যাপ করুন।",
@@ -2832,5 +2831,6 @@
  "• Colour for colour changes.": "• রং পরিবর্তনের জন্য রং।",
  "• Curves for contrast.": "• কনট্রাস্টের জন্য কার্ভ।",
  "• Look LUT for a finished look.": "• চূড়ান্ত লুকের জন্য Look LUT।",
- "• Spatial for scenes with very bright and very dark parts.": "• খুব হালকা ও খুব গাঢ় অংশের দৃশ্যের জন্য স্থানিক।"
+ "• Spatial for scenes with very bright and very dark parts.": "• খুব হালকা ও খুব গাঢ় অংশের দৃশ্যের জন্য স্থানিক।",
+ "Merged photo frame limit must be between 0 and 90": "মার্জ করা ছবির ফ্রেম সীমা 0 থেকে 90-এর মধ্যে হতে হবে"
 }

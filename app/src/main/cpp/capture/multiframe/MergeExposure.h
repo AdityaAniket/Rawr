@@ -35,7 +35,7 @@ inline constexpr bool isStackerMerge(std::uint32_t a) noexcept {
 inline constexpr std::uint32_t kMergeAlgorithmRexture = 4u;
 inline constexpr std::uint64_t kRextureMaxPixels = 56'000'000ull;
 inline constexpr double kRextureLongFrameMinRatio = 1.4142135623730951;  // +0.5 EV
-inline constexpr std::uint32_t kMaxRextureLongFrames = 2u;
+inline constexpr std::uint32_t kMaxRextureLongFrames = 5u;
 
 inline constexpr std::uint32_t rextureLongFrameBudget(std::uint32_t maxFrames, std::uint32_t freeSlots) noexcept {
     // Keep room in the final burst for at least two normal frames.

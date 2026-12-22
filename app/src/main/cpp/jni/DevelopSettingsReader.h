@@ -6,7 +6,7 @@ struct DenoiseIntent {
     bool master = false;
     float waveletStrength = 0.0f;
     float waveletDetail = 1.0f;
-    float waveletForceY = 0.25f;
+    float waveletForceY = 0.35f;
     int waveletMaxScale = 7;
 };
 DenoiseIntent parseDenoiseSpec(JNIEnv* env, jintArray modes, jfloatArray strengths);

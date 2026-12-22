@@ -214,10 +214,15 @@ void fillJpegContext(JNIEnv* env, rawrcam::capture::JpegCaptureRequest& jpeg, ji
          denoise, lensShadingCorrectionEnabled, highlightReconstructionEnabled, distortionCorrectionEnabled,
          demosaicAlgorithm});
     jpeg.output.rendererDisplayName = jString(env, rendererDisplayName);
-    jpeg.output.subsampling = jpegSubsampling == 0
-                                  ? rawrcam::encoding::jpeg::ChromaSubsampling::Yuv444
-                                  : (jpegSubsampling == 1 ? rawrcam::encoding::jpeg::ChromaSubsampling::Yuv422
-                                                          : rawrcam::encoding::jpeg::ChromaSubsampling::Yuv420);
+    jpeg.output.subsampling = jpegSubsampling == 4
+                                  ? rawrcam::encoding::jpeg::ChromaSubsampling::Png444_16
+                                  : jpegSubsampling == 3
+                                        ? rawrcam::encoding::jpeg::ChromaSubsampling::Png444
+                                        : jpegSubsampling == 0
+                                              ? rawrcam::encoding::jpeg::ChromaSubsampling::Yuv444
+                                              : (jpegSubsampling == 1
+                                                     ? rawrcam::encoding::jpeg::ChromaSubsampling::Yuv422
+                                                     : rawrcam::encoding::jpeg::ChromaSubsampling::Yuv420);
     jpeg.output.outputGamut = gPhotoDisplayP3.load(std::memory_order_relaxed)
                                   ? rawrcam::encoding::jpeg::OutputGamut::DisplayP3
                                   : rawrcam::encoding::jpeg::OutputGamut::SRgb;
@@ -365,7 +370,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreview
     config.defringeStrength = finiteClamped(defringeStrength, 0.0f, 0.0f, 1.0f);
     config.waveletDenoiseStrength = finiteClamped(waveletDenoiseStrength, 0.0f, 0.0f, 8.0f);
     config.waveletDenoiseDetail = finiteClamped(waveletDenoiseDetail, 1.0f, 0.0f, 1.8f);
-    config.waveletDenoiseForceY = finiteClamped(waveletDenoiseForceY, 0.25f, 0.0f, 1.0f);
+    config.waveletDenoiseForceY = finiteClamped(waveletDenoiseForceY, 0.35f, 0.0f, 1.0f);
     config.waveletDenoiseScales = std::clamp(static_cast<int>(waveletDenoiseScales), 1, 7);
     rawrcam::session::setVideoImageSettings(handle(h), config);
 }
@@ -617,7 +622,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreview
 }
 extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setExpectedMergeFrames(
     JNIEnv*, jobject, jlong h, jint frames) {
-    rawrcam::session::setExpectedMergeFrames(handle(h), static_cast<uint32_t>(std::clamp(frames, 1, 30)));
+    rawrcam::session::setExpectedMergeFrames(handle(h), static_cast<uint32_t>(std::clamp(frames, 1, 90)));
 }
 extern "C" JNIEXPORT void JNICALL
 Java_com_rawr_camera_integration_NativePreviewEngine_setExperimentalZeroCopy(JNIEnv*, jobject, jlong h, jboolean v) {

@@ -1215,7 +1215,6 @@
  "Manual focus unavailable. Double tap for continuous autofocus.": "Enfoque manual no disponible. Doble toque para autoenfoque continuo.",
  "Maximum chroma detail / largest files": "Máximo detalle de croma / archivos más grandes",
  "Maximum photo buffers held at once, 2 to 16. 0 = default (6). This does not set the burst frame count.": "Máximo de búferes de foto a la vez, de 2 a 16. 0 = por defecto (6). No define el número de fotogramas de la ráfaga.",
- "Merged photo frame limit must be between 0 and 30": "El límite de fotogramas de la foto fusionada debe estar entre 0 y 30",
  "Metering applies to Rawr AE only.": "La medición solo se aplica a la AE de Rawr.",
  "Microstructure correlation width": "Ancho de correlación de la microestructura",
  "Minimal leaves distortion and hot-pixel modes, face detection and the AE priority tag to the camera": "Mínimo deja a la cámara los modos de distorsión y píxeles calientes, la detección de caras y la etiqueta de prioridad AE",
@@ -2462,5 +2461,6 @@
  "• Colour for colour changes.": "• Color para cambios de color.",
  "• Curves for contrast.": "• Curvas para el contraste.",
  "• Look LUT for a finished look.": "• Look LUT para un look final.",
- "• Spatial for scenes with very bright and very dark parts.": "• Espacial para escenas con zonas muy claras y muy oscuras."
+ "• Spatial for scenes with very bright and very dark parts.": "• Espacial para escenas con zonas muy claras y muy oscuras.",
+ "Merged photo frame limit must be between 0 and 90": "El límite de fotogramas de la foto fusionada debe estar entre 0 y 90"
 }

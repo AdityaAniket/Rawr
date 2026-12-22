@@ -783,7 +783,6 @@
  "Merge Algorithm": "Algorytm scalania",
  "Merged frames are requested": "Żądane są scalone klatki",
  "Merged photo frame limit": "Limit klatek scalonego zdjęcia",
- "Merged photo frame limit must be between 0 and 30": "Limit klatek scalonego zdjęcia musi wynosić od 0 do 30",
  "Metering": "Pomiar",
  "Metering applies to Rawr AE only.": "Pomiar dotyczy tylko AE Rawr.",
  "Metering: how Rawr AE reads the scene. Matrix weighs the whole frame, Centre favours the middle, Avg is a plain average, High protects the highlights. Tap the viewfinder for spot.": "Pomiar: jak AE Rawr odczytuje scenę. Matryca waży całą klatkę, Centrum faworyzuje środek, Średnia to zwykła średnia, Wysoki chroni światła. Stuknij wizjer dla punktowego.",
@@ -2462,5 +2461,6 @@
  "• Colour for colour changes.": "• Kolor do zmian koloru.",
  "• Curves for contrast.": "• Krzywe do kontrastu.",
  "• Look LUT for a finished look.": "• Look LUT do końcowego looku.",
- "• Spatial for scenes with very bright and very dark parts.": "• Przestrzenne do scen z bardzo jasnymi i bardzo ciemnymi częściami."
+ "• Spatial for scenes with very bright and very dark parts.": "• Przestrzenne do scen z bardzo jasnymi i bardzo ciemnymi częściami.",
+ "Merged photo frame limit must be between 0 and 90": "Limit klatek scalonego zdjęcia musi wynosić od 0 do 90"
 }

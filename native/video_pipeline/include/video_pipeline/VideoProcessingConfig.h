@@ -21,7 +21,7 @@ struct VideoProcessingConfig {
     float waveletDenoiseDetail = 1.0f;
     // Luma-band force (Y0 threshold scale, 0..1; shipped tuning 0.25) and
     // wavelet band count (1..7, shipped 7). Clamped at record time.
-    float waveletDenoiseForceY = 0.25f;
+    float waveletDenoiseForceY = 0.35f;
     int waveletDenoiseScales = 7;
 };
 

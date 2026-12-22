@@ -783,7 +783,6 @@
  "Merge Algorithm": "Алгоритм злиття",
  "Merged frames are requested": "Запитуються злиті кадри",
  "Merged photo frame limit": "Ліміт кадрів злитого фото",
- "Merged photo frame limit must be between 0 and 30": "Ліміт кадрів злитого фото має бути від 0 до 30",
  "Metering": "Замір",
  "Metering applies to Rawr AE only.": "Замір діє лише для AE Rawr.",
  "Metering: how Rawr AE reads the scene. Matrix weighs the whole frame, Centre favours the middle, Avg is a plain average, High protects the highlights. Tap the viewfinder for spot.": "Замір: як AE Rawr читає сцену. Matrix зважує весь кадр, Центр віддає перевагу середині, Середній - просте середнє, Високий захищає світлі. Торкніться видошукача для точкового.",
@@ -2462,5 +2461,6 @@
  "• Colour for colour changes.": "• Колір — для змін кольору.",
  "• Curves for contrast.": "• Криві — для контрасту.",
  "• Look LUT for a finished look.": "• Look LUT — для фінального лука.",
- "• Spatial for scenes with very bright and very dark parts.": "• Просторові — для сцен з дуже світлими й дуже темними ділянками."
+ "• Spatial for scenes with very bright and very dark parts.": "• Просторові — для сцен з дуже світлими й дуже темними ділянками.",
+ "Merged photo frame limit must be between 0 and 90": "Ліміт кадрів злитого фото має бути від 0 до 90"
 }

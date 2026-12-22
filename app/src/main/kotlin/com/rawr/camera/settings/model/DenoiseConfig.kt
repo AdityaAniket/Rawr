@@ -39,7 +39,7 @@ sealed interface DenoiseConfig {
             enabled: Boolean,
             waveletStrength: Float,
             waveletDetail: Float,
-            waveletLuma: Float = 0.25f,
+            waveletLuma: Float = 0.35f,
             waveletScales: Int = 7
         ): DenoiseConfig {
             val config = WaveletDenoise(
@@ -98,7 +98,7 @@ enum class StillPath {
 data class ResolvedDenoise(
     val waveletStrength: Float = 0f,
     val waveletDetail: Float = 1f,
-    val waveletLuma: Float = 0.25f,
+    val waveletLuma: Float = 0.35f,
     val waveletScales: Int = 7,
     val skipped: List<String> = emptyList()
 )

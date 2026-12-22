@@ -273,7 +273,7 @@ internal object LensProfileCodec {
             objectField(streams, "photo")?.let { photo ->
                 streamSize(photo, required = true)
                 buffers(photo, count = true)
-                number(photo, "mergeFrameLimit", 0.0..30.0, true)
+                number(photo, "mergeFrameLimit", 0.0..90.0, true)
                 flags(photo, "mergeFramesOneByOne", "includePreview")
                 levels(photo)
             }
@@ -566,7 +566,7 @@ internal object LensProfileCodec {
                         choice = choice,
                         useCase = useCase(p),
                         bufferUsage = bufferUsage(p),
-                        mergeFrameLimit = p.optInt("mergeFrameLimit").coerceIn(0, 30),
+                        mergeFrameLimit = p.optInt("mergeFrameLimit").coerceIn(0, 90),
                         mergeFramesOneByOne = p.optBoolean("mergeFramesOneByOne"),
                         includePreview = p.optBoolean("includePreview", true),
                         bufferCount = p.optJSONObject("buffers")?.optInt("count", 0) ?: 0,

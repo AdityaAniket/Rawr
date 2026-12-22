@@ -1678,7 +1678,7 @@ int main(int argc, char** argv) {
         if (tune.quad == "direct" && (tune.mergeAlgorithm != "rexture" || tune.maxFrames != 0))
             throw std::invalid_argument("--quad direct needs --merge rexture and all frames");
         if (tune.repeat < 1 || tune.repeat > 100) throw std::invalid_argument("repeat must be 1..100");
-        if (tune.maxFrames != 0 && (tune.maxFrames < 4 || tune.maxFrames > 30))
+        if (tune.maxFrames != 0 && (tune.maxFrames < 4 || tune.maxFrames > 90))
             throw std::invalid_argument("max-frames must be 4..30");
         for (const auto& in : inputs) replay(in, outputDir, tune);
         return 0;

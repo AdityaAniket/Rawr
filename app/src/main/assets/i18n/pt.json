@@ -761,7 +761,6 @@
  "Merge Algorithm": "Algoritmo de combinação",
  "Merged frames are requested": "São pedidos fotogramas combinados",
  "Merged photo frame limit": "Limite de fotogramas da foto combinada",
- "Merged photo frame limit must be between 0 and 30": "O limite de fotogramas da foto combinada tem de estar entre 0 e 30",
  "Metering": "Medição",
  "Metering applies to Rawr AE only.": "A medição aplica-se só ao Rawr AE.",
  "Metering: how Rawr AE reads the scene. Matrix weighs the whole frame, Centre favours the middle, Avg is a plain average, High protects the highlights. Tap the viewfinder for spot.": "Medição: como o Rawr AE lê a cena. Matriz pesa o fotograma todo, Centro favorece o meio, Avg é uma média simples, High protege as altas luzes. Toque no visor para pontual.",
@@ -2462,5 +2461,6 @@
  "• Colour for colour changes.": "• Cor para mudanças de cor.",
  "• Curves for contrast.": "• Curvas para contraste.",
  "• Look LUT for a finished look.": "• Look LUT para um look final.",
- "• Spatial for scenes with very bright and very dark parts.": "• Espacial para cenas com zonas muito claras e muito escuras."
+ "• Spatial for scenes with very bright and very dark parts.": "• Espacial para cenas com zonas muito claras e muito escuras.",
+ "Merged photo frame limit must be between 0 and 90": "O limite de fotogramas da foto combinada tem de estar entre 0 e 90"
 }

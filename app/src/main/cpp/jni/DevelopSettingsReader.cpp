@@ -133,7 +133,7 @@ develop::DevelopSettings readRendererDevelopSettings(Json& json) {
         // On/off is the switch: a stored zero strength must not turn the (self-measuring) chroma denoise off.
         json.flag("denoiseEnabled", false) ? std::clamp(float(json.number("denoiseStrength", 1)), 0.1f, 8.f) : 0;
     out.denoiseDetail = std::clamp(float(json.number("denoiseDetail", 1)), 0.f, 1.8f);
-    out.denoiseForceY = std::clamp(float(json.number("denoiseLuma", 0.25)), 0.f, 1.f);
+    out.denoiseForceY = std::clamp(float(json.number("denoiseLuma", 0.35)), 0.f, 1.f);
     out.denoiseMaxScale = std::clamp(static_cast<int>(json.number("denoiseScales", 7)), 1, 7);
     DenoiseIntent denoise{};
     denoise.master = json.flag("denoiseEnabled", false);
