@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 #include <sys/system_properties.h>
 #include <turbojpeg.h>
+#include <spng.h>
 
 #include "StripJpegEncoder.h"
 #include <unistd.h>

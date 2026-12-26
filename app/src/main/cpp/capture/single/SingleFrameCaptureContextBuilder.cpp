@@ -87,7 +87,7 @@ develop::rendered::RenderedStillContext makeSingleFrameRenderContext(
     }
     // Film still state, snapshotted with the frame: enabled flag, full
     // look, and the sensor->linear-sRGB matrix the film input needs.
-    rendered.png16 = !jpeg->develop.film.enabled &&
+    rendered.png16 = jpeg && !filmEnabled &&
                      jpeg->output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16 &&
                      jpeg->output.digitalZoom <= 1.001f;
     rendered.filmEnabled = filmEnabled;

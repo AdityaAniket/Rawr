@@ -1472,6 +1472,16 @@ void MfsrCaptureJob::runStages(Published& published) {
                 // Film state rides the merge job (same shutter-time snapshot
                 // semantics as single-frame): full look + sensor matrix.
                 renderedContext.filmEnabled = work->filmEnabled;
+    const bool isMergedPng = mergedJpeg.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444 ||
+                             mergedJpeg.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16;
+    renderedContext.png16 = !renderedContext.filmEnabled &&
+                            mergedJpeg.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16 &&
+                            mergedJpeg.output.digitalZoom <= 1.001f;
+    if (renderedContext.png16 &&
+        mergedJpeg.develop.colorRenderProfile == tonemap_integration::ColorRenderProfile::AgX) {
+        mergedJpeg.output.outputGamut = encoding::jpeg::OutputGamut::DisplayP3;
+    }
+    if (isMergedPng) mergedJpeg.output.ultraHdr.enabled = false;
                 renderedContext.filmTiled = uint64_t(renderedContext.width) * renderedContext.height >= 12000000u &&
                                             (!work->filmLook.grainEnabled || work->filmLook.grainModel != 2);
                 renderedContext.filmLook = work->filmLook;
@@ -1517,16 +1527,6 @@ void MfsrCaptureJob::runStages(Published& published) {
                         renderedContext.denoiseStrength = 1.0f;
                         renderedContext.denoiseDetail = 1.0f;
                         renderedContext.denoiseForceY = 0.0f;
-    const bool isMergedPng = mergedJpeg.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444 ||
-                             mergedJpeg.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16;
-    renderedContext.png16 = !renderedContext.filmEnabled &&
-                            mergedJpeg.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16 &&
-                            mergedJpeg.output.digitalZoom <= 1.001f;
-    if (renderedContext.png16 &&
-        mergedJpeg.develop.colorRenderProfile == tonemap_integration::ColorRenderProfile::AgX) {
-        mergedJpeg.output.outputGamut = encoding::jpeg::OutputGamut::DisplayP3;
-    }
-    if (isMergedPng) mergedJpeg.output.ultraHdr.enabled = false;
                         // 5 wavelet scales (about 1 to 32 px), not 7: the 64 and 128 px scales cost about half the denoise
                         // (12 MP on the Mac: 142 -> 69 ms) and change nothing visible on 2-4 frame ISO 700-1300 bursts (large
                         // flat areas 2-5 % more colour variation, chart noise within 3 %, colour kept and edges slightly better).
