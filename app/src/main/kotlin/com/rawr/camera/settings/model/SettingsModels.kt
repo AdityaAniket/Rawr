@@ -334,9 +334,11 @@ data class RawrAeSettings(
     val metering: RawrMetering = RawrMetering.Matrix
 )
 
+/** Rawr 17U fork (asked for by iG0Lka): how far one step of the ISO and shutter controls goes (ExposureStops). */
 enum class ExposureStep(val label: String) {
     Third("1/3 EV"),
-    Half("1/2 EV")
+    Half("1/2 EV"),
+    Fine("Fine")
 }
 
 /** How a boost request above the limit rolls off (native knee width 2 / 1 / 0.5 EV). */
@@ -630,7 +632,7 @@ private const val HDR_PLUS_STRENGTH = 13f
 private const val HDR_PLUS_TILE_SIZE = 32f
 
 /** Frames one multiframe capture may merge (native capture journal limit). */
-const val MAX_BURST_FRAMES = 90
+const val MAX_BURST_FRAMES = 100
 
 object MultiframeSpecs {
     val maxFrames =
@@ -639,7 +641,7 @@ object MultiframeSpecs {
             "Maximum Frames",
             "Lower: faster but noisier. Higher: cleaner flats yet slightly softer edges, slower with more motion risk.",
             2f,
-            90f,
+            100f,
             17f,
             1f,
             0
@@ -726,7 +728,7 @@ data class MultiframeTuning(
     val underEv: Float = -3f,
     /**
      * Rawr 17U fork: LONG mode's merge for this one capture (never saved, never a merge setting): apos-fandango's CPU
-     * stacker (rawr-xiaomi14u native/astro_stack) - 9 Smooth (average), 10 Light trails (lighten), 11 Smooth handheld
+     * stacker (rawr-xiaomi14u native/astro_stack) - 8 Astro (stars aligned), 9 Smooth (average), 10 Light trails (lighten), 11 Smooth handheld
      * (aligned average). 0 = [mergeAlgorithm].
      */
     val stackerMerge: Int = 0
@@ -1054,6 +1056,8 @@ data class SettingsValues(
     // Ignore Camera2 shutter/ISO priority modes: locking SS or ISO always enters
     // full Manual. Off by default.
     val aePriorityDisabled: Boolean = false,
+    // Face detection: the face boxes and the autofocus steering to the face or eye. Off = the camera's own AF only.
+    val faceDetectionEnabled: Boolean = true,
     val rawrAe: RawrAeSettings = RawrAeSettings(),
     // Photo/Video capture mode + video recording selectors. Plain primitives
     // keep the DataStore schema stable; validated through the helpers below.
@@ -1407,15 +1411,41 @@ fun antibandingModeFor(value: AntiFlicker): Int = when (value) {
 }
 
 /**
- * Auto follows the phone's flicker sensor when it has confirmed mains flicker (100 Hz -> 50HZ,
- * 120 Hz -> 60HZ) and otherwise leaves the decision to the camera's own detection. The explicit
- * choices always win.
+ * The mains frequency of a country (ISO region code): 50 or 60 Hz, or null where both are in use (Japan, Brazil, Saudi
+ * Arabia, Bolivia) or the region is unknown. A guide only, for lights the camera's own flicker detection cannot report.
  */
-fun antibandingModeFor(value: AntiFlicker, sensedFlickerHz: Int?): Int = when {
+fun mainsHzForRegion(region: String): Int? = when (region.uppercase()) {
+    "", "JP", "BR", "SA", "BO" -> null
+    "US", "CA", "MX", "GT", "SV", "HN", "NI", "CR", "PA", "CU", "DO", "PR", "CO", "VE", "EC", "PE", "TW", "KR", "PH",
+    "BS", "BZ", "JM", "TT", "GY", "SR", "LR" -> 60
+    else -> 50
+}
+
+/**
+ * The antibanding mode to send. rawr AE turns the camera's own auto exposure off, and with it the flicker detection
+ * that Auto relies on, so with rawr AE on, Auto uses the region's mains frequency (the shutter then snaps to whole
+ * flicker periods). A set 50 / 60 Hz or Off is always sent as chosen.
+ */
+fun antibandingModeFor(value: AntiFlicker, rawrAeOn: Boolean, region: String): Int {
+    if (value == AntiFlicker.Auto && rawrAeOn) {
+        when (mainsHzForRegion(region)) {
+            50 -> return antibandingModeFor(AntiFlicker.Hz50)
+            60 -> return antibandingModeFor(AntiFlicker.Hz60)
+        }
+    }
+    return antibandingModeFor(value)
+}
+
+/**
+ * Rawr 17U fork: Auto follows the phone's flicker sensor when it has confirmed mains flicker (100 Hz -> 50HZ,
+ * 120 Hz -> 60HZ); otherwise Ed's rule (#237): with rawr AE, the region's mains frequency, else the camera's own
+ * detection. The explicit choices always win.
+ */
+fun antibandingModeFor(value: AntiFlicker, sensedFlickerHz: Int?, rawrAeOn: Boolean, region: String): Int = when {
     value != AntiFlicker.Auto -> antibandingModeFor(value)
     sensedFlickerHz == 100 -> 1
     sensedFlickerHz == 120 -> 2
-    else -> 3
+    else -> antibandingModeFor(value, rawrAeOn, region)
 }
 
 /** Post-gain soft-knee width in EV for a HighlightProtection level. */
@@ -1437,13 +1467,18 @@ data class LensLook(
     val selectedAgxLookId: String?,
     val filmSimEnabled: Boolean,
     val filmSimLook: FilmSimLook,
-    val selectedFilmPresetId: String?
+    val selectedFilmPresetId: String?,
+    /** With the look engine on, the look and the library look it came from; null: saved without it. */
+    val look: LookSettings? = null,
+    val activeLookId: String? = null
 )
 
 val SettingsValues.currentLook: LensLook
     get() = LensLook(
         colorRenderProfile, selectedUserLutProfileId, rawrBaseTone, srgbTone, agxTone, agxPreset,
-        selectedAgxLookId, filmSimEnabled, filmSimLook, selectedFilmPresetId
+        selectedAgxLookId, filmSimEnabled, filmSimLook, selectedFilmPresetId,
+        look = if (lookEngineEnabled) effectiveLook() else null,
+        activeLookId = if (lookEngineEnabled) activeLookId else null
     )
 
 fun SettingsValues.withLook(look: LensLook): SettingsValues = copy(
@@ -1457,7 +1492,12 @@ fun SettingsValues.withLook(look: LensLook): SettingsValues = copy(
     filmSimEnabled = look.filmSimEnabled,
     filmSimLook = look.filmSimLook,
     selectedFilmPresetId = look.selectedFilmPresetId?.takeIf { id -> filmPresets.any { it.id == id } }
-)
+).let { v ->
+    // The look engine renders the look, not the fields above. A lens look saved without one leaves the look in use.
+    val saved = look.look
+    if (!lookEngineEnabled || saved == null) v
+    else v.copy(look = saved, activeLookId = look.activeLookId?.takeIf { id -> lookLibrary.looks.any { it.id == id } } ?: v.activeLookId)
+}
 
 val SettingsValues.activeLensHasOwnLook: Boolean
     get() = lastLensId?.let { it in lookByLens } == true

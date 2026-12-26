@@ -44,6 +44,13 @@ std::mutex gPendingCloseMutex;
 std::condition_variable gPendingCloseCv;
 int gPendingCloses = 0;
 
+// Rawr 17U fork, from mikebilly's PR #21: one count for every session object, so camera 0's other lenses (each
+// selected by an object of its own) never share a generation with the lens in use.
+uint64_t nextSessionGeneration() {
+    static std::atomic<uint64_t> next{0};
+    return next.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+
 // Total time open() may spend waiting for closes and retrying an "in use" refusal.
 constexpr std::chrono::milliseconds kOpenBudget{3500};
 constexpr std::chrono::milliseconds kOpenRetryInitial{40};
@@ -332,7 +339,7 @@ std::optional<std::pair<uint32_t, uint32_t>> CameraDeviceSession::negotiatedRawS
     return std::make_pair(uint32_t(negotiated->width), uint32_t(negotiated->height));
 }
 std::optional<LensRoute> CameraDeviceSession::select(const LensRoute& requested, const Diagnostic& diag, bool retry) {
-    ++generation_;
+    generation_ = nextSessionGeneration();
     selectRejectedTransient_ = false;
     if (!retry) emitCameraDiscovery(manager_, diag);
     ACameraMetadata* chars = nullptr;
@@ -398,7 +405,9 @@ std::optional<LensRoute> CameraDeviceSession::select(const LensRoute& requested,
     }
 
     std::string metadataError;
-    auto parsed = metadata::readCameraContextMetadata(sensorChars, route.cameraId, route.lensId, generation_,
+    auto parsed = metadata::readCameraContextMetadata(sensorChars,
+                                                      route.logicalGroup ? route.physicalCameraId : route.cameraId,
+                                                      route.lensId, generation_,
                                                       route.stream.width, route.stream.height, &metadataError);
     releaseSensorChars();
     if (!parsed) {
@@ -433,6 +442,16 @@ std::optional<LensRoute> CameraDeviceSession::select(const LensRoute& requested,
     parsed->photoReduced25 = route.photoReduced25;
     parsed->photoHalf = route.photoHalf;
     parsed->photoPhaseFit = route.photoPhaseFit;
+    // Rawr 17U fork: the 17 Ultra's main sensor at 50 MP (1x 50MP Q) has one lens per 2x2 block, whose halves see the
+    // image apart by depth: its samples are placed (QuadPlacement.h). By sensor, not by profile, so lens profiles
+    // saved earlier get it too. The 200 MP tele and every other phone keep Ed's correction.
+    {
+        char device[PROP_VALUE_MAX] = {};
+        __system_property_get("ro.product.device", device);
+        parsed->photoPlacement = route.photoPhaseFit && route.photoSensorLayoutBlock == 2u && !route.photoHalf &&
+                                 !route.photoReduced && !route.photoReduced25 && route.cameraId == "2" &&
+                                 std::string(device) == "nezha";
+    }
     parsed->cfaLiveQuality = route.liveRemosaic;
     parsed->cfaPhotoQuality = route.photoRemosaic;
     parsed->profileDistortion = route.distortion;
@@ -499,6 +518,7 @@ std::optional<LensRoute> CameraDeviceSession::select(const LensRoute& requested,
         if (!borrowed)
             diag("CAMERA_COLOR_PLACEHOLDER_UNRESOLVED cameraId=" + route.cameraId + " lens=" + route.lensId);
     }
+    parsed->colourMatrix = route.colourMatrix;
     if (route.dcp) {
         if (auto calibration = color::dcpColorCalibration(*route.dcp)) {
             parsed->color = *calibration;
@@ -532,6 +552,7 @@ std::optional<LensRoute> CameraDeviceSession::select(const LensRoute& requested,
 CameraControlState CameraDeviceSession::initialControls(const LensRoute& route) const {
     return readInitialCameraControlState(characteristics_, route, generation_);
 }
+#include "camera/logical/CameraZeroSession.inl"
 void CameraDeviceSession::closeKeptDevice(const Diagnostic& diag, const std::string& reason) {
     if (!deviceKept_) return;
     deviceKept_ = false;
@@ -960,13 +981,29 @@ bool CameraDeviceSession::createSession(ANativeWindow* window, const std::option
         imaging::LoficGrab::instance().setActive(true);
     }
 
+    // Camera 0 route: the other lenses' RAW, one physical output each (no request targets them until a switch).
+    for (const auto& g : groupLenses_) {
+        if (!g.window || g.route.physicalCameraId.empty() || lofic || companionWindow_ || captureWindow_ ||
+            monitorConfigured_ || recipe.auxJpeg)
+            return fail("logical_group", "reason=unsupported_layout lens=" + g.route.lensId);
+        outputs.push_back({g.window, g.route.physicalCameraId, recipe.rawStreamUseCase});
+    }
     auto* callbackContext = callbacks.sessionContext(generation_);
+    sessionGeneration_ = groupLenses_.empty() ? 0 : generation_;
     callbackContext->physicalCameraId = physicalCameraId;
+    if (!groupLenses_.empty()) {
+        callbackContext->lensGenerations.emplace_back(physicalCameraId, generation_);
+        for (const auto& g : groupLenses_)
+            callbackContext->lensGenerations.emplace_back(g.route.physicalCameraId, g.generation);
+        callbackContext->lensGeneration.store(generation_, std::memory_order_release);
+    }
     callbackContext->outputWindows.clear();
     callbackContext->outputLabels.clear();
     for (const auto& o : outputs) {
         callbackContext->outputWindows.push_back(o.window);
-        callbackContext->outputLabels.push_back(o.window == rawWindow_         ? "raw"
+        const bool groupRaw = std::any_of(groupLenses_.begin(), groupLenses_.end(),
+                                          [&](const GroupLens& g) { return g.window == o.window; });
+        callbackContext->outputLabels.push_back(o.window == rawWindow_ || groupRaw ? "raw"
                                                 : o.window == companionWindow_ ? "companion"
                                                 : o.window == monitorWindow_ && monitorConfigured_ ? "raw_video_monitor"
                                                 : o.window == captureWindow_   ? "capture"
@@ -1154,7 +1191,7 @@ bool CameraDeviceSession::retire(std::unique_lock<std::mutex>& lock, std::option
     if (!session_) return true;
 
     CameraSessionDriver* const retiringSession = session_.get();
-    const uint64_t retiringGeneration = generation_;
+    const uint64_t retiringGeneration = sessionGeneration();
     closePending_ = true;
     closeGeneration_ = retiringGeneration;
 
@@ -1218,7 +1255,7 @@ CameraReaderRetirement CameraDeviceSession::release(const Diagnostic& diag) {
     diag("CAMERA_NDK_TEARDOWN_BEGIN hasDevice=" + std::string(device_ ? "true" : "false") +
          " generation=" + std::to_string(generation_));
 
-    ++generation_;
+    generation_ = nextSessionGeneration();
     const bool minimal = forcedRetire_;
     forcedRetire_ = false;
     if (minimal) {
@@ -1266,7 +1303,13 @@ CameraReaderRetirement CameraDeviceSession::release(const Diagnostic& diag) {
     }
     releaseCharacteristics();
     cameraContext_.reset();
-    const auto reader = CameraReaderRetirement{readerGeneration_, !minimal};
+    auto reader = CameraReaderRetirement{readerGeneration_, !minimal, {}};
+    // A forced close may still write to them: the next start's stale-slot sweep frees those (as the main reader's).
+    if (!minimal)
+        for (const auto& g : groupLenses_) reader.others.push_back(g.generation);
+    groupLenses_.clear();
+    activeLensControl_.reset();
+    sessionGeneration_ = 0;
     rawWindow_ = nullptr;
     diag("CAMERA_NDK_STOP generation=" + std::to_string(generation_));
     return reader;
@@ -1278,7 +1321,7 @@ void CameraDeviceSession::rollbackUnacceptedContext() noexcept {
     }
 }
 void CameraDeviceSession::sessionClosed(uint64_t callbackGeneration, const void* closedSession) {
-    if (session_ && session_->identity() == closedSession && callbackGeneration == generation_) {
+    if (session_ && session_->identity() == closedSession && callbackGeneration == sessionGeneration()) {
         closedSession_ = std::move(session_);
         sessionContext_ = nullptr;
     }

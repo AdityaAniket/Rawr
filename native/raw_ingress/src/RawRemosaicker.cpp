@@ -1,5 +1,6 @@
 #include "rawr/raw_ingress/RawRemosaicker.h"
 
+#include <cstddef>
 #include <algorithm>
 #include <array>
 #include <stdexcept>
@@ -12,6 +13,7 @@
 
 #include "raw_convert.h"
 #include "raw_disparity.h"
+#include "raw_placement.h"
 #include "raw_remosaic.h"
 
 namespace rawr::raw_ingress {
@@ -30,7 +32,9 @@ struct PushConstants {
     float noiseSlope, noiseFloor;
     std::uint32_t dstBuffer, dstRowFirst, dstRowEnd;
     std::uint32_t hot, hotCapacity, hotRow0, hotFrameHeight, hotRowFirst, hotRowEnd;
+    float whiteLevel;  // raw_placement.comp only (offset 116)
 };
+static_assert(offsetof(PushConstants, whiteLevel) == 116);
 static_assert(sizeof(PushConstants) <= 128, "push constants beyond the guaranteed 128 bytes");
 struct ConvertPushConstants {
     std::uint32_t width, height, pass, order;
@@ -100,6 +104,7 @@ struct RawRemosaicker::Pipelines {
     VkPipeline chroma{};                               // pass 17, the chroma stage's pixel pass
     VkPipeline quadOut{}, quadHot{};                   // passes 18, 19: quad out, the hot pixel tests
     VkPipeline gate{}, correct{};                // passes 15, 16
+    VkPipeline placeGate{}, place{};             // the same passes of raw_placement.comp (Rawr 17U fork)
     VkDescriptorSetLayout convertSetLayout{};
     VkPipelineLayout convertLayout{};
     VkPipeline convert{};  // both cell-grid passes (specializing convert passes made the stage slower)
@@ -108,7 +113,7 @@ struct RawRemosaicker::Pipelines {
         if (convertLayout) vkDestroyPipelineLayout(device, convertLayout, nullptr);
         if (convertSetLayout) vkDestroyDescriptorSetLayout(device, convertSetLayout, nullptr);
         for (const VkPipeline p :
-             {gate, correct, load, detailGreen, detail, detailGreenConvert, detailConvert, chroma, quadOut, quadHot})
+             {gate, correct, placeGate, place, load, detailGreen, detail, detailGreenConvert, detailConvert, chroma, quadOut, quadHot})
             if (p) vkDestroyPipeline(device, p, nullptr);
         if (general) vkDestroyPipeline(device, general, nullptr);
         if (layout) vkDestroyPipelineLayout(device, layout, nullptr);
@@ -200,6 +205,15 @@ std::shared_ptr<RawRemosaicker::Pipelines> RawRemosaicker::prepare(const rawr::v
     if (created == VK_SUCCESS) created = specialized(16u, result->correct);
     vkDestroyShaderModule(d, module, nullptr);
     check(created, "disparity pipeline");
+    // Sample placement (Rawr 17U fork): in its stead for the lenses that ask for it, same passes and layout.
+    mi.codeSize = raw_placement_spv_size;
+    mi.pCode = reinterpret_cast<const std::uint32_t*>(raw_placement_spv);
+    check(vkCreateShaderModule(d, &mi, nullptr, &module), "placement shader module");
+    ci.stage.module = module;
+    created = specialized(15u, result->placeGate);
+    if (created == VK_SUCCESS) created = specialized(16u, result->place);
+    vkDestroyShaderModule(d, module, nullptr);
+    check(created, "placement pipeline");
 
     // Chroma stage cell-grid passes: their own descriptor set (statistics, coarse planes written and read
     // through a readonly alias, fine planes (+ the per-cell colour test, read back by pass 2), weights).
@@ -529,7 +543,8 @@ void RawRemosaicker::record(VkCommandBuffer command, std::uint32_t slot, const F
                      f.hotRow0,
                      f.hotFrameHeight,
                      f.hotRowFirst != f.hotRowEnd ? f.hotRowFirst : (bufferOut ? f.destinationRowFirst : 0u),
-                     f.hotRowFirst != f.hotRowEnd ? f.hotRowEnd : (bufferOut ? f.destinationRowEnd : height)};
+                     f.hotRowFirst != f.hotRowEnd ? f.hotRowEnd : (bufferOut ? f.destinationRowEnd : height),
+                     f.whiteLevel};
     const auto stamp = [&](std::uint32_t index) {
         if (f.timestamps) vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, f.timestamps, index);
     };
@@ -563,8 +578,8 @@ void RawRemosaicker::record(VkCommandBuffer command, std::uint32_t slot, const F
         const VkPipeline selected = index == 9u    ? (convert ? pipelines_->detailConvert : detailPipeline_)
                                     : index == 14u ? pipelines_->load
                                     : index == 8u  ? (convert ? pipelines_->detailGreenConvert : pipelines_->detailGreen)
-                                    : index == 15u ? pipelines_->gate
-                                    : index == 16u ? pipelines_->correct
+                                    : index == 15u ? (f.placement ? pipelines_->placeGate : pipelines_->gate)
+                                    : index == 16u ? (f.placement ? pipelines_->place : pipelines_->correct)
                                     : index == 17u ? pipelines_->chroma
                                     : index == 18u ? pipelines_->quadOut
                                     : index == 19u ? pipelines_->quadHot

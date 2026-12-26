@@ -103,6 +103,15 @@ void syncFile(const std::string& path, bool directory = false) {
     close(fd);
     if (result != 0) throw std::runtime_error("capture_job_sync_failed");
 }
+void logDcpDropped(const std::string& path, const std::string& error) {
+#ifdef __ANDROID__
+    __android_log_print(ANDROID_LOG_WARN, "RawrCamNative", "CAPTURE_JOB_DCP_DROPPED path=%s error=%s",
+                        path.c_str(), error.c_str());
+#else
+    (void)path;
+    (void)error;
+#endif
+}
 template <class A>
 void fields(A& a, metadata::CameraContextMetadata& v) {
     a(v.cameraContextGeneration, v.cameraId, v.lensId, v.geometry, v.rawPreviewCfa, v.camera2Cfa, v.lensFacing,
@@ -231,6 +240,18 @@ struct Reader {
         bytes(&n, sizeof(n));
         if (n == sizeof(v)) {
             bytes(&v, sizeof(v));
+        } else if (n == offsetof(tonemap::TonemapParams, exposureNote) + offsetof(tonemap::ExposureNote, sceneBlue)) {
+            v = {};
+            bytes(&v, n);  // Before the note listed the look's daylight blue.
+        } else if (n == offsetof(tonemap::TonemapParams, exposureNote) + offsetof(tonemap::ExposureNote, sceneRangeCut)) {
+            v = {};
+            bytes(&v, n);  // Before the note listed the look's Range, Highlights and blacks.
+        } else if (n == offsetof(tonemap::TonemapParams, exposureNote) + offsetof(tonemap::ExposureNote, tuned17u)) {
+            v = {};
+            bytes(&v, n);  // Before the RAWR 17U LUMA look's part of the exposure note.
+        } else if (n == offsetof(tonemap::TonemapParams, exposureNote)) {
+            v = {};
+            bytes(&v, n);  // Before the exposure note; the photo's details leave it out.
         } else if (n == offsetof(tonemap::TonemapParams, localTone) + offsetof(tonemap::LocalToneParams, sigma)) {
             v = {};
             bytes(&v, n);  // Two-field local tone recipe; new controls keep their defaults.
@@ -534,7 +555,7 @@ void attachLensProfile(CaptureJob& job, const std::optional<geometry::LensDistor
 
 AcquiredRawJournal::AcquiredRawJournal(const std::string& filesDir, uint64_t frameBytes, uint32_t frames)
     : bytes_(frameBytes), expected_(frames) {
-    if (!bytes_ || bytes_ > 1024 * MiB || frames < 2 || frames > 90)
+    if (!bytes_ || bytes_ > 1024 * MiB || frames < 2 || frames > 30)
         throw std::runtime_error("capture_job_acquisition_geometry_invalid");
     const auto directory = std::filesystem::path(filesDir) / "still_jobs";
     std::filesystem::create_directories(directory);
@@ -885,10 +906,16 @@ CaptureJob loadImpl(const std::string& path,
             if (hasDcp) r(dcpBytes);
             color::DcpProfilePtr dcp;
             // Saved from a parsed profile, so this parses; if not, the context's
-            // calibration still renders and the DNG falls back to plain matrices.
-            if (!dcpBytes.empty())
-                if (auto parsed = color::parseDcp(std::vector<uint8_t>(dcpBytes.begin(), dcpBytes.end())))
+            // calibration still renders, the DNG falls back to plain matrices,
+            // and the dropped profile is logged instead of failing silently.
+            if (!dcpBytes.empty()) {
+                std::string dcpError;
+                if (auto parsed =
+                        color::parseDcp(std::vector<uint8_t>(dcpBytes.begin(), dcpBytes.end()), &dcpError))
                     dcp = std::make_shared<const color::DcpProfile>(std::move(*parsed));
+                else
+                    logDcpDropped(path, dcpError.empty() ? "parse_failed" : dcpError);
+            }
             uint32_t mirror = 0;
             if (hasMirror) r(mirror);
             attachLensProfile(job, distortion, dcp, mirror & geometry::kLensMirrorMask);

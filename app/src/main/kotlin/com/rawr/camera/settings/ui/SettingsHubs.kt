@@ -12,7 +12,10 @@ import com.rawr.camera.settings.model.*
 internal fun PhotoHubSettings(state: SettingsUiState, dispatch: SettingsDispatch) {
     SettingsPageContainer(testTag = SettingsTestTags.sectionRoot("PhotoHub")) {
         SettingsGroup {
-            HubRow("Capture", "Lenses, multiframe, auto exposure, OIS, S/I, LOFIC, location", SettingsSection.Capture, dispatch)
+            val captureHint = if (com.rawr.camera.model.DeviceSupport.isXiaomi17Ultra)
+                "Lenses, multiframe, auto exposure, OIS, S/I, LOFIC, location"
+                else "Lenses, multiframe, auto exposure, OIS, S/I, location"
+            HubRow("Capture", captureHint, SettingsSection.Capture, dispatch)
             SettingDivider()
             HubRow("DNG", "RAW files and compression", SettingsSection.Dng, dispatch)
             SettingDivider()

@@ -89,7 +89,10 @@ internal fun CaptureTopBar(
     fun cell(id: String, content: @Composable () -> Unit) {
         if (!part(id)) return
         if (dockSplit && !DockLayout.editing && DockLayout.isHidden(dockMode, id)) return
-        cells += id to content
+        // A long press explains the keys that have no other use for it (FLASH in Studio and Minimal turns the torch on).
+        val help = if (id == "flash" && DockLayout.on) null else KeyHelp.of(id)
+        val explained: @Composable () -> Unit = { if (help == null) content() else ExplainOnHold(help, content) }
+        cells += id to explained
     }
     // Peaking and the waveform scope as cells (the VIEW sheet's chips): a tap cycles, a long press opens VIEW.
     val dockPeaking: @Composable () -> Unit = {
@@ -266,6 +269,19 @@ internal fun CaptureTopBar(
             }
             // Rawr 17U fork: FILM in Video too (a recording runs the film, VideoFilmScale.h). In the Fn row until
             // moved up with EDIT; Paulo, Dec 13: Video had no way to turn it on, only Photo's key.
+            if (dockSplit) cell("film") {
+                // On, but this video leaves it out: the reason in its place, unlit (LOG / HDR, more than 30 fps, a lens
+                // DCP profile - VideoRecorder's filmWanted).
+                val filmOut = if (state.videoLogEnabled) "LOG" else if (state.videoFps > 30) "30+"
+                    else if (DockDcp.current?.selectedFile != null) "DCP" else null
+                DockToggleCell("FILM", if (!state.filmSimEnabled) "OFF" else filmOut ?: "ON",
+                    state.filmSimEnabled && filmOut == null, o,
+                    onLongClick = {
+                        dockContext.startActivity(com.rawr.camera.settings.SettingsActivity.openIntent(
+                            dockContext, com.rawr.camera.settings.model.SettingsSection.FilmSim))
+                    }
+                ) { if (!videoLocked) dispatch(com.rawr.camera.architecture.ToggleFilmSim) }
+            }
         } else {
             cell("file") {
                 // A DNG-only (200 MP) lens pins the button to DNG; the saved choice returns on other lenses.
@@ -363,6 +379,32 @@ internal fun CaptureTopBar(
             if (!nightTab) cell("flash") { FlashTopBarButton(state, o) }
             if (dockSplit) {
                 if (!DockLayout.fnShowsLook && !DockLayout.lookUnderFn) cell("look") { DockLookCell(o, dockContext) }
+                // Rawr 17U fork (asked for by iG0Lka): METER, Rawr AE's metering, from its choices in the tray; a long press opens
+                // Settings > Exposure. Not in NIGHT and LONG, which plan their own exposure.
+                if (!nightTab) cell("meter") {
+                    val spot = state.spotAe.active
+                    val metering = DockMeter.current
+                    val value = if (!DockMeter.applies) "—" else if (spot) "SPOT" else metering.railLabel()
+                    DockToggleCell("METER", value, DockMeter.applies && (spot || metering != com.rawr.camera.settings.model.RawrMetering.Matrix), o,
+                        onLongClick = {
+                            dockContext.startActivity(com.rawr.camera.settings.SettingsActivity.openIntent(
+                                dockContext, com.rawr.camera.settings.model.SettingsSection.Exposure))
+                        }
+                    ) {
+                        if (!DockMeter.applies) memHelp?.show("Metering applies to Rawr AE only.")
+                        else DockTray.toggle(DockTray.Spec("meter", "METER", com.rawr.camera.settings.model.RawrMetering.entries.map { m ->
+                            DockTray.Item(m.railLabel(), "", m == metering, "meter_${m.name}") { DockMeter.select(m) }
+                        }))
+                    }
+                }
+                cell("film") {
+                    DockToggleCell("FILM", if (state.filmSimEnabled) "ON" else "OFF", state.filmSimEnabled, o,
+                        onLongClick = {
+                            dockContext.startActivity(com.rawr.camera.settings.SettingsActivity.openIntent(
+                                dockContext, com.rawr.camera.settings.model.SettingsSection.FilmSim))
+                        }
+                    ) { dispatch(com.rawr.camera.architecture.ToggleFilmSim) }
+                }
                 cell("multif") {
                     DockToggleCell(
                         "MULTI-F",
@@ -562,12 +604,13 @@ internal fun CaptureTopBar(
         // "-" / "+" hides or shows it, a long press drags it along its row; RESET puts the mode back as it came.
         if (dockSplit && dockPart == 2) {
             if (DockLayout.editing) TopBarSlot {
-                DockToggleCell("RESET", "ALL", false, o, onLongClick = {}) {
+                DockToggleCell("RESET", "ALL", false, o, onLongClick = { KeyHelp.of("reset")?.let { memHelp?.show(it) } }) {
                     DockLayout.reset(dockContext, dockMode, dockVideo)
                 }
             }
             TopBarSlot {
-                DockToggleCell("EDIT", if (DockLayout.editing) "DONE" else "\u00B7\u00B7\u00B7", DockLayout.editing, o, onLongClick = {}) {
+                DockToggleCell("EDIT", if (DockLayout.editing) "DONE" else "\u00B7\u00B7\u00B7", DockLayout.editing, o,
+                    onLongClick = { KeyHelp.of("edit")?.let { memHelp?.show(it) } }) {
                     DockLayout.editing = !DockLayout.editing
                 }
             }
@@ -1109,7 +1152,7 @@ private fun DockFace(
     ) {
         Text(
             tr(label),
-            color = if (active) androidx.compose.ui.graphics.Color(0xFFC9CCD1) else DockLayout.Label,
+            color = overPicture(if (active) androidx.compose.ui.graphics.Color(0xFFC9CCD1) else DockLayout.Label),
             fontFamily = CaptureMono,
             fontSize = 7.5.sp,
             lineHeight = 9.sp,
@@ -1121,18 +1164,19 @@ private fun DockFace(
         // Rawr 17U fork: a value made of two names joined by "+" (FILE's DNG+JPG) keeps the names at the
         // neighbours' size, with a smaller, dimmer "+" between them, so both read in full (DNG+J was cut short).
         val joined = !turned && value.count { it == '+' } == 1 && value.length > 5
+        val plus = overPicture(DockLayout.Label)
         Text(
             // Turned (landscape) the text runs along the cell's height: two words go on two lines, long ones get smaller.
             if (joined) androidx.compose.ui.text.buildAnnotatedString {
                 val (left, right) = value.split('+')
                 append(left)
-                withStyle(androidx.compose.ui.text.SpanStyle(fontSize = 7.sp, color = DockLayout.Label)) { append("+") }
+                withStyle(androidx.compose.ui.text.SpanStyle(fontSize = 7.sp, color = plus)) { append("+") }
                 append(right)
             } else androidx.compose.ui.text.AnnotatedString(if (turned) tr(value).replace(' ', '\n') else tr(value)),
             color = when {
-                !enabled -> androidx.compose.ui.graphics.Color(0xFF5A5C61)
+                !enabled -> overPicture(androidx.compose.ui.graphics.Color(0xFF5A5C61)).copy(alpha = .6f + .4f * LocalKeysAlpha.current)
                 active -> DockLayout.AccentText
-                else -> DockLayout.Idle
+                else -> overPicture(DockLayout.Idle)
             },
             fontFamily = CaptureMono,
             fontSize = if (turned) (if (value.split(' ').maxOf { it.length } > 5) 8.5.sp else 10.5.sp)

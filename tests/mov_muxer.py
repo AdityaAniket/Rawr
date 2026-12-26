@@ -147,7 +147,9 @@ def check_capture_time(file, millis, offset):
         assert int.from_bytes(header[4:4 + width], 'big') == expected
         assert int.from_bytes(header[4 + width:4 + 2 * width], 'big') == expected
     local = datetime.fromtimestamp(millis // 1000, timezone(timedelta(minutes=offset)))
-    text = local.replace(microsecond=millis % 1000 * 1000).isoformat(timespec='milliseconds')
+    sign = '+' if offset >= 0 else '-'
+    hours, minutes = divmod(abs(offset), 60)
+    text = local.strftime('%Y-%m-%dT%H:%M:%S') + f'{sign}{hours:02d}{minutes:02d}'
     assert gps_metadata(file)[1]['com.apple.quicktime.creationdate'] == text
 
 with tempfile.TemporaryDirectory(prefix="mov-", dir=build) as directory:

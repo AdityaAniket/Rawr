@@ -26,6 +26,8 @@ import com.rawr.camera.architecture.CaptureTransitions
 import com.rawr.camera.architecture.ScrubRenderExposure
 import com.rawr.camera.architecture.SetExposureCandidate
 import com.rawr.camera.architecture.SetExposureMode
+import com.rawr.camera.ui.rememberDial
+import com.rawr.camera.model.ExposureStops.nearestIndex
 import com.rawr.camera.model.CaptureMode
 import com.rawr.camera.model.CaptureUiState
 import com.rawr.camera.model.ExposureMode
@@ -56,9 +58,11 @@ internal fun ParamExposureButton(
         ParamRenderExposureButton(state, dispatch, modifier, onScrub)
         return
     }
-    val capability = state.capabilities.capabilityFor(parameter)
+    // Every value the camera takes (what live values are read against), and the ones the control steps through.
+    val dense = state.capabilities.capabilityFor(parameter)
+    val capability = rememberDial(dense)
     val requestedId = state.requestedCandidateIdFor(parameter)
-    val index = state.requestedCandidateIndexFor(parameter)
+    val index = capability.nearestIndex(requestedId)
     val latestRequestedId by rememberUpdatedState(requestedId)
     val latestMode by rememberUpdatedState(state.exposureControl.mode)
     val latestOnScrub by rememberUpdatedState(onScrub)
@@ -92,14 +96,14 @@ internal fun ParamExposureButton(
             if (locked || isEv) {
                 requestedId
             } else {
-                appliedNow()?.sourceCandidateId?.takeIf { capability.candidate(it) != null } ?: requestedId
+                appliedNow()?.sourceCandidateId?.takeIf { dense.candidate(it) != null } ?: requestedId
             }
-        return capability.indexOf(seedId).takeIf { it >= 0 } ?: index
+        return capability.nearestIndex(seedId)
     }
     // Gesture blocks outlive recompositions, so they reach the seed through the latest one.
     // Not memoized: the functions read this composition's values, and a cached one would keep the first composition's.
     val latestSeedIndex by rememberUpdatedState(@DontMemoize { seedIndexNow() })
-    val requestedLabels = capability.labelsAround(requestedId)
+    val requestedLabels = dense.labelsAround(requestedId)
     // In Video the shutter control always speaks in shutter angles, even
     // while unlocked (Auto): show the nearest preset to the live exposure.
     // The ExposureMonitor keeps the exact 1/N telemetry; this button is the
@@ -111,7 +115,7 @@ internal fun ParamExposureButton(
         return when {
             isManualMeter -> applied?.displayLabel ?: "—"
             showApplied && isVideoShutter ->
-                applied?.sourceCandidateId?.let { capability.candidate(it)?.displayLabel } ?: requestedLabels.current
+                applied?.sourceCandidateId?.let { dense.candidate(it)?.displayLabel } ?: requestedLabels.current
             showApplied -> applied?.displayLabel ?: requestedLabels.current
             else -> requestedLabels.current
         }
@@ -208,7 +212,7 @@ internal fun ParamExposureButton(
             )
             .then(
                 if (interactive) {
-                    Modifier.pointerInput(state.orientation, parameter, capability.candidates.size) {
+                    Modifier.pointerInput(state.orientation, parameter, capability.candidates) {
                         val detentPx = CaptureDimens.ExposureDetentSpacing.toPx()
                         val magnetic = capability.magneticSnapAnchorIds.isNotEmpty()
                         val fineStepPx = if (magnetic) detentPx / 8f else detentPx

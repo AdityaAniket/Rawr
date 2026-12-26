@@ -106,6 +106,9 @@ internal fun ClassicCaptureLayout(
     androidx.compose.runtime.SideEffect {
         DockDcp.current = quick.dcps.firstOrNull { it.lensId == state.selectedLensId }
         DockDcp.select = { file -> onQuickEvent(CaptureQuickEvent.SelectDcp(state.selectedLensId, file)) }
+        DockMeter.current = quick.metering
+        DockMeter.applies = quick.rawrAeEnabled
+        DockMeter.select = { onQuickEvent(CaptureQuickEvent.SetMetering(it)) }
         // Classic: the DCP key in the top bar (Paulo, Dec 10: the shortcut beside the lenses cut the Front key there too).
         DockDcp.classicKey = quick.showDcpQuickSelect && !DockLayout.on
     }
@@ -174,6 +177,8 @@ internal fun ClassicCaptureLayout(
     // Rawr 17U fork: only when the picture runs behind the controls (16:9 and narrower). Open Gate and the photo-box
     // aspects end where the controls start: hiding them only left the record button in an empty black area.
     val cleanRecording = recordingNow && !revealed && bleedRatio != null
+    // Rawr 17U fork: a NIGHT / LONG run on: what sits over the picture goes until it ends (NightRunReadout.kt).
+    val nightRun = !isVideo && nightRunAtShutter(state.captureLayout)
     val cleanNow = androidx.compose.runtime.rememberUpdatedState(cleanRecording)
     androidx.compose.runtime.SideEffect { PanelPlace.cleanRecording = cleanRecording }
     val cleanAlpha by animateFloatAsState(if (cleanRecording) 0f else 1f, tween(150), label = "recordingClean")
@@ -337,11 +342,14 @@ internal fun ClassicCaptureLayout(
                     bottomSlotInside = !valuesBelow
                 )
                 // Minimal: the row above the picture, pulled down from its handle, over the picture's top.
-                if (dockTop && DockLayout.minimal && DockLayout.topOpen && !DockLayout.editing && !recordingNow && !cleanRecording) {
+                if (dockTop && DockLayout.minimal && DockLayout.topOpen && !DockLayout.editing && !recordingNow && !cleanRecording && !nightRun) {
                     Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
-                        CaptureTopBar(state, dispatch, onOpenSettings, videoLocked = videoLocked,
-                            vfControlsHidden = quick.anyVfControlHidden,
-                            background = Color.Black.copy(alpha = .6f), dockPart = 1)
+                        // Over the picture whatever its format: its backing and its keys follow the two sliders.
+                        KeysOverPicture(true) {
+                            CaptureTopBar(state, dispatch, onOpenSettings, videoLocked = videoLocked,
+                                vfControlsHidden = quick.anyVfControlHidden,
+                                background = Color.Black.copy(alpha = DockLayout.backingAlpha(.6f)), dockPart = 1)
+                        }
                     }
                 }
                 if (isVideo && videoControls.recording && !valuesBelow) {
@@ -367,14 +375,14 @@ internal fun ClassicCaptureLayout(
                     Box(Modifier.fillMaxWidth().height(photoFrame.height).occupies("picture")) {
                         Box(Modifier.fillMaxSize().turnedPanel()) {
                             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 4.dp).occupies("foot")) {
-                                if (!lookOnly) DockTrayView()
-                                if (!lookOnly) MemTrayView(state, dispatch, renderProfiles, onSelectRenderProfile)
-                                if (DockLayout.fnOpen && !lookOnly) {
+                                if (!lookOnly && !nightRun) KeysOverPicture(true) { DockTrayView() }
+                                if (!lookOnly && !nightRun) KeysOverPicture(true) { MemTrayView(state, dispatch, renderProfiles, onSelectRenderProfile) }
+                                if (DockLayout.fnOpen && !lookOnly && !nightRun) KeysOverPicture(true) {
                                     CaptureTopBar(state.copy(orientation = com.rawr.camera.model.Orientation.Portrait), dispatch,
                                         onOpenSettings, videoLocked = videoLocked, vfControlsHidden = quick.anyVfControlHidden,
-                                        background = Color.Black.copy(alpha = .6f), dockPart = 2)
+                                        background = Color.Black.copy(alpha = DockLayout.backingAlpha(.6f)), dockPart = 2)
                                 }
-                                if (!lookOnly) SliderBarView()
+                                if (!lookOnly) KeysOverPicture(true) { SliderBarView() }
                             }
                         }
                     }
@@ -423,9 +431,9 @@ internal fun ClassicCaptureLayout(
                                     .verticalScroll(androidx.compose.foundation.rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                MonitorPanel(state.copy(orientation = com.rawr.camera.model.Orientation.Portrait), dispatch, Modifier)
+                                KeysOverPicture(true) { MonitorPanel(state.copy(orientation = com.rawr.camera.model.Orientation.Portrait), dispatch, Modifier) }
                                 if (quick.eyeControls) {
-                                    VfControlsPanel(quick, com.rawr.camera.model.Orientation.Portrait, onQuickEvent)
+                                    KeysOverPicture(true) { VfControlsPanel(quick, com.rawr.camera.model.Orientation.Portrait, onQuickEvent) }
                                 }
                             }
                         }
@@ -441,6 +449,7 @@ internal fun ClassicCaptureLayout(
                             Modifier.fillMaxWidth().weight(1f)
                                 .background(if (bleedRatio != null) Color.Transparent else CaptureColors.Surface)
                         ) {
+                            KeysOverPicture(bleedRatio != null) {
                             Column(
                                 Modifier.turnedPanel().padding(vertical = 6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
@@ -450,7 +459,7 @@ internal fun ClassicCaptureLayout(
                                     dispatch = dispatch,
                                     renderProfiles = renderProfiles.copy(locked = isVideo && videoLocked),
                                     onSelectRenderProfile = onSelectRenderProfile,
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                                    modifier = Modifier.fillMaxWidth().goneIf(nightRun).padding(horizontal = 4.dp),
                                     forceCompact = isVideo,
                                     forceTonemapStrip = videoTonemapStrip,
                                     filmQuick = filmQuick,
@@ -500,11 +509,13 @@ internal fun ClassicCaptureLayout(
                                     } else if (quick.showInfoBar) monitor()
                                 }
                             }
+                            }
                         }
                     }
                 } else {
                     Column(Modifier.fillMaxSize()) {
                         Spacer(Modifier.height(photoFrame.height + valuesReserve))
+                        KeysOverPicture(bleedRatio != null) {
                         CaptureControls(
                             state = state,
                             dispatch = dispatch,
@@ -522,12 +533,16 @@ internal fun ClassicCaptureLayout(
                             tight = valuesBelow,
                             panelOpen = panelOpen,
                             selectorsAlpha = cleanAlpha,
+                            // Where a 16:9 picture ends, from the controls' top.
+                            pictureFoot = if (bleedRatio == 9f / 16f) viewfinderWidth * 16f / 9f - photoFrame.height - valuesReserve
+                                else Dp.Unspecified,
                             modifier = if (compactControls) {
                                 Modifier.fillMaxWidth().weight(1f)
                             } else {
                                 Modifier.fillMaxWidth().height(CaptureDimens.VideoControlsClassicHeight)
                             }
                         )
+                        }
                     }
                     // U5: drawn after the controls, so a sheet that takes the lens row's room is not painted over.
                     if (valuesBelow) {
@@ -541,20 +556,22 @@ internal fun ClassicCaptureLayout(
                             // Dock layout: over a 16:9 picture the values row gets a translucent backing; the Fn row (the
                             // options that are not in the bar above) opens over the picture's foot, above the values.
                             Column(
-                                Modifier.align(Alignment.BottomCenter).fillMaxWidth().occupies("foot").then(
+                                Modifier.align(Alignment.BottomCenter).fillMaxWidth().occupies("foot").goneIf(nightRun && bleedRatio != null).then(
                                     if (dockTop && bleedRatio != null && !cleanRecording) Modifier.background(Color.Black.copy(alpha = DockLayout.backingAlpha(.55f)))
                                     else Modifier
                                 )
                             ) {
                             // Dock layout: the tray of an option with a list (FORMAT, CODEC), over the picture's foot.
-                            if (dockTop && !cleanRecording && !panelOpen) DockTrayView()
-                            if (dockTop && !cleanRecording && !panelOpen) MemTrayView(state, dispatch, renderProfiles, onSelectRenderProfile)
+                            if (dockTop && !cleanRecording && !nightRun && !panelOpen) KeysOverPicture(true) { DockTrayView() }
+                            if (dockTop && !cleanRecording && !nightRun && !panelOpen) KeysOverPicture(true) { MemTrayView(state, dispatch, renderProfiles, onSelectRenderProfile) }
                             androidx.compose.runtime.LaunchedEffect(state.captureMode, dockTop, panelOpen, cleanRecording) { DockTray.close() }
-                            if (dockTop && DockLayout.fnOpen && !cleanRecording && !panelOpen) {
+                            if (dockTop && DockLayout.fnOpen && !cleanRecording && !nightRun && !panelOpen) KeysOverPicture(true) {
+                                // In 16:9 and 3:2 this column has the backing already: a second one here made the row a darker band.
                                 CaptureTopBar(state, dispatch, onOpenSettings, videoLocked = videoLocked,
                                     vfControlsHidden = quick.anyVfControlHidden,
-                                    background = Color.Black.copy(alpha = if (bleedRatio != null) DockLayout.backingAlpha(.6f) else .6f), dockPart = 2)
+                                    background = Color.Black.copy(alpha = if (bleedRatio != null) 0f else DockLayout.backingAlpha(.6f)), dockPart = 2)
                             }
+                            KeysOverPicture(bleedRatio != null) {
                             ViewfinderBottomSlot(
                                 state = state,
                                 dispatch = dispatch,
@@ -572,6 +589,7 @@ internal fun ClassicCaptureLayout(
                                 quick = viewfinderQuick,
                                 onQuickEvent = onQuickEvent
                             )
+                            }
                             }
                         }
                     }

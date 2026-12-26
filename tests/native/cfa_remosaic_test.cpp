@@ -11,6 +11,7 @@
 #include "capture/StripRemosaic.h"
 #include "imaging/CfaRemosaic.h"
 #include "imaging/QuadDisparity.h"
+#include "imaging/QuadPlacement.h"
 #include "imaging/QuadGainField.h"
 
 namespace {
@@ -420,6 +421,76 @@ int main() {
                     after, changed);
         check(after * 3.0 < before, "quad disparity: a defocused edge's block split is corrected");
         check(changed < 0.05, "quad disparity: in-focus texture is kept");
+    }
+    {
+        // Rawr 17U fork: the sample placement (QuadPlacement.h). The same defocused edge as above.
+        constexpr uint32_t DW = 512, DH = 512;
+        const auto edge = [](float x, float y) {
+            return 100.0f + 500.0f * (0.5f + 0.5f * std::tanh((y - 256.0f + 0.3f * (x - 256.0f)) / 10.0f));
+        };
+        std::vector<uint16_t> truth(DW * DH), seen(DW * DH);
+        for (uint32_t y = 0; y < DH; ++y)
+            for (uint32_t x = 0; x < DW; ++x) {
+                const float gain = cfaChannel(3, x / 2, y / 2) == 1u ? 1.0f : 0.6f;
+                const float sx = float(x) + 0.5f + ((x & 1u) ? 2.5f : -2.5f), sy = float(y) + 0.5f + ((y & 1u) ? 2.5f : -2.5f);
+                truth[y * DW + x] = uint16_t(std::lround(64.0f + gain * edge(float(x) + 0.5f, float(y) + 0.5f)));
+                seen[y * DW + x] = uint16_t(std::lround(64.0f + gain * edge(sx, sy)));
+            }
+        auto fixed = seen;
+        placeQuadSamples(fixed.data(), DW, DH, 3, 64.0f, 0.0f, 0.0f, 4, 1023.0f);
+        double before = 0.0, after = 0.0;
+        for (uint32_t y = 16; y < DH - 16; ++y)
+            for (uint32_t x = 16; x < DW - 16; ++x) {
+                before += std::abs(int(seen[y * DW + x]) - int(truth[y * DW + x]));
+                after += std::abs(int(fixed[y * DW + x]) - int(truth[y * DW + x]));
+            }
+        // Halves that see the image closer together than their pixels (behind the focus distance; all four samples at
+        // the block's centre here) leave a 2-px staircase on a sharp edge; the correction brings the picture back.
+        const auto sharp = [](float x, float y) {
+            return 100.0f + 500.0f * (0.5f + 0.5f * std::tanh((y - 256.0f + 0.6f * (x - 256.0f)) / 3.0f));
+        };
+        std::vector<uint16_t> far(DW * DH), farTruth(DW * DH);
+        for (uint32_t y = 0; y < DH; ++y)
+            for (uint32_t x = 0; x < DW; ++x) {
+                const float quadGain = cfaChannel(3, x / 2, y / 2) == 1u ? 1.0f : 0.6f, gain = cfaChannel(3, x, y) == 1u ? 1.0f : 0.6f;
+                far[y * DW + x] = uint16_t(std::lround(64.0f + quadGain * sharp(float(x / 2) * 2.0f + 1.0f, float(y / 2) * 2.0f + 1.0f)));
+                farTruth[y * DW + x] = uint16_t(std::lround(64.0f + gain * sharp(float(x) + 0.5f, float(y) + 0.5f)));
+            }
+        const auto remosaicError = [&](std::vector<uint16_t> px, const std::vector<uint16_t>& bayer) {
+            remosaicBlockCfa(px.data(), DW, DH, 2, 3, 4, CfaRemosaicQuality::Detail, 1.0f, 64.0f);
+            double e = 0.0;
+            for (uint32_t y = 16; y < DH - 16; ++y)
+                for (uint32_t x = 16; x < DW - 16; ++x) e += std::abs(int(px[y * DW + x]) - int(bayer[y * DW + x]));
+            return e / double((DW - 32) * (DH - 32));
+        };
+        auto farFixed = far;
+        placeQuadSamples(farFixed.data(), DW, DH, 3, 64.0f, 0.0f, 0.25f, 4, 1023.0f);
+        const double farBefore = remosaicError(far, farTruth), farAfter = remosaicError(farFixed, farTruth);
+        // Fine in-focus textures alias on the block lattice and can read as a shift; what counts is the remosaiced
+        // picture. The worst here is the diagonal one, at the limit of the green quincunx.
+        double worst = 0.0;
+        for (int pattern = 0; pattern < 4; ++pattern) {
+            const auto value = [&](uint32_t x, uint32_t y) {
+                return 300.0f + 120.0f * (pattern == 0   ? std::sin(x * 1.9f) * std::cos(y * 1.3f)
+                                          : pattern == 1 ? std::sin(x * 1.1f)
+                                          : pattern == 2 ? std::sin(x * 0.7f + y * 0.4f)
+                                                         : std::sin((x + y) * 0.64f));
+            };
+            std::vector<uint16_t> tex(DW * DH), bayer(DW * DH);
+            for (uint32_t y = 0; y < DH; ++y)
+                for (uint32_t x = 0; x < DW; ++x) {
+                    tex[y * DW + x] = uint16_t(std::lround(64.0f + (cfaChannel(3, x / 2, y / 2) == 1u ? 1.0f : 0.6f) * value(x, y)));
+                    bayer[y * DW + x] = uint16_t(std::lround(64.0f + (cfaChannel(3, x, y) == 1u ? 1.0f : 0.6f) * value(x, y)));
+                }
+            auto out = tex;
+            placeQuadSamples(out.data(), DW, DH, 3, 64.0f, 0.0f, 0.25f, 4, 1023.0f);
+            worst = std::max(worst, remosaicError(out, bayer) - remosaicError(tex, bayer));
+        }
+        std::printf("quad placement: edge error %.0f -> %.0f, far edge %.2f -> %.2f, textures' error at most %+.2f codes\n", before,
+                    after, farBefore, farAfter, worst);
+        check(farAfter < 0.6 * farBefore, "quad placement: samples seen closer together move to their pixels");
+        check(worst < 10.0, "quad placement: in-focus textures remosaic about as well as without it");
+        check(after * 3.0 < before, "quad placement: a defocused edge's block split is corrected");
     }
     if (failures == 0) std::printf("cfa_remosaic_test: ok\n");
     return failures == 0 ? 0 : 1;

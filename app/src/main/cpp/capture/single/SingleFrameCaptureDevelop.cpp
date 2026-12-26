@@ -13,7 +13,6 @@
 #if defined(__ANDROID__)
 #include <android/log.h>
 #endif
-#include "encoding/dng/DngPixelPayload.h"
 #include "develop/render/DenoiseProfile.h"
 #include "geometry/OrientationTransform.h"
 #include "vulkan/VulkanDispatch.h"
@@ -39,8 +38,7 @@ SingleFrameCaptureDevelop::SingleFrameCaptureDevelop(const vulkan::VulkanContext
       renderer_(filesDir_, diagnostic_) {}
 bool SingleFrameCaptureDevelop::start(const std::shared_ptr<const rawrcam::imaging::RawSnapshot>& capturedHandle,
                                       const tonemap::TonemapParams& tonemapParams, float aePostGain, bool filmEnabled,
-                                      const spektrafilm_native::FilmLook& filmLook, const JpegCaptureRequest& request,
-                                      bool linearDngReadback, bool linearDngOnly) {
+                                      const spektrafilm_native::FilmLook& filmLook, const JpegCaptureRequest& request) {
     if (busy()) return false;
     requestId_ = capturedHandle->requestId;
     diagnostics_ = request.develop.pipelineDiagnosticsEnabled;
@@ -58,10 +56,6 @@ bool SingleFrameCaptureDevelop::start(const std::shared_ptr<const rawrcam::imagi
                                                               jpegContext.output.deviceRotationDegrees);
         context_ = makeSingleFrameRenderContext(captured, tonemapParams, aePostGain, turns, filmEnabled, filmLook,
                                                 &request, diagnostic_);
-        if (context_) {
-            context_->linearDngReadback = linearDngReadback;
-            context_->linearDngOnly = linearDngOnly;
-        }
 
         // Own hot-pixel conceal for the JPEG/rendered copy only. DNG bytes
         // stay untouched; the map is also recorded in DNGPrivateData.
@@ -286,14 +280,7 @@ std::optional<SingleFrameDevelopResult> SingleFrameCaptureDevelop::pollCompletio
                                                      renderer_.outputImageView(),   renderer_.gainmapPixelData(),
                                                      renderer_.gainmapPixelBytes(), renderer_.gainmapWidth(),
                                                      renderer_.gainmapHeight()};
-    std::shared_ptr<const std::vector<uint8_t>> linearRgba16f;
-    if (context_ && context_->linearDngReadback && done->success && renderer_.linearDngPixelData() &&
-        renderer_.linearDngPixelBytes() >= size_t(done->width) * done->height * 8u) {
-        linearRgba16f = rawrcam::encoding::dng::convertRgba16fToLinearRgb16(
-            renderer_.linearDngPixelData(), done->width, done->height, context_->whiteBalanceRgb);
-    }
-    return SingleFrameDevelopResult{std::move(*done), context_, pixels, demosaicMs_, demosaicSetupMs_,
-                                    std::move(linearRgba16f)};
+    return SingleFrameDevelopResult{std::move(*done), context_, pixels, demosaicMs_, demosaicSetupMs_};
 }
 bool SingleFrameCaptureDevelop::busy() const noexcept {
     return requestId_.has_value() || amaze_.busy() || rcd_.busy() || vng_.busy() || dual_.busy() || renderer_.busy() ||

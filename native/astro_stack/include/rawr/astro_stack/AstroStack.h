@@ -80,6 +80,11 @@ struct Config {
     // own colour kept, the rest neutral after white balance (0.3, from the user's StopBath edit; 1 = hue kept).
     float lookSkyLevel = 0.1f;
     float lookSkyColor = 0.3f;
+    // Rawr 17U fork (Dec 25): the lens' share of the light over the frame (1 in the middle), corner-aligned
+    // lookFalloffCols x lookFalloffRows; the global look then takes off the sky as the lens shows it, not one level.
+    // Empty = one level, as apos-fandango's.
+    std::vector<float> lookFalloff;
+    std::uint32_t lookFalloffCols = 0, lookFalloffRows = 0;
     // The lens-shading gains the JPEG will be rendered with (Dec 10: the Astro flat), corner-aligned grid of
     // lookGainCols x lookGainRows per 2x2 position (y & 1) * 2 + (x & 1); empty = none. The look measures and darkens
     // the sky as it will look evened out.

@@ -82,8 +82,10 @@ struct DngColorSpecResult {
 
 // The DNG SDK's dng_color_spec: neutral -> white xy (iterated from D50),
 // temperature-weighted calibration, then the forward-matrix or colour-matrix
-// camera -> PCS transform.
-std::optional<DngColorSpecResult> solveDngColorSpec(const DngColorSpecInput& input, const Vec3& cameraNeutral);
+// camera -> PCS transform. Sets [singular] when a required camera/color matrix
+// is not finitely invertible.
+std::optional<DngColorSpecResult> solveDngColorSpec(const DngColorSpecInput& input, const Vec3& cameraNeutral,
+                                                     bool* singular = nullptr);
 
 // The camera neutral (G = 1) under [white], from the colour matrices the same
 // way SetWhiteXY finds the camera white. nullopt when the data cannot say.

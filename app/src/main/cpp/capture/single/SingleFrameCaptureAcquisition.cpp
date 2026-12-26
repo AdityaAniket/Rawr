@@ -68,19 +68,24 @@ bool SingleFrameCaptureAcquisition::copyingCameraImage() const noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     return workerRunning_;
 }
+bool SingleFrameCaptureAcquisition::waitForLensShading(const metadata::FrameMetadataSnapshot& metadata) {
+    const auto* context = metadata.cameraContext.get();
+    if (!context || context->lensShadingMapWidth < 2 || context->lensShadingMapHeight < 2 ||
+        !metadata.lensShadingMap.empty() || waitFrames_ > kShadingWaitFrames)
+        return false;
+    if (++waitFrames_ <= kShadingWaitFrames) return true;
+    // Some Galaxy routes never deliver the map: a still without shading correction beats no still.
+    emit("RAW_STILL_LENS_SHADING_UNAVAILABLE expected=" + std::to_string(context->lensShadingMapWidth) + "x" +
+         std::to_string(context->lensShadingMapHeight) + " capturing without shading correction");
+    return false;
+}
 bool SingleFrameCaptureAcquisition::deferSubmittedFrame(const metadata::FrameMetadataSnapshot& metadata,
                                                         const color::FrameColorTransform& colorState,
                                                         const tonemap::TonemapParams& tonemapParams, float aePostGain,
                                                         bool filmEnabled,
                                                         const spektrafilm_native::FilmLook& filmLook) {
     if (!slot_.captureRequested()) return false;
-    const bool lensShadingExpected = metadata.cameraContext && metadata.cameraContext->lensShadingMapWidth >= 2 &&
-                                     metadata.cameraContext->lensShadingMapHeight >= 2;
-    if (lensShadingExpected && metadata.lensShadingMap.empty()) {
-        ++waitFrames_;
-        if (waitFrames_ >= 8) failLensShadingTimeout();
-        return false;
-    }
+    if (waitForLensShading(metadata)) return false;
     auto frame = slot_.claimMatchedFrameForDeferredCopy(metadata, colorState);
     if (!frame) return false;
     SingleFrameSnapshot deferred{};
@@ -164,13 +169,7 @@ SingleMatchedFrameResult SingleFrameCaptureAcquisition::processMatchedFrame(
 
     if (!slot_.captureRequested()) return result;
 
-    const bool lensShadingExpected = metadata.cameraContext && metadata.cameraContext->lensShadingMapWidth >= 2 &&
-                                     metadata.cameraContext->lensShadingMapHeight >= 2;
-    if (lensShadingExpected && metadata.lensShadingMap.empty()) {
-        ++waitFrames_;
-        if (waitFrames_ >= 8) failLensShadingTimeout();
-        return result;
-    }
+    if (waitForLensShading(metadata)) return result;
 
     int gpuAcquireFenceFd = acquireFenceFd;
     const bool copied = slot_.captureMatchedFrame(image, ahb, acquireFenceFd, metadata, colorState, &gpuAcquireFenceFd);

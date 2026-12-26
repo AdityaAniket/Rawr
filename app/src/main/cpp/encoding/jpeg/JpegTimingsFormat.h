@@ -24,9 +24,9 @@ inline std::string formatMs1(double value) {
                                                    double toneMs, double gapsMs, double readbackMs,
                                                    double gainmapMs = 0.0, double denoiseMs = 0.0,
                                                    double postTailMs = 0.0, double captureSharpenMs = 0.0,
-                                                   double lookStageMs = 0.0) noexcept {
+                                                   double lookStageMs = 0.0, double gainmapFitMs = 0.0) noexcept {
     return lookStageMs + baseReadMs + projectMs + demosaicOrPrepMs + setupMs + hlMs + fccMs + colorMs + toneMs + gainmapMs +
-           denoiseMs + postTailMs + gapsMs + readbackMs + captureSharpenMs;
+           gainmapFitMs + denoiseMs + postTailMs + gapsMs + readbackMs + captureSharpenMs;
 }
 
 // Label for the defringe / Inpaint Opposed tone line, empty when neither ran.
@@ -56,7 +56,8 @@ inline std::string formatImageProcessing(bool directRgb, double demosaicMs,
                                          bool multiframe = true, double gainmapMs = 0.0, double denoiseMs = 0.0,
                                          int highlightStage = -1, double postTailMs = 0.0,
                                          bool defringeEnabled = false, double captureSharpenMs = 0.0,
-                                         bool captureSharpenCached = false, double lookStageMs = 0.0) {
+                                         bool captureSharpenCached = false, double lookStageMs = 0.0,
+                                         double gainmapFitMs = 0.0) {
     // highlightStage -1 keeps the legacy lines. Otherwise: 0 off, 1 colour
     // propagation, 2 Inpaint Opposed, whose reconstruction runs inside the
     // colour-processing pass; defringe and the Inpaint Opposed tone tap get
@@ -68,12 +69,14 @@ inline std::string formatImageProcessing(bool directRgb, double demosaicMs,
     // UltraHDR only: the GPU gain map dispatch is an image-processing stage.
     // Zero keeps legacy output byte-identical (no line printed, total w/o it).
     const double gainmap = gainmapMs > 0.0 ? gainmapMs : 0.0;
+    const double gainmapFit = gainmapFitMs > 0.0 ? gainmapFitMs : 0.0;
     // Profiled denoise only: same zero-keeps-legacy contract as gainmap.
     const double denoise = denoiseMs > 0.0 ? denoiseMs : 0.0;
     std::ostringstream out;
     out << "\nImage Processing: "
         << formatMs1(imageProcessingTotalMs(0.0, 0.0, demosaicOrPrep, setupMs, hlMs, fccMs, colorMs, toneMs,
-                                            gapsMs, readbackMs, gainmap, denoise, postTail, captureSharpenMs, lookStageMs))
+                                            gapsMs, readbackMs, gainmap, denoise, postTail,
+                                            captureSharpenMs, lookStageMs, gainmapFit))
         << " ms\n";
     // Stages in execution order: demosaic, render setup, then the
     // post-demosaic passes as recorded (wavelet denoise runs pre-WB; FCC
@@ -112,6 +115,7 @@ inline std::string formatImageProcessing(bool directRgb, double demosaicMs,
     if (lookStageMs > 0.0) out << "- Local tone + dehaze: " << formatMs1(lookStageMs) << " ms\n";
     out << "- " << (filmRendered ? "Film record" : "Tonemap") << ": " << formatMs1(toneMs) << " ms\n";
     if (gainmap > 0.0) out << "- Gain map (GPU): " << formatMs1(gainmap) << " ms\n";
+    if (gainmapFit > 0.0) out << "- Gain map fit (GPU): " << formatMs1(gainmapFit) << " ms\n";
     out << "- Submit/fence gaps: " << formatMs1(gapsMs) << " ms\n"
         << "- Readback: " << formatMs1(readbackMs) << " ms\n";
     return out.str();

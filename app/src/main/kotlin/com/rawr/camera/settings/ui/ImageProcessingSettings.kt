@@ -381,30 +381,35 @@ internal fun DemosaicGroup(state: SettingsUiState, dispatch: SettingsDispatch) {
     ) {
         SettingsSelectionRow(
             title = "AMaZE",
+            supportingText = "The sharpest fine detail; best at low ISO.",
             selected = state.values.demosaicAlgorithm == DemosaicAlgorithm.Amaze,
             onClick = { dispatch.invoke(SetDemosaicAlgorithm(DemosaicAlgorithm.Amaze)) }
         )
         SettingDivider()
         SettingsSelectionRow(
             title = "AMaZE + VNG4",
+            supportingText = "AMaZE on detail, VNG4 on flat areas such as skies and walls.",
             selected = state.values.demosaicAlgorithm == DemosaicAlgorithm.DualAmazeVng4,
             onClick = { dispatch.invoke(SetDemosaicAlgorithm(DemosaicAlgorithm.DualAmazeVng4)) }
         )
         SettingDivider()
         SettingsSelectionRow(
             title = "RCD",
+            supportingText = "Close to AMaZE in detail, and good with round shapes.",
             selected = state.values.demosaicAlgorithm == DemosaicAlgorithm.Rcd,
             onClick = { dispatch.invoke(SetDemosaicAlgorithm(DemosaicAlgorithm.Rcd)) }
         )
         SettingDivider()
         SettingsSelectionRow(
             title = "VNG4",
+            supportingText = "Smooth in flat areas, softer in fine detail.",
             selected = state.values.demosaicAlgorithm == DemosaicAlgorithm.Vng4,
             onClick = { dispatch.invoke(SetDemosaicAlgorithm(DemosaicAlgorithm.Vng4)) }
         )
         SettingDivider()
         SettingsSelectionRow(
             title = "RCD + VNG4",
+            supportingText = "RCD on detail, VNG4 on flat areas such as skies and walls.",
             selected = state.values.demosaicAlgorithm == DemosaicAlgorithm.DualRcdVng4,
             onClick = { dispatch.invoke(SetDemosaicAlgorithm(DemosaicAlgorithm.DualRcdVng4)) }
         )
@@ -414,6 +419,7 @@ internal fun DemosaicGroup(state: SettingsUiState, dispatch: SettingsDispatch) {
             SettingDivider()
             SettingsSwitchRow(
                 title = "Auto threshold",
+                supportingText = "Finds by itself where detail ends and flat areas begin. Off, the value below decides.",
                 checked = state.values.dualAutoContrast
             ) { dispatch.invoke(SetDualAutoContrast(it)) }
             SettingDivider()
@@ -560,6 +566,7 @@ internal fun DevelopSettings(state: SettingsUiState, dispatch: SettingsDispatch)
         SettingsGroup(title = "Highlight reconstruction") {
             SettingsSwitchRow(
                 title = "Highlight reconstruction",
+                supportingText = "Rebuilds blown highlights from the colours around them.",
                 checked = state.values.photoHighlightEnabled
             ) { dispatch.invoke(SetPhotoHighlightEnabled(it)) }
         }
@@ -573,11 +580,13 @@ internal fun DevelopSettings(state: SettingsUiState, dispatch: SettingsDispatch)
         SettingsGroup(title = "Geometry") {
             SettingsSwitchRow(
                 title = "Lens shading correction",
+                supportingText = "Evens out the darker corners of the lens.",
                 checked = state.values.photoLensShadingEnabled
             ) { dispatch.invoke(SetPhotoLensShadingEnabled(it)) }
             SettingDivider()
             SettingsSwitchRow(
                 title = "Distortion correction",
+                supportingText = "Straightens lens distortion on lenses with a calibration.",
                 checked = state.values.distortionCorrectionEnabled
             ) { dispatch.invoke(SetDistortionCorrectionEnabled(it)) }
         }

@@ -65,6 +65,10 @@ QuadGainField fit) set the noise allowance. CPU reference `imaging/QuadDisparity
 `disparity` cases of `raw_remosaic_vulkan_test` (`... OUT pd` for a real frame). Strips need
 29 rows of margin for it on top of the remosaic's 16 (StripLayout::kMargin 48) and windows that
 start on a multiple of 8 rows.
+With `Frame::placement` (Rawr 17U fork; the 17 Ultra's 1x 50MP Q) the same two passes come from
+`shaders/raw_placement.comp`: how far apart the block halves see the image is regressed on the green gradient, and
+each sample moves to its own pixel instead of losing its split. 31 rows of margin; CPU reference
+`imaging/QuadPlacement.h`.
 The reduction is used by capture through `capture/ReducedRaw` (lens `photoOutput`).
 
 For 16320x12288 input, scratch consists of two 8160x6144 R16 images and one

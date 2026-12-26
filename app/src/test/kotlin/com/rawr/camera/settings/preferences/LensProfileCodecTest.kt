@@ -7,6 +7,7 @@ import com.rawr.camera.settings.model.LensCropEdges
 import com.rawr.camera.settings.model.LensSensorLayout
 import com.rawr.camera.settings.model.LensDcp
 import com.rawr.camera.settings.model.LensLevels
+import com.rawr.camera.settings.model.LensColourMatrix
 import com.rawr.camera.settings.model.LensMirror
 import com.rawr.camera.settings.model.LensOutputSize
 import com.rawr.camera.settings.model.LensProfile
@@ -319,6 +320,21 @@ class LensProfileCodecTest {
             val input = """{"lenses":[{"id":"a","cameraId":"0","mirror":"$value"}]}"""
             assertEquals(LensMirror.None, requireNotNull(LensProfileCodec.decode(input)).single().image.mirror)
         }
+    }
+
+    @Test
+    fun colourMatrixRoundTripsForEveryLensAndDefaultsToAuto() {
+        val lenses = LensColourMatrix.entries.map { LensProfile(it.wireName, "0").image { copy(colourMatrix = it) } }
+        val encoded = LensProfileCodec.encode(lenses)
+        assertEquals(lenses, LensProfileCodec.decode(encoded))
+        val json = JSONObject(encoded).getJSONArray("lenses")
+        assertTrue(!json.getJSONObject(0).getJSONObject("image").has("colourMatrix"))
+        for (i in 1 until json.length()) {
+            assertEquals(lenses[i].image.colourMatrix.wireName,
+                json.getJSONObject(i).getJSONObject("image").getString("colourMatrix"))
+        }
+        assertEquals(LensColourMatrix.Auto, LensColourMatrix.fromWire(null))
+        assertEquals(LensColourMatrix.Auto, LensColourMatrix.fromWire("unknown"))
     }
 
     @Test

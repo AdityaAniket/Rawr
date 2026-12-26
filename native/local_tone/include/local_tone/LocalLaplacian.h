@@ -57,6 +57,7 @@ struct LlfParams {
     float shadows = 0.0f, highlights = 0.0f;  // flatten the bright-surround / dark-surround tail
     float detail = 0.0f;                      // mid-tone detail bump
     float sigma = 1.3219281f;                 // log2(2.5): Paris et al. tone-mapping sigma_r
+    float toe = 0.0f;  // Rawr 17U fork: EV taken off the darkest tones after the filter (llf_common.glsl, llfToe), 0..2
 };
 inline bool llfNeutral(const LlfParams& p) noexcept {
     return !p.autoRange && p.shadows == 0.0f && p.highlights == 0.0f && p.detail == 0.0f;
@@ -130,6 +131,7 @@ struct LlfPlan {
     float lo = 0.0f, delta = 1.0f;
     std::uint32_t anchors = 0;  // K, 8..64
     float sigma = 1.3219281f, bright = 1.0f, dark = 1.0f, detail = 0.0f, beta = 1.0f;
+    float toe = 0.0f;  // Rawr 17U fork
 };
 inline LlfPlan llfPlan(const LlfStats& s, const LlfParams& p) noexcept {
     LlfPlan out{};
@@ -143,6 +145,7 @@ inline LlfPlan llfPlan(const LlfStats& s, const LlfParams& p) noexcept {
     out.sigma = p.sigma;
     out.beta = beta;
     out.detail = p.detail / 100.0f;
+    out.toe = std::min(2.0f, std::max(0.0f, p.toe));
     out.bright = std::max(0.0f, beta * (1.0f - p.shadows / 100.0f));
     out.dark = std::max(0.0f, beta * (1.0f + p.highlights / 100.0f));
     return out;
@@ -154,7 +157,7 @@ inline LlfPlan llfPlan(const LlfStats& s, const LlfParams& p) noexcept {
 // result. The tolerance keeps a skip-to-filter switch within 0.001 EV for regions 10 stops from their surround.
 inline bool llfPlanIsIdentity(const LlfPlan& p) noexcept {
     constexpr float kTol = 1e-4f;
-    return p.detail == 0.0f && p.beta >= 1.0f - kTol && std::abs(p.bright - 1.0f) <= kTol &&
+    return p.toe == 0.0f && p.detail == 0.0f && p.beta >= 1.0f - kTol && std::abs(p.bright - 1.0f) <= kTol &&
            std::abs(p.dark - 1.0f) <= kTol;
 }
 

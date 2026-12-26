@@ -44,7 +44,10 @@ std::string buildParametersBlock(const MultiframeTuningView& tuning, const Multi
         mp << std::fixed << std::setprecision(1) << megapixels;
         out << "- Output: " << outWidth << 'x' << outHeight << " (" << scale.str() << "x, ~" << mp.str() << " MP)\n";
     }
-    if (tuning.mergeAlgorithm == 9u) {
+    if (tuning.mergeAlgorithm == 8u) {
+        out << "- Merge: Astro (sky aligned on the stars, ground fixed, hot pixels from the run; the JPEG's sky darkened, "
+               "the DNG as stacked)\n";
+    } else if (tuning.mergeAlgorithm == 9u) {
         out << "- Merge: Long exposure, Smooth (frames averaged without alignment, hot pixels from the run)\n";
     } else if (tuning.mergeAlgorithm == 10u) {
         out << "- Merge: Long exposure, Light trails (each pixel's brightest moment where something passed, else the "

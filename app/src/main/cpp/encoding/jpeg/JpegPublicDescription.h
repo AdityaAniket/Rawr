@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <iomanip>
 #include <sstream>
 #include <string>
@@ -26,11 +27,9 @@ inline const char* demosaicLabel(develop::DemosaicAlgorithm algorithm) {
 }
 
 inline const char* subsamplingLabel(ChromaSubsampling subsampling) {
-    return subsampling == ChromaSubsampling::Png444_16 ? "PNG 16-bit lossless (4:4:4 RGB)"
-           : subsampling == ChromaSubsampling::Png444  ? "PNG 8-bit lossless (4:4:4 RGB)"
-           : subsampling == ChromaSubsampling::Yuv444  ? "4:4:4"
-           : subsampling == ChromaSubsampling::Yuv422  ? "4:2:2"
-                                                       : "4:2:0";
+    return subsampling == ChromaSubsampling::Yuv444 ? "4:4:4"
+           : subsampling == ChromaSubsampling::Yuv422 ? "4:2:2"
+                                                      : "4:2:0";
 }
 
 // JPEG output parameters from the develop settings a still renders with.
@@ -57,6 +56,34 @@ inline OutputParameters outputParametersFrom(const develop::DevelopSettings& dev
     return out;
 }
 
+// Rawr 17U fork (Paulo, Dec 23: two builds gave half a stop apart and the files could not say why): the exposure mode,
+// metering and EV of the shot.
+inline std::string formatExposureNote(const tonemap::ExposureNote& note) {
+    if (note.mode < 0) return {};
+    static constexpr const char* kModes[] = {", auto", ", shutter priority", ", ISO priority", "manual", "device AE"};
+    static constexpr const char* kMetering[] = {"Matrix", "Centre", "Average", "Highlight", "Spot"};
+    std::ostringstream out;
+    out << "Exposure:\n- Mode: ";
+    if (note.mode <= 2) out << "Rawr AE";
+    out << kModes[std::clamp(note.mode, 0, 4)] << '\n';
+    if (note.mode <= 2) {
+        out << "- Metering: " << kMetering[std::clamp(note.metering, 0, 4)];
+        if (note.metering == 0 && note.focusArea != 0) out << ", leaning to the focus area";
+        out << '\n';
+    }
+    if (note.mode != 3) out << "- EV: " << std::showpos << std::fixed << std::setprecision(2) << note.userEv << '\n';
+    if (note.mode <= 2 && note.tuned17u != 0) {
+        out << "- RAWR 17U LUMA: exposure " << std::showpos << std::fixed << std::setprecision(2) << note.brightLiftEv
+            << " EV, shadows " << std::setprecision(0) << note.sceneShadows;
+        if (note.sceneRangeCut >= 0.05f) out << ", range " << std::setprecision(1) << -note.sceneRangeCut << " stops";
+        if (note.sceneHighlightsCut >= 0.5f) out << ", highlights " << std::setprecision(0) << -note.sceneHighlightsCut;
+        if (note.sceneBlacksEv >= 0.005f) out << ", blacks " << std::setprecision(2) << -note.sceneBlacksEv << " EV";
+        if (note.sceneBlue >= 0.005f) out << ", blue " << std::setprecision(0) << 100.0f * note.sceneBlue << "%";
+        out << '\n';
+    }
+    return out.str();
+}
+
 // Tonemap sliders plus the AgX block when the colour render profile renders
 // through AgX (resolved here, so callers pass the tone as frozen).
 inline ToneParameters toneParametersFrom(const tonemap::TonemapParams& tone,
@@ -66,6 +93,7 @@ inline ToneParameters toneParametersFrom(const tonemap::TonemapParams& tone,
     ToneParameters out;
     out.lookDescription = lookDescription;
     out.lookDescriptionFilm = lookDescriptionFilm;
+    out.exposureNote = formatExposureNote(tone.exposureNote);
     out.exposureEV = tone.exposureEV;
     out.blacks = tone.blackPointEV;
     out.shadows = tone.shadowLiftEV;

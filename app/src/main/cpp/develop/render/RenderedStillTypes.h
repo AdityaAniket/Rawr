@@ -211,8 +211,10 @@ struct RenderedStillCompletion {
     double lookStageMs = 0.0;
     // Profiled wavelet denoise dispatch (timestamps 10->11) when enabled.
     double denoiseMs = 0.0;
-    // GPU gain map dispatch (timestamps 8->9) when ultraHdrEnabled.
+    // GPU gain map dispatch (timestamps 8->18) when ultraHdrEnabled; excludes the GPU fit.
     double gainmapMs = 0.0;
+    // GPU gain map fit (timestamps 18->19); zero on the CPU or legacy path.
+    double gainmapFitMs = 0.0;
     // Defringe plus the Inpaint Opposed tone tap (timestamps 16->17).
     double postTailMs = 0.0;
     double captureSharpenMs = 0.0;

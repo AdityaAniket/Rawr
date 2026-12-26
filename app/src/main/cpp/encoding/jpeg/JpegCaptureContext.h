@@ -118,6 +118,8 @@ struct JpegCaptureContext {
     double lookStageMs = 0.0;  // look engine: Local tone + Dehaze
     double denoiseMs = 0.0;
     double gainmapMs = 0.0;
+    // GPU gain map fit (timestamps 18->19); zero on the CPU or legacy path.
+    double gainmapFitMs = 0.0;
     // Filled after rendering (not persisted): defringe + Inpaint Opposed tone
     // time, the effective highlight stage (-1 unknown, 0 off, 1 colour
     // propagation, 2 Inpaint Opposed) and whether defringe ran.

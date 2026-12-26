@@ -395,6 +395,23 @@ void testProfileJson() {
         std::filesystem::remove(path);
     }
 
+    // The lens's colour matrix choice: absent is auto, hal and dng round-trip, anything else is refused.
+    {
+        const auto json = R"({"schema":2,"lenses":[{"id":"a","camera":{"id":"0"},"image":{"colourMatrix":"hal"}},)"
+                          R"({"id":"b","camera":{"id":"0"}},{"id":"c","camera":{"id":"0"},"image":{"colourMatrix":"dng"}}]})";
+        const auto profile = parseCameraProfile(json, &error);
+        assert(profile && profile->lenses.size() == 3);
+        assert(profile->lenses[0].colourMatrix == "hal");
+        assert(profile->lenses[1].colourMatrix == "auto");
+        assert(profile->lenses[2].colourMatrix == "dng");
+        const auto text = serializeCameraProfile(*profile);
+        assert(text.find(R"("colourMatrix":"hal")") != std::string::npos);
+        assert(text.find(R"("colourMatrix":"dng")") != std::string::npos);
+        const auto again = parseCameraProfile(text, &error);
+        assert(again && again->lenses[0].colourMatrix == "hal" && again->lenses[1].colourMatrix == "auto");
+        assert(!parseCameraProfile(R"({"schema":2,"lenses":[{"id":"a","camera":{"id":"0"},"image":{"colourMatrix":"warm"}}]})", &error));
+    }
+
     // vivo ultrawide lenses carry the stock app's distortion calibration (OpenCV rational,
     // 4096x3072); the DNG warp fit reproduces it on the binned and the 50 MP frame.
     {

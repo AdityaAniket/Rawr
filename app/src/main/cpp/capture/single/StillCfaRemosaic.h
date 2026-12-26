@@ -19,6 +19,7 @@
 #include "imaging/QuadDisparity.h"
 #include "imaging/QuadGainField.h"
 #include "imaging/QuadHotPixel.h"
+#include "imaging/QuadPlacement.h"
 #include "imaging/RawSnapshot.h"
 #include "capture/single/StillBinning.h"
 
@@ -44,6 +45,17 @@ inline const char* remosaicQualityName(imaging::CfaRemosaicQuality quality) {
 inline const char* photoRemosaicName(const metadata::CameraContextMetadata& context) {
     return photoThinStage(context) ? "detail+" : remosaicQualityName(photoRemosaicQuality(context));
 }
+// A debug system property whose first character is `value` (always false in host tests).
+inline bool stillDebugPropIs(const char* name, char value) {
+#if defined(__ANDROID__)
+    char buffer[PROP_VALUE_MAX] = {};
+    return __system_property_get(name, buffer) > 0 && buffer[0] == value;
+#else
+    (void)name;
+    (void)value;
+    return false;
+#endif
+}
 // A quad lens with "Correct per-position response" (photoPhaseFit): the
 // sensor's per-position gain field, fitted from this frame (QuadGainField.h)
 // unless `cache` already holds one; a burst passes the same cache for every
@@ -62,10 +74,15 @@ inline std::optional<imaging::QuadGainField> quadGainFieldFor(const std::vector<
                                            white, threads);
     [[maybe_unused]] const long long us =
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+    // Rawr 17U fork: `adb shell setprop debug.rawr.quad_placement 0` puts Ed's disparity correction back, 1 forces the
+    // placement on every quad lens.
+    if ((context.photoPlacement && !stillDebugPropIs("debug.rawr.quad_placement", '0')) ||
+        stillDebugPropIs("debug.rawr.quad_placement", '1'))
+        field.placementWhite = white;
     __android_log_print(ANDROID_LOG_INFO, "RawrCamNative",
-                        "QUAD_GAIN_FIELD active=%d deviation=%.3f%% noise=%.3f%% pixel_noise=%.3f*level+%.2f fit_us=%lld",
+                        "QUAD_GAIN_FIELD active=%d deviation=%.3f%% noise=%.3f%% pixel_noise=%.3f*level+%.2f placement=%d fit_us=%lld",
                         field.active ? 1 : 0, 100.0f * field.deviation, 100.0f * field.noise, field.noiseSlope,
-                        field.noiseFloor, us);
+                        field.noiseFloor, field.placementWhite > 0.0f ? 1 : 0, us);
     if (cache) *cache = field;
     return field;
 }
@@ -105,7 +122,10 @@ inline bool remosaicBlockCfaBuffer(std::vector<uint8_t>& raw16, uint32_t width, 
     if (activeField)
         imaging::applyQuadGainField(reinterpret_cast<uint16_t*>(raw16.data()), width, height, blackMean, *activeField,
                                     threads);
-    if (disparity)
+    if (disparity && field && field->placementWhite > 0.0f)
+        imaging::placeQuadSamples(reinterpret_cast<uint16_t*>(raw16.data()), width, height, context.rawPreviewCfa,
+                                  blackMean, field->noiseSlope, field->noiseFloor, threads, field->placementWhite);
+    else if (disparity)
         imaging::correctQuadDisparity(reinterpret_cast<uint16_t*>(raw16.data()), width, height, context.rawPreviewCfa,
                                       blackMean, field ? field->noiseSlope : 0.0f, field ? field->noiseFloor : 0.0f,
                                       threads);
@@ -121,17 +141,6 @@ inline bool remosaicBlockCfaBuffer(std::vector<uint8_t>& raw16, uint32_t width, 
         raw16.swap(out);
     }
     return false;
-}
-// A debug system property whose first character is `value` (always false in host tests).
-inline bool stillDebugPropIs(const char* name, char value) {
-#if defined(__ANDROID__)
-    char buffer[PROP_VALUE_MAX] = {};
-    return __system_property_get(name, buffer) > 0 && buffer[0] == value;
-#else
-    (void)name;
-    (void)value;
-    return false;
-#endif
 }
 
 // Quad merge (FrozenBurst::quadMerge; a quad lens with the per-position correction): the frame stays quad. The gain
@@ -167,7 +176,10 @@ inline bool quadOutBlockCfaBuffer(std::vector<uint8_t>& raw16, uint32_t width, u
     auto* raw = reinterpret_cast<uint16_t*>(raw16.data());
     const float slope = field ? field->noiseSlope : 0.0f, floor = field ? field->noiseFloor : 0.0f;
     if (field && field->active) imaging::applyQuadGainField(raw, width, height, blackMean, *field, threads);
-    if (disparity)
+    if (disparity && field && field->placementWhite > 0.0f)
+        imaging::placeQuadSamples(raw, width, height, context.rawPreviewCfa, blackMean, slope, floor, threads,
+                                  field->placementWhite);
+    else if (disparity)
         imaging::correctQuadDisparity(raw, width, height, context.rawPreviewCfa, blackMean, slope, floor, threads);
     const auto strict = imaging::findQuadHotPixels(raw, width, height, blackMean, slope, floor, 1.0f, threads);
     if (candidates) {

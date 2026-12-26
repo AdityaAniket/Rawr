@@ -17,17 +17,26 @@ data class SavedLook(
     val builtIn: Boolean get() = id in BuiltInLooks.ids
 }
 
-/** The two looks every install has. Their settings come from code, so an app update can improve them. */
+/** The looks every install has (three on the 17 Ultra, two elsewhere). Their settings come from code, so an app update can improve them. */
 object BuiltInLooks {
     const val NTRL_ID = "builtin:ntrl"
     const val AGX_RAWR_ID = "builtin:agx_rawr"
-    val ids: Set<String> = setOf(NTRL_ID, AGX_RAWR_ID)
+    const val RAWR_17U_ID = "builtin:rawr_17u"
+
+    /** Rawr 17U fork: the camera whose light [LookSettings.daylight] was measured on. */
+    val on17Ultra: Boolean = android.os.Build.DEVICE == "nezha"
 
     val Ntrl = SavedLook(NTRL_ID, "RAWR NTRL", LookSettings())
     val AgxRawr = SavedLook(
         AGX_RAWR_ID, "AgX RAWR", LookSettings(tonemap = LookTonemap.AgX, agx = AgxLookData.Rawr)
     )
-    val all: List<SavedLook> = listOf(Ntrl, AgxRawr)
+    /** Rawr 17U fork: RAWR NTRL with the daylight adjustments. */
+    val Rawr17U = SavedLook(RAWR_17U_ID, "RAWR 17U LUMA", LookSettings(daylight = true))
+
+    fun forPhone(is17Ultra: Boolean): List<SavedLook> = if (is17Ultra) listOf(Ntrl, Rawr17U, AgxRawr) else listOf(Ntrl, AgxRawr)
+
+    val all: List<SavedLook> = forPhone(on17Ultra)
+    val ids: Set<String> = all.map { it.id }.toSet()
 
     fun byId(id: String): SavedLook? = all.firstOrNull { it.id == id }
 }
@@ -123,6 +132,15 @@ data class LookLibrary(val looks: List<SavedLook> = BuiltInLooks.all) {
     companion object {
         fun newId(): String = "look:" + UUID.randomUUID().toString().take(8)
 
+        /** Rawr 17U fork: a list saved before RAWR 17U LUMA existed gets it beside RAWR NTRL, not at the end. */
+        internal fun placedAfterNtrl(looks: List<SavedLook>, read: List<SavedLook>): List<SavedLook> {
+            val added = looks.firstOrNull { it.id == BuiltInLooks.RAWR_17U_ID } ?: return looks
+            if (read.any { it.id == added.id }) return looks
+            val rest = looks - added
+            val at = rest.indexOfFirst { it.id == BuiltInLooks.NTRL_ID } + 1
+            return rest.take(at) + added + rest.drop(at)
+        }
+
         /** Damaged entries are dropped; a missing built-in comes back (enabled) at the end. */
         fun fromJson(array: JSONArray?): LookLibrary {
             if (array == null) return LookLibrary()
@@ -136,7 +154,7 @@ data class LookLibrary(val looks: List<SavedLook> = BuiltInLooks.all) {
                     SavedLook(id, name, look, enabled)
                 }
             }.distinctBy { it.id }
-            val withBuiltIns = read + BuiltInLooks.all.filter { b -> read.none { it.id == b.id } }
+            val withBuiltIns = placedAfterNtrl(read + BuiltInLooks.all.filter { b -> read.none { it.id == b.id } }, read)
             return LookLibrary(if (withBuiltIns.any { it.enabled }) withBuiltIns else withBuiltIns.map { it.copy(enabled = true) })
         }
     }

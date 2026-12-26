@@ -29,6 +29,7 @@ layout(push_constant) uniform LlfPush {
     uint dhzW, dhzH;  // dehaze small copy (Dehaze.h), when dhzStrength > 0
     float dhzStrength;
     vec4 luma;      // RGB -> Y weights; w: dehaze stored -> estimate scale
+    float toe;      // Rawr 17U fork: EV taken off the darkest tones of the result (llfToe); 0 = none
 } pc;
 
 struct LlfLevel {
@@ -107,6 +108,14 @@ vec4 llfCurve(vec4 c) {
     vec4 v = mix(bezier, tail, greaterThan(abs(c), vec4(2.0 * s)));
     if (pc.detail != 0.0) v += pc.detail * c * exp(-c * c / (2.0 * s * s / 3.0));
     return v;
+}
+
+// Rawr 17U fork: the blacks kept down while Shadows lifts the rest. v: log2 luminance after the filter (as rendered);
+// nothing from -3 up (about 90 of 255 with RAWR NTRL), all of pc.toe from -6 down (about 15). Always monotonic.
+float llfToe(float v) {
+    if (pc.toe <= 0.0) return 0.0;
+    float d = clamp((-3.0 - v) / 3.0, 0.0, 1.0);
+    return -pc.toe * d * d * (3.0 - 2.0 * d);
 }
 
 const uint LLF_DEBUG = 1u, LLF_COARSE_G = 2u, LLF_PREV = 4u, LLF_BASE_STORE = 8u, LLF_TARGET2 = 16u;

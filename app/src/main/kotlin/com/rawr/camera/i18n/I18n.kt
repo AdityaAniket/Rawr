@@ -38,6 +38,7 @@ object I18n {
         Language("pl", "Polski"),
         Language("tr", "Türkçe"),
         Language("bn", "বাংলা"),
+        Language("zh-CN", "简体中文"),
     )
 
     private const val PREFS = "rawr_i18n"
@@ -191,7 +192,14 @@ object I18n {
 
     private fun resolvedKey(code: String) = if (code == SYSTEM) "$SYSTEM:${systemCode()}" else code
 
-    private fun systemCode(): String = Locale.getDefault().language
+    private fun systemCode(): String = systemCode(Locale.getDefault())
+
+    /** The bundled code for a system language: Chinese is the Simplified file, except where Traditional is written. */
+    internal fun systemCode(locale: Locale): String = when {
+        locale.language != "zh" -> locale.language
+        locale.script == "Hant" || (locale.script.isEmpty() && locale.country in setOf("TW", "HK", "MO")) -> "zh"
+        else -> "zh-CN"
+    }
 
     private fun asset(app: Context, code: String): Map<String, String> =
         runCatching { app.assets.open("i18n/$code.json").bufferedReader().use { parse(it.readText()) } }.getOrDefault(emptyMap())

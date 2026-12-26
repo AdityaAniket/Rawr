@@ -601,11 +601,11 @@ private fun DcpElement(context: ElementContext, modifier: Modifier) {
             active = selectedName != null, enabled = enabled,
             description = when {
                 profiles.isEmpty() -> "No DCP profiles for this lens"
-                else -> "DCP profile: ${selectedName ?: "Camera default"}. Tap to choose."
+                else -> "DCP profile: ${selectedName ?: "None"}. Tap to choose."
             }
         ) { expanded = true }
         DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
-            val options = listOf(null to "Camera default") + profiles.map { it.file to it.name }
+            val options = listOf(null to "None") + profiles.map { it.file to it.name }
             options.forEach { (file, name) ->
                 DropdownMenuItem(
                     text = {

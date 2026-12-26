@@ -47,11 +47,14 @@ internal fun rememberLevelReading(): State<LevelReading?> {
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
         }
         if (manager != null && sensor != null) {
-            manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)
+            // Rawr 17U fork: delivered on SensorThread instead of the main thread; the reading is snapshot state,
+            // safe to write from there, and the main thread only wakes when it changes enough to redraw.
+            manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME,
+                com.rawr.camera.integration.SensorThread.handler)
         }
         onPauseOrDispose {
             manager?.unregisterListener(listener)
-            tracker.reset()
+            com.rawr.camera.integration.SensorThread.handler.post { tracker.reset() }
         }
     }
     return reading

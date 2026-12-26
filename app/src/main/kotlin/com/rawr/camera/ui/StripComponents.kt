@@ -430,14 +430,14 @@ internal fun CompactParamShell(
                 modifier = Modifier.padding(horizontal = 2.dp)) {
                 Text(
                     tr(title).uppercase(),
-                    color = if (lit) Color.White.copy(alpha = .8f) else DockLayout.Label,
+                    color = if (lit) Color.White.copy(alpha = .8f) else overPicture(DockLayout.Label),
                     fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold, fontSize = 7.5.sp,
                     letterSpacing = .6.sp, maxLines = 1
                 )
                 Spacer(Modifier.width(3.dp))
                 Text(
                     valueText,
-                    color = if (lit || locked) DockLayout.AccentText else DockLayout.Idle,
+                    color = if (lit || locked) DockLayout.AccentText else overPicture(DockLayout.Idle),
                     fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold,
                     fontSize = if (narrowTile && valueText.length > 7) 9.5.sp else 11.5.sp,
                     letterSpacing = if (narrowTile && valueText.length > 7) (-.2).sp else 0.sp,
@@ -454,7 +454,7 @@ internal fun CompactParamShell(
                     // Turned in a kept bottom layout "SHUTTER" is wider than the tile is tall.
                     tr(if (title == "SS" && !PanelPlace.keptLandscape) "SHUTTER" else title).uppercase(),
                     color = when {
-                        DockLayout.on -> if (lit) Color.White.copy(alpha = .8f) else DockLayout.Label
+                        DockLayout.on -> if (lit) Color.White.copy(alpha = .8f) else overPicture(DockLayout.Label)
                         lit -> CaptureColors.OnAccentSoft
                         locked -> CaptureColors.Accent
                         else -> Color.White.copy(alpha = .5f)
@@ -473,7 +473,7 @@ internal fun CompactParamShell(
                     if (kept) valueText.replaceFirst(' ', '\n') else valueText,
                     color = when {
                         // Dock layout: a value you set is white, one the camera sets is grey.
-                        DockLayout.on -> if (lit || locked) DockLayout.AccentText else DockLayout.Idle
+                        DockLayout.on -> if (lit || locked) DockLayout.AccentText else overPicture(DockLayout.Idle)
                         lit -> CaptureColors.OnAccent
                         locked -> CaptureColors.AccentSoft
                         else -> CaptureFlat.text

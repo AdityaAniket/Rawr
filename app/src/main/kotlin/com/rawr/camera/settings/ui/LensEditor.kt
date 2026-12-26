@@ -251,6 +251,7 @@ internal fun LensEditorScreen(state: SettingsUiState, lensName: String?, dispatc
             image = draft.image,
             importing = importingDcp,
             error = dcpError,
+            onColourMatrix = { draft = draft.image { copy(colourMatrix = it) } },
             onSelect = { file -> draft = draft.image { selectDcp(file) }; dcpError = null },
             onRemove = { file -> draft = draft.image { removeDcp(file) }; dcpError = null },
             onImport = { dcpPicker.launchPicker(context, arrayOf("*/*")) },

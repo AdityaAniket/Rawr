@@ -32,7 +32,8 @@ int main() {
         using namespace color::math;
         const Matrix3 proPhotoToD50{.7976749f, .1351917f, .0313534f, .2880402f, .7118741f, .0000857f, 0, 0, .82521f};
         const auto matrix = multiply(kXyzD65ToLinearSrgb, multiply(kD50ToD65Bradford, proPhotoToD50));
-        const auto run = [&](const color::DcpProfile& profile, float weight, Vec3 expected) {
+        const auto runWith = [&](const color::DcpProfile& profile, float weight, Vec3 expected,
+                                 const Matrix3& cameraMatrix) {
             vktest::ck(vkResetCommandBuffer(command, 0), "reset");
             VkCommandBufferBeginInfo begin{};
             begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -54,7 +55,8 @@ int main() {
             barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
             vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0,
                                  nullptr, 0, nullptr, 1, &barrier);
-            stage.record(command, std::make_shared<const color::DcpProfile>(profile), matrix, weight, 1, 1, image.v);
+            stage.record(command, std::make_shared<const color::DcpProfile>(profile), cameraMatrix, weight, 1, 1,
+                         image.v);
             barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
             barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
             vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -82,6 +84,9 @@ int main() {
             }
             assert(vktest::halfToFloat(half[3]) == .75f);
             vkUnmapMemory(ctx.dev, readback.m);
+        };
+        const auto run = [&](const color::DcpProfile& profile, float weight, Vec3 expected) {
+            runWith(profile, weight, expected, matrix);
         };
         color::DcpProfile p;
         run(p, 1, {.5f, .25f, .125f});
@@ -121,6 +126,11 @@ int main() {
         p.lookTable = table(0, 1, 2);
         for (size_t i = 6 * 2 * 3; i < p.lookTable.data.size(); i += 3) p.lookTable.data[i] = 120;
         run(p, 1, {.375f, .5f, .125f});
+        // DEF-003: a singular cameraToSrgb skips the DCP stage without throwing
+        // and leaves the pixel in the camera basis.
+        p.lookTable = table(0, 0);
+        p.toneCurve = {0, 0, 1, .5f};
+        runWith(p, 1, {.5f, .25f, .125f}, Matrix3{1, 0, 0, 2, 0, 0, 0, 0, 1});
     }
     auto owned = image;
     vktest::delImg(ctx.dev, owned);

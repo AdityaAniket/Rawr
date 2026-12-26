@@ -74,7 +74,7 @@ struct DenoiseRequest {
     // Luma-band force (Y0 threshold scale, 0..1, default 0.25 = shipped
     // gentle-luma tuning). Higher smooths luma grain harder; chroma force
     // stays fixed at 0.75. Clamped to [0,1] at record time.
-    float forceY = 0.35f;
+    float forceY = 0.25f;
     // Wavelet band count (1..7, default 7 = full quality). Lower values drop
     // the coarsest bands first: faster, but large-scale (chroma-blotch)
     // cleanup goes first. Clamped to [1,7] at record time.

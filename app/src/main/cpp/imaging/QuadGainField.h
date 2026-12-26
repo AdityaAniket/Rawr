@@ -47,6 +47,9 @@ struct QuadGainField {
     // less the same-colour neighbour's (the gain field cancels). Set whether or not the field is active; 0, 0 when the frame has too few
     // flat blocks. Used by the quad disparity correction (QuadDisparity.h).
     float noiseSlope = 0.0f, noiseFloor = 0.0f;
+    // Rawr 17U fork: the raw white level when the lens takes the sample placement (QuadPlacement.h) instead of the
+    // disparity correction; 0: the correction.
+    float placementWhite = 0.0f;
 };
 
 // Surface index of the sample at (x, y): block parity, then position inside the block.

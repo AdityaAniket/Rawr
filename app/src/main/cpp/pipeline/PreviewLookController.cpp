@@ -224,7 +224,7 @@ bool PreviewLookController::setLook(tonemap_integration::LookSpec spec, bool* re
         return rebuildTone("LOOK_CHANGE_FAIL");
     }
     std::lock_guard<std::mutex> lock(specMutex_);
-    if (lookSync_) lookSync_->sync(lookSpec_);
+    if (lookSync_) lookSync_->sync(shownLookLocked());
     return true;
 }
 void PreviewLookController::noteDcpProfile(const color::DcpProfilePtr& profile) {
@@ -235,7 +235,18 @@ void PreviewLookController::noteDcpProfile(const color::DcpProfilePtr& profile) 
     if (curve == profileCurve_) return;
     profileCurve_ = std::move(curve);
     lookSpec_.profileToneCurve = profileCurve_;
-    if (lookEngine_ && lookSync_) lookSync_->sync(lookSpec_);
+    if (lookEngine_ && lookSync_) lookSync_->sync(shownLookLocked());
+}
+tonemap_integration::LookSpec PreviewLookController::shownLookLocked() const {
+    auto shown = lookSpec_;
+    tonemap_integration::addSceneBlue(shown, sceneBlue_);
+    return shown;
+}
+void PreviewLookController::setSceneBlue(float weight) {
+    std::lock_guard<std::mutex> lock(specMutex_);
+    if (weight == sceneBlue_) return;
+    sceneBlue_ = weight;
+    if (lookEngine_ && lookSync_) lookSync_->sync(shownLookLocked());
 }
 bool PreviewLookController::rebuildTone(const char* failTag) {
     if (!tonemap_ || !vulkanContext_.device()) return true;
@@ -298,6 +309,7 @@ void PreviewLookController::createTone() {
             [this](const std::string& line) { emit(line); });
         std::lock_guard<std::mutex> lock(specMutex_);
         lookSync_ = std::move(sync);
+        lookSync_->sync(shownLookLocked());  // built with the look alone, without the scene's blue
     }
     emit(std::string("PREVIEW_COLOR_RENDER_PROFILE profile=") +
          rawrcam::tonemap_integration::colorRenderProfileName(colorRenderProfile_) +

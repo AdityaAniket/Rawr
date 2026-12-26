@@ -103,6 +103,15 @@ internal fun DisplayControlsSettings(state: SettingsUiState, dispatch: SettingsD
             ) { com.rawr.camera.settings.model.LandscapeLayoutSettings.update(it) }
         }
         SettingsGroup(title = "Controls") {
+            // Rawr 17U fork: what a long press does on the capture screen's keys (Paulo, Dec 23).
+            if (!original) {
+                SettingsRow(
+                    title = "Long press on the keys",
+                    supportingText = "On most keys of the capture screen a long press explains the key. On these it does something: FILM, MULTI-F, STAB, CODEC, LOOK, DCP and the lenses open their settings. DRIVE opens the burst viewer. FLASH turns the torch on and off. MEM goes back to the settings before. P.FRAME turns the frame on or off. PEAKING and SCOPE open VIEW. ISO, SHUTTER, WB and AF lock the value in use. The last photo opens the Renderer.",
+                    testTag = SettingsTestTags.row("DisplayControls", "long_press")
+                )
+                SettingDivider()
+            }
             LensBarGroupingRow(state.values.lensBarGrouping, original) { dispatch.invoke(SetLensBarGrouping(it)) }
             SettingDivider()
             LensBarSizeRow(state.values.lensBarSize, original) { dispatch.invoke(SetLensBarSize(it)) }
@@ -149,7 +158,7 @@ internal fun DisplayControlsSettings(state: SettingsUiState, dispatch: SettingsD
             SettingsSwitchRow(
                 title = "Pinch to zoom",
                 checked = pinchZoom,
-                supportingText = forkOnly("Digital zoom up to 16x on the lens in use: viewfinder, JPEG and HEVC / APV video. The DNG and RAW video stay the whole frame"),
+                supportingText = forkOnly("Digital zoom up to 28x on the lens in use: viewfinder, JPEG and HEVC / APV video. The DNG and RAW video stay the whole frame"),
                 enabled = !original,
                 testTag = SettingsTestTags.row("DisplayControls", "pinch_zoom")
             ) { com.rawr.camera.settings.model.DigitalZoomSettings.setEnabled(it) }
@@ -198,29 +207,32 @@ internal fun DisplayControlsSettings(state: SettingsUiState, dispatch: SettingsD
                 testTag = SettingsTestTags.row("DisplayControls", "pinch_zoom_recording")
             ) { com.rawr.camera.settings.model.DigitalZoomSettings.setWhileRecording(it) }
             SettingDivider()
-            // Rawr 17U fork: the tele optical zoom control's look (bar above the exposure row, or a vertical
-            // wheel / dial / rocker on the viewfinder's edge, ported from the Telezoom module).
-            val teleStyle = com.rawr.camera.model.TeleZoomStyle.fromId(state.values.teleZoomStyle)
-            // Rawr 17U fork (Dec 19): picked from its list, not stepped.
-            DropdownChoiceRow(
-                title = "Tele Zoom Control",
-                selected = teleStyle,
-                values = com.rawr.camera.model.TeleZoomStyle.entries,
-                label = { it.label },
-                supportingText = if (original) NOT_IN_ORIGINAL else null,
-                enabled = !original,
-                testTag = SettingsTestTags.row("DisplayControls", "tele_zoom_style"),
-                onSelect = { dispatch.invoke(SetTeleZoomStyle(it.id)) }
-            )
-            SettingDivider()
-            SettingsSwitchRow(
-                title = "Tele Zoom Always On",
-                checked = state.values.teleZoomAlwaysOn,
-                supportingText = if (original) NOT_IN_ORIGINAL else null,
-                enabled = !original,
-                testTag = SettingsTestTags.row("DisplayControls", "tele_zoom_always_on")
-            ) { dispatch.invoke(SetTeleZoomAlwaysOn(it)) }
-            SettingDivider()
+            // Only the 17 Ultra has the tele whose optics move.
+            if (com.rawr.camera.model.DeviceSupport.isXiaomi17Ultra) {
+                // Rawr 17U fork: the tele optical zoom control's look (bar above the exposure row, or a vertical
+                // wheel / dial / rocker on the viewfinder's edge, ported from the Telezoom module).
+                val teleStyle = com.rawr.camera.model.TeleZoomStyle.fromId(state.values.teleZoomStyle)
+                // Rawr 17U fork (Dec 19): picked from its list, not stepped.
+                DropdownChoiceRow(
+                    title = "Tele Zoom Control",
+                    selected = teleStyle,
+                    values = com.rawr.camera.model.TeleZoomStyle.entries,
+                    label = { it.label },
+                    supportingText = if (original) NOT_IN_ORIGINAL else null,
+                    enabled = !original,
+                    testTag = SettingsTestTags.row("DisplayControls", "tele_zoom_style"),
+                    onSelect = { dispatch.invoke(SetTeleZoomStyle(it.id)) }
+                )
+                SettingDivider()
+                SettingsSwitchRow(
+                    title = "Tele Zoom Always On",
+                    checked = state.values.teleZoomAlwaysOn,
+                    supportingText = if (original) NOT_IN_ORIGINAL else null,
+                    enabled = !original,
+                    testTag = SettingsTestTags.row("DisplayControls", "tele_zoom_always_on")
+                ) { dispatch.invoke(SetTeleZoomAlwaysOn(it)) }
+                SettingDivider()
+            }
             // Rawr 17U fork: take a photo by voice (offline recognizer; the viewfinder does the listening).
             SettingsSwitchRow(
                 title = "Voice Shutter",
@@ -301,6 +313,7 @@ internal fun DisplayControlsSettings(state: SettingsUiState, dispatch: SettingsD
                 SettingDivider()
                 SettingsSwitchRow(
                     title = "Reverse the ring",
+                    supportingText = "Turning the ring zooms or focuses the other way round.",
                     checked = ring.reverse,
                     enabled = ring.use != com.rawr.camera.integration.LeitzRing.Use.Off
                 ) { ring.setReverse(gripContext, it) }
@@ -415,6 +428,21 @@ internal fun ControlStyleSettings(state: SettingsUiState, dispatch: SettingsDisp
                     defaultValue = com.rawr.camera.ui.DockLayout.BACKING_DEFAULT * 100f,
                     unit = "%",
                     onValueChange = { dock.setBacking(layoutContext, it / 100f) }
+                )
+                SettingDivider()
+                // Rawr 17U fork (asked for by iG0Lka, Dec 25): the keys themselves, not only what is behind them.
+                StandaloneNumericSliderRow(
+                    identity = "dock_buttons",
+                    label = "Buttons",
+                    supportingText = "How solid the buttons themselves are over the picture. 100% is as before; 0% leaves only their text, with a shadow so it can be read.",
+                    minimum = 0f,
+                    maximum = 100f,
+                    step = 5f,
+                    decimals = 0,
+                    value = dock.buttons * 100f,
+                    defaultValue = 100f,
+                    unit = "%",
+                    onValueChange = { dock.setButtons(layoutContext, it / 100f) }
                 )
             }
         }

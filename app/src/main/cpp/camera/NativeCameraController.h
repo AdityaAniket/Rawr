@@ -18,10 +18,21 @@
 namespace rawrcam::camera {
 
 struct PreviewCallbacks {
+    // Rawr 17U fork, from mikebilly's PR #21: camera 0's other lenses (camera/logical/CameraZero.inl). What depends on
+    // a lens's size is built ahead (the recording's RAW stage). No lock held; may take a while once per lens.
+    std::function<void(uint64_t generation, const metadata::CameraContextMetadata& metadata)> prepareGroupLens;
     std::function<bool(uint64_t, const metadata::CameraContextMetadata&, const CameraControlCapabilities&)>
         configurePreview;
     std::function<ANativeWindow*(uint64_t, uint32_t, uint32_t, geometry::RawPixelFormat)> createRawWindow;
     std::function<void(uint64_t)> destroyRawWindow;
+    // Another lens's RAW reader, made beside the viewfinder's (same buffer usage); its frames are dropped until
+    // promoteStandbyRawWindow, called after configurePreview of that generation, makes it the viewfinder's reader.
+    // destroyRawWindow takes either generation.
+    std::function<ANativeWindow*(uint64_t, uint32_t, uint32_t, geometry::RawPixelFormat)> createStandbyRawWindow;
+    std::function<bool(uint64_t)> promoteStandbyRawWindow;
+    // The RAW frames that have reached this generation's reader while it was not the viewfinder's (0: none yet).
+    // Lock-free: called with the controller's lock held, to see a lens's RAW arrive before the swap.
+    std::function<uint64_t(uint64_t)> heldRawFrames;
     // Full-size still reader of a LensRoute::photoStream route (same
     // generation lifecycle as the RAW window).
     std::function<ANativeWindow*(uint64_t, uint32_t, uint32_t, geometry::RawPixelFormat)> createCaptureWindow;
@@ -44,6 +55,8 @@ class NativeCameraController {
 
     void setActive(bool active);
     void setLensId(const std::string& lensId);
+    // Rawr 17U fork: camera 0: builds this lens's recording stage before its first switch.
+    void prepareLens(const std::string& lensId);
     // Replaces the lens profile (user configuration). Returns false when a
     // debug setprop pins a built-in profile.
     bool setProfile(CameraProfile profile);
@@ -149,6 +162,8 @@ class NativeCameraController {
     using RawrAeConfig = camera::RawrAeConfig;
     struct RawrAeContext {
         bool engaged = false;
+        // The lens in use (its camera generation): only its frames ask for an exposure (0: unknown).
+        uint64_t generation = 0;
         RawrAeConfig config;
         // 0 Auto, 1 shutter priority, 2 ISO priority (rawr_ae::Mode).
         int mode = 0;
@@ -200,6 +215,7 @@ class NativeCameraController {
     void setAutoMinFps(int fps);
     // Hides the HAL's shutter/ISO priority modes so S/I locks fall back to Manual.
     void setAePriorityDisabled(bool disabled);
+    void setFaceDetectionEnabled(bool enabled);
     void setVideoMode(bool video, int fps);
     void setShutterAngleDegrees(double degrees);
     bool setRecordingFps(int fps);

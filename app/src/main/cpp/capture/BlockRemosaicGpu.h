@@ -119,6 +119,7 @@ class BlockRemosaicGpu final {
     VkFence fence_[kSlots]{};
     std::unique_ptr<rawr::raw_ingress::RawRemosaicker> remosaic_;
     std::vector<float> fieldUpload_;  // QuadGainField coef then grid (RawRemosaicker::kGainFieldFloats)
+    float placementWhite_ = 0.0f;  // the fit's QuadGainField::placementWhite (Rawr 17U fork)
     // runImported's frame-sized results, allocated at its first use.
     VkBuffer result_[kSlots]{};
     VkDeviceMemory resultMemory_[kSlots]{};

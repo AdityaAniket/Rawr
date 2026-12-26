@@ -538,16 +538,22 @@ GainmapRecording recordGainmapAndReadback(RenderResources& resources, RenderComm
                                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &lutOrder, 0, nullptr, 0, nullptr);
             emit("STILL_GAINMAP_ORDER ratio=before_look_lut");
         }
+        if (commands.timingPool())
+            vkCmdWriteTimestamp(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, commands.timingPool(), 18);
         if (auto* fit = resources.gainMapFit())
             fit->record(commands.command(), resources.map().view, resources.output().view, rendered.width,
                         rendered.height, gri.params.writeHdrChromaticity, *rendered.gainMapFitParams);
-        if (commands.timingPool())
+        if (commands.timingPool()) {
+            vkCmdWriteTimestamp(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, commands.timingPool(), 19);
             vkCmdWriteTimestamp(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, commands.timingPool(), 9);
+        }
     } else if (commands.timingPool()) {
-        // Keep queries 8-9 written so the timing fetch below stays a
-        // fixed 12-query read (0ms when gainmap is off).
+        // Keep every gain map query written so the timing fetch stays a
+        // fixed read (0ms when gainmap is off).
         vkCmdWriteTimestamp(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, commands.timingPool(), 8);
         vkCmdWriteTimestamp(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, commands.timingPool(), 9);
+        vkCmdWriteTimestamp(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, commands.timingPool(), 18);
+        vkCmdWriteTimestamp(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, commands.timingPool(), 19);
     }
 
     VkImageMemoryBarrier copyBarrier{};
@@ -669,50 +675,6 @@ RenderedStillCompletion executeStillRender(RenderResources& resources, RenderCom
                 sharpenWaitMs = commands.chunkWaitMs() - waitBefore;
             }
             recordPostDemosaic(resources, commands, rendered, sourceImage, sourceView, clipStateImage, clipStateView);
-            if (rendered.linearDngReadback) {
-                resources.createLinearDngReadback(rendered);
-                const VkImage linearSrc = resources.postDemosaic().outputImage();
-                VkImageMemoryBarrier toSrc{};
-                toSrc.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-                toSrc.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-                toSrc.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-                toSrc.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-                toSrc.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-                toSrc.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                toSrc.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                toSrc.image = linearSrc;
-                toSrc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-                vkCmdPipelineBarrier(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                     VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &toSrc);
-                VkBufferImageCopy lbc{};
-                lbc.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-                lbc.imageExtent = {rendered.width, rendered.height, 1};
-                vkCmdCopyImageToBuffer(commands.command(), linearSrc, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                       resources.linearDngReadbackBuffer(), 1, &lbc);
-                if (rendered.linearDngOnly) {
-                    VkMemoryBarrier hostRead{};
-                    hostRead.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-                    hostRead.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-                    hostRead.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-                    vkCmdPipelineBarrier(commands.command(), VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                         VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &hostRead, 0, nullptr, 0, nullptr);
-                    commands.finish(rendered.requestId);
-                    resources.invalidateReadback();
-                    done.pixelBytes = resources.linearDngPixelBytes();
-                    resources.releaseCompletedProcessing();
-                    done.success = true;
-                    done.totalMs = std::chrono::duration<double, std::milli>(
-                        std::chrono::steady_clock::now() - t0).count();
-                    return done;
-                }
-                VkImageMemoryBarrier toGen = toSrc;
-                toGen.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-                toGen.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-                toGen.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-                toGen.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-                vkCmdPipelineBarrier(commands.command(), VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &toGen);
-            }
             if (rendered.dcpProfile) {
                 resources.dcpStage().record(commands.command(), rendered.dcpProfile, rendered.sensorToLinearSrgb,
                     rendered.dcpWeight1, rendered.width, rendered.height,
@@ -731,7 +693,7 @@ RenderedStillCompletion executeStillRender(RenderResources& resources, RenderCom
                 recordLocalTone(resources, commands, rendered, emit);
         } else if (commands.timingPool()) {
             // Skipped stages still own valid adjacent zero-duration timestamp pairs.
-            for (uint32_t i : {0u,1u,2u,3u,4u,5u,10u,11u,12u,13u,14u,15u,16u,17u})
+            for (uint32_t i : {0u,1u,2u,3u,4u,5u,10u,11u,12u,13u,14u,15u,16u,17u,18u,19u})
                 vkCmdWriteTimestamp(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, commands.timingPool(), i);
         }
         // Every post-demosaic submission has completed (each chunk waits on its

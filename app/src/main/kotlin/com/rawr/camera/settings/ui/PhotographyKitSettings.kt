@@ -33,7 +33,8 @@ internal fun PhotographyKitSettings() {
             DropdownChoiceRow(
                 title = "Dial",
                 selected = GripSettings.dial,
-                values = GripSettings.Dial.entries,
+                // Tele zoom: only where the tele's optics move (the 17 Ultra).
+                values = GripSettings.Dial.entries.filter { com.rawr.camera.model.DeviceSupport.isXiaomi17Ultra || it != GripSettings.Dial.TeleZoom || it == GripSettings.dial },
                 label = { it.label },
                 supportingText = "One step per click, right goes up. Shutter and ISO lock that axis, as editing it on screen does."
             ) { GripSettings.setDial(context, it) }
@@ -41,7 +42,8 @@ internal fun PhotographyKitSettings() {
             DropdownChoiceRow(
                 title = "Zoom lever",
                 selected = GripSettings.lever,
-                values = GripSettings.Lever.entries,
+                values = GripSettings.Lever.entries.filter { com.rawr.camera.model.DeviceSupport.isXiaomi17Ultra || it == GripSettings.lever ||
+                    (it != GripSettings.Lever.LensesAndZoom && it != GripSettings.Lever.ZoomOnly) },
                 label = { it.label },
                 supportingText = "Zoom like the stock camera: held, it zooms smoothly from 0.6x up, changing lens on the " +
                     "way (the picture jumps a little there) and moving the tele's optics from 75 to 100 mm, then " +

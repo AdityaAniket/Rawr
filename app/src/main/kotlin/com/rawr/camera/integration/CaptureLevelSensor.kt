@@ -35,7 +35,8 @@ class CaptureLevelSensor(
         if (!active) {
             listener?.let { context.getSystemService(SensorManager::class.java)?.unregisterListener(it) }
             listener = null
-            tracker.reset()
+            // Rawr 17U fork: the tracker runs on SensorThread; reset it there, after any event still in flight.
+            SensorThread.handler.post { tracker.reset() }
             latest.set(null)
             return
         }
@@ -51,7 +52,8 @@ class CaptureLevelSensor(
 
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
         }
-        if (manager.registerListener(next, sensor, SensorManager.SENSOR_DELAY_GAME)) listener = next
+        // Rawr 17U fork: delivered on SensorThread instead of the main thread.
+        if (manager.registerListener(next, sensor, SensorManager.SENSOR_DELAY_GAME, SensorThread.handler)) listener = next
     }
 
     /** The newest attitude, or null when the sensor is off or has gone quiet. */

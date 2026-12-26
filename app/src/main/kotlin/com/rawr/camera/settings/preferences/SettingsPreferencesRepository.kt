@@ -221,7 +221,7 @@ class SettingsPreferencesRepository(context: Context, private val defaults: Sett
                                     outputColorSpaceId = "output.srgb",
                                     transferFunctionId = "transfer.srgb",
                                     jpegQuality = values.imageTone.jpegQuality.takeIf { it in 95f..100f } ?: 98f,
-                                    jpegChromaSubsamplingId = "png.444_16"
+                                    jpegChromaSubsamplingId = "jpeg.420"
                                 )
                         )
                     }
@@ -535,7 +535,7 @@ class SettingsPreferencesRepository(context: Context, private val defaults: Sett
             jpegEnabled = p[Keys.jpegEnabled] ?: d.jpegEnabled,
             dngEnabled = (p[Keys.dngEnabled] ?: true) || p[Keys.jpegEnabled] == false,
             dngCompressionId =
-                p[Keys.dngCompressionId]?.takeIf { it == "dng.linear16" || it == "dng.uncompressed" || it == "dng.lossless" }
+                p[Keys.dngCompressionId]?.takeIf { it == "dng.uncompressed" || it == "dng.lossless" }
                     ?: d.dngCompressionId,
             saveBaseDng = p[Keys.saveBaseDng] ?: true,
             shutterSound = p[Keys.shutterSound] ?: d.shutterSound,
@@ -735,6 +735,7 @@ class SettingsPreferencesRepository(context: Context, private val defaults: Sett
             videoHighlightCompression = (p[Keys.videoHighlightCompression] ?: p[Keys.highlightCompression] ?: d.videoHighlightCompression).coerceIn(0f, 300f),
             ultraHdrEnabled = p[Keys.ultraHdr] ?: d.ultraHdrEnabled,
             aePriorityDisabled = p[Keys.aePriorityDisabled] ?: d.aePriorityDisabled,
+            faceDetectionEnabled = p[Keys.faceDetection] ?: d.faceDetectionEnabled,
             rawrAe = RawrAeSettings(
                 enabled = p[Keys.rawrAeEnabled] ?: d.rawrAe.enabled,
                 nightLook = enumOrDefault(p[Keys.rawrAeNightLook], d.rawrAe.nightLook),
@@ -1010,6 +1011,7 @@ class SettingsPreferencesRepository(context: Context, private val defaults: Sett
         p[Keys.videoHighlightCompression] = v.videoHighlightCompression
         p[Keys.ultraHdr] = v.ultraHdrEnabled
         p[Keys.aePriorityDisabled] = v.aePriorityDisabled
+        p[Keys.faceDetection] = v.faceDetectionEnabled
         p[Keys.rawrAeEnabled] = v.rawrAe.enabled
         p[Keys.rawrAeNightLook] = v.rawrAe.nightLook.name
         p[Keys.rawrAeMaxShutterNs] = v.rawrAe.maxShutterNs
@@ -1118,6 +1120,8 @@ class SettingsPreferencesRepository(context: Context, private val defaults: Sett
         put("film", l.filmSimEnabled)
         put("filmLook", FilmSimCodec.encodeLook(l.filmSimLook))
         l.selectedFilmPresetId?.let { put("filmPreset", it) }
+        l.look?.let { put("look", it.toJson()) }
+        l.activeLookId?.let { put("activeLook", it) }
     }
 
     private fun decodeLensLook(o: org.json.JSONObject): LensLook {
@@ -1132,7 +1136,9 @@ class SettingsPreferencesRepository(context: Context, private val defaults: Sett
             selectedAgxLookId = o.optString("agxLook").takeIf { it.isNotBlank() },
             filmSimEnabled = o.optBoolean("film", d.filmSimEnabled),
             filmSimLook = FilmSimCodec.decodeLook(o.optString("filmLook").takeIf { it.isNotBlank() }) ?: d.filmSimLook,
-            selectedFilmPresetId = o.optString("filmPreset").takeIf { it.isNotBlank() }
+            selectedFilmPresetId = o.optString("filmPreset").takeIf { it.isNotBlank() },
+            look = o.optJSONObject("look")?.let { com.rawr.camera.settings.model.LookSettings.fromJson(it) },
+            activeLookId = o.optString("activeLook").takeIf { it.isNotBlank() }
         )
     }
 
@@ -1440,6 +1446,7 @@ class SettingsPreferencesRepository(context: Context, private val defaults: Sett
         val highlightCompression = floatPreferencesKey("capture_highlight_compression")
         val ultraHdr = booleanPreferencesKey("capture_ultra_hdr_enabled")
         val aePriorityDisabled = booleanPreferencesKey("capture_ae_priority_disabled")
+        val faceDetection = booleanPreferencesKey("capture_face_detection_enabled")
         val rawrAeEnabled = booleanPreferencesKey("capture_rawr_ae_enabled")
         val rawrAeNightLook = stringPreferencesKey("capture_rawr_ae_night_look")
         val rawrAeMaxShutter = stringPreferencesKey("capture_rawr_ae_max_shutter")

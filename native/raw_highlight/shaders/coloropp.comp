@@ -113,6 +113,17 @@ void main() {
 #else
         if (hit[c]) value[c] = max(max(original[c], 0.0) * p.wb[c], reference[c]) / p.wb[c];
 #endif
+    // Rawr 17U fork: where red and green both clipped, each opposed mean is held down by the other's clip level, so a
+    // white lamp in a warm room (gains 1.4 / 1 / 2.7) came out blue: 1.5 / 1.6 / 2.3 on the photo of Dec 23 19:38, plain to
+    // see on an HDR display. Both are at least their clip level; they now follow blue up to neutral, never past it. A
+    // warm light (blue lowest) and anything with red or green unclipped stay as they were.
+    if (hit.r && hit.g) {
+#if RAWR_COLOROPP_POST_WB
+        value.rg = max(value.rg, vec2(value.b));
+#else
+        value.rg = max(value.rg, vec2(value.b * p.wb.b) / p.wb.rg);
+#endif
+    }
 #if RAWR_COLOROPP_FUSED_WB
     storeWhiteBalanced(xy, vec3(roundHalf(value.r), roundHalf(value.g), roundHalf(value.b)), original.a);
 #else

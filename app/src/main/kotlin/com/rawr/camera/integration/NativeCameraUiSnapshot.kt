@@ -112,7 +112,11 @@ internal data class NativeCameraUiSnapshot(
 
     companion object {
         fun parse(text: String): NativeCameraUiSnapshot? = runCatching {
-            val j = JSONObject(text)
+            // Rawr 17U fork: the profile's lens list comes in every 100 ms snapshot but almost never changes. It is
+            // cut out before org.json parses the rest and parsed only when its text changes, so the list (and the
+            // lens bar built from it) keeps the same instance between snapshots.
+            val (body, lensesText) = splitProfileLenses(text)
+            val j = JSONObject(body)
             val generation = j.optLong("generation", 0L)
             val cameraId = j.optString("cameraId", "")
             val lensId = j.optString("lensId", "")
@@ -218,7 +222,7 @@ internal data class NativeCameraUiSnapshot(
                 lensUnavailable = j.optBoolean("lensUnavailable", false),
                 profileError = j.optString("profileError", ""),
                 cameraProfileId = j.optString("cameraProfile"),
-                profileLenses = buildList {
+                profileLenses = lensesText?.let(::cachedProfileLenses) ?: buildList {
                     val lenses = j.optJSONArray("profileLenses") ?: return@buildList
                     for (index in 0 until lenses.length()) {
                         val lens = lenses.optJSONObject(index) ?: continue
@@ -238,6 +242,59 @@ internal data class NativeCameraUiSnapshot(
                 }
             )
         }.getOrNull()
+
+        private const val PROFILE_LENSES_KEY = "\"profileLenses\":["
+        @Volatile private var lastLensesText: String? = null
+        @Volatile private var lastLenses: List<LensCapability> = emptyList()
+
+        /** The snapshot without its "profileLenses" array (left as []), and that array's text; null when absent. */
+        internal fun splitProfileLenses(text: String): Pair<String, String?> {
+            val keyAt = text.indexOf(PROFILE_LENSES_KEY)
+            if (keyAt < 0) return text to null
+            val open = keyAt + PROFILE_LENSES_KEY.length - 1
+            var depth = 0
+            var inString = false
+            var i = open
+            while (i < text.length) {
+                val c = text[i]
+                if (inString) {
+                    if (c == '\\') i++ else if (c == '"') inString = false
+                } else when (c) {
+                    '"' -> inString = true
+                    '[' -> depth++
+                    ']' -> if (--depth == 0) {
+                        return (text.substring(0, open) + "[]" + text.substring(i + 1)) to text.substring(open, i + 1)
+                    }
+                }
+                i++
+            }
+            return text to null
+        }
+
+        private fun cachedProfileLenses(lensesText: String): List<LensCapability> {
+            if (lensesText == lastLensesText) return lastLenses
+            val lenses = org.json.JSONArray(lensesText)
+            val parsed = buildList {
+                for (index in 0 until lenses.length()) {
+                    val lens = lenses.optJSONObject(index) ?: continue
+                    val id = lens.optString("id", "")
+                    if (id.isNotBlank()) {
+                        add(
+                            LensCapability(
+                                id = id,
+                                displayName = lens.optString("label").ifBlank { id },
+                                cameraId = lens.optString("cameraId"),
+                                physicalCameraId = lens.optString("physicalCameraId"),
+                                group = lens.optString("group")
+                            )
+                        )
+                    }
+                }
+            }
+            lastLenses = parsed
+            lastLensesText = lensesText
+            return parsed
+        }
 
         /**
          * Parses the face-detections snapshot ([[x,y,w,h,score],...],

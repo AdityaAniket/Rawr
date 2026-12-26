@@ -204,4 +204,25 @@ class LookLibraryTest {
         assertEquals(LookReference.MAX, LookReference.tidy((0 until 40).map { LookReference("u$it", "n") }).size)
         assertTrue(com.rawr.camera.settings.preferences.SettingsBackupStore.isDeviceLocal("rextone_references_v1"))
     }
+
+    /** Rawr 17U fork: RAWR 17U LUMA, on the 17 Ultra only. */
+    @Test
+    fun rawr17UIsNtrlThatFollowsTheLight() {
+        assertEquals(LookSettings(), BuiltInLooks.Rawr17U.look.copy(daylight = false))
+        assertEquals(listOf("RAWR NTRL", "RAWR 17U LUMA", "AgX RAWR"), BuiltInLooks.forPhone(true).map { it.name })
+        assertEquals(listOf("RAWR NTRL", "AgX RAWR"), BuiltInLooks.forPhone(false).map { it.name })
+        assertTrue(LookSettings.fromJson(BuiltInLooks.Rawr17U.look.toJson()).daylight)
+        assertFalse(LookSettings.fromJson(LookSettings().toJson()).daylight)
+    }
+
+    @Test
+    fun aListFromBeforeRawr17UGetsItBesideNtrl() {
+        val mine = SavedLook("a", "Mine", soft)
+        val read = listOf(mine, BuiltInLooks.Ntrl, BuiltInLooks.AgxRawr)
+        val placed = LookLibrary.placedAfterNtrl(read + BuiltInLooks.Rawr17U, read)
+        assertEquals(listOf("a", BuiltInLooks.NTRL_ID, BuiltInLooks.RAWR_17U_ID, BuiltInLooks.AGX_RAWR_ID), placed.map { it.id })
+        // Once in the saved list it stays where the user put it.
+        val moved = listOf(BuiltInLooks.Rawr17U) + read
+        assertEquals(moved, LookLibrary.placedAfterNtrl(moved, moved))
+    }
 }

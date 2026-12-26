@@ -72,8 +72,8 @@ rawrcam_module(diagnostics_logging
   DEPENDS color metadata
   SOURCES
     diagnostics/logging/DiagnosticSink.cpp
-    diagnostics/logging/RuntimeTraceRecorder.cpp
     diagnostics/logging/InAppLogBuffer.cpp
+    diagnostics/logging/RuntimeTraceRecorder.cpp
     diagnostics/logging/FrameAuditWriter.cpp
 )
 

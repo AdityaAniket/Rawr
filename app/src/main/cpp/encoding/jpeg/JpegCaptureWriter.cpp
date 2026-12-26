@@ -8,7 +8,6 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/system_properties.h>
-#include <spng.h>
 #include <turbojpeg.h>
 
 #include "StripJpegEncoder.h"
@@ -17,7 +16,6 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
-#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <sstream>
@@ -97,38 +95,16 @@ std::vector<unsigned char> buildXmp(const std::string& description,
 constexpr int kGainMapSubsampling = TJSAMP_420;
 int tjSubsampling(ChromaSubsampling s) {
     switch (s) {
+        case ChromaSubsampling::Png444:
+        case ChromaSubsampling::Png444_16:
         case ChromaSubsampling::Yuv444:
             return TJSAMP_444;
         case ChromaSubsampling::Yuv422:
             return TJSAMP_422;
         case ChromaSubsampling::Yuv420:
             return TJSAMP_420;
-        case ChromaSubsampling::Png444:
-        case ChromaSubsampling::Png444_16:
-            return TJSAMP_444;
     }
     return TJSAMP_420;
-}
-
-inline float halfToFloat(std::uint16_t h) noexcept {
-    const std::uint32_t sign = static_cast<std::uint32_t>(h & 0x8000u) << 16;
-    const std::uint32_t exp = (h >> 10) & 0x1Fu;
-    const std::uint32_t mant = h & 0x03FFu;
-    std::uint32_t f = 0;
-    if (exp == 0) {
-        if (mant != 0) {
-            float v = static_cast<float>(mant) * (1.0f / 16777216.0f);
-            return (h & 0x8000u) ? -v : v;
-        }
-        f = sign;
-    } else if (exp == 31u) {
-        f = sign | 0x7F800000u | (mant << 13);
-    } else {
-        f = sign | ((exp + 112u) << 23) | (mant << 13);
-    }
-    float out = 0.0f;
-    std::memcpy(&out, &f, sizeof(out));
-    return out;
 }
 
 inline const std::uint16_t* halfToUnorm16Lut() noexcept {
@@ -147,6 +123,7 @@ inline const std::uint16_t* halfToUnorm16Lut() noexcept {
 inline bool isPngSubsampling(ChromaSubsampling s) noexcept {
     return s == ChromaSubsampling::Png444 || s == ChromaSubsampling::Png444_16;
 }
+
 }  // namespace
 
 JpegCaptureWriter::~JpegCaptureWriter() { reset(); }
@@ -169,8 +146,8 @@ const std::vector<unsigned char>& iccFor(const JpegCaptureContext& context) {
      params.hdrCapacityMinLog2 = context.ultraHdr.hdrCapacityMinLog2;
      params.hdrCapacityMaxLog2 = context.ultraHdr.hdrCapacityMaxLog2;
      params.multiChannel = context.ultraHdr.multiChannelMap;
-    params.iccApp2 = iccFor(context).data();
-    params.iccApp2Size = iccFor(context).size();
+     params.iccApp2 = iccFor(context).data();
+     params.iccApp2Size = iccFor(context).size();
     gainmap::UltrahdrMuxResult result = gainmap::UltrahdrMux::assembleParts(
         baseJpeg, baseSize, mapJpeg, mapSize, exif.empty() ? nullptr : exif.data(), exif.size(), params, out);
     if (!result.ok) {
@@ -265,7 +242,7 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
     const std::uint64_t required = static_cast<std::uint64_t>(width) * height * 4u;
     const bool is16Bit = (context.subsampling == ChromaSubsampling::Png444_16 && rgbaBytes == static_cast<std::size_t>(required * 2u));
     if (required > std::numeric_limits<std::size_t>::max() ||
-        (!is16Bit && rgbaBytes != static_cast<std::size_t>(required))) {
+        (rgbaBytes != static_cast<std::size_t>(required) && !is16Bit)) {
         __android_log_print(ANDROID_LOG_WARN, "RawrCamNative", "JPEG_WRITER_REJECTED requestId=%llu size_mismatch",
                             (unsigned long long)requestId);
         return false;
@@ -285,16 +262,7 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
     if (context.aspectNum && context.aspectDen) {
         const auto crop = aspectCrop(width, height, context.aspectNum, context.aspectDen);
         if (crop.width != width || crop.height != height) {
-            if (is16Bit) {
-                const std::size_t bpp = 8u;
-                aspectPixels.resize(static_cast<std::size_t>(crop.width) * crop.height * bpp);
-                for (std::uint32_t row = 0; row < crop.height; ++row) {
-                    const unsigned char* srcRow = pixels + (static_cast<std::size_t>(crop.y + row) * width + crop.x) * bpp;
-                    std::memcpy(aspectPixels.data() + static_cast<std::size_t>(row) * crop.width * bpp, srcRow, static_cast<std::size_t>(crop.width) * bpp);
-                }
-            } else {
-                aspectPixels = cropPlanes(pixels, width, height, 1, crop);
-            }
+            aspectPixels = cropPlanes(pixels, width, height, 1, crop);
             __android_log_print(ANDROID_LOG_INFO, "RawrCamNative",
                                 "JPEG_ASPECT_CROP requestId=%llu aspect=%u:%u %ux%u -> %ux%u",
                                 (unsigned long long)requestId, context.aspectNum, context.aspectDen, width, height,
@@ -304,7 +272,7 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
             height = crop.height;
         }
     }
-    if (!is16Bit && context.digitalZoom > 1.001f) {
+    if (context.digitalZoom > 1.001f) {
         // Rawr 17U fork: digital zoom - the centre window, scaled back to the size the aspect left (GCam style).
         const auto crop = zoomCrop(width, height, context.digitalZoom);
         const auto window = cropPlanes(pixels, width, height, 1, crop);
@@ -316,7 +284,7 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
                             height);
     }
     try {
-        worker_ = std::thread([this, requestId, pixels, width, height, is16Bit, aspectPixels = std::move(aspectPixels),
+        worker_ = std::thread([this, requestId, pixels, width, height, aspectPixels = std::move(aspectPixels),
                                context = std::move(context)]() mutable {
             // Background priority: file encoding must never preempt camera or
             // preview threads, especially on throttled silicon.
@@ -408,30 +376,7 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
                 }
                 std::free(pngBuf);
                 if (pngCtx) spng_ctx_free(pngCtx);
-                if (done.error.empty()) {
-                    const auto fs0 = std::chrono::steady_clock::now();
-                    if (::fsync(fd) != 0) done.error = "fsync failed: " + std::string(std::strerror(errno));
-                    done.fsyncMs = std::chrono::duration<double, std::milli>(
-                                       std::chrono::steady_clock::now() - fs0).count();
-                }
-                struct stat st{};
-                if (done.error.empty() && ::fstat(fd, &st) == 0 && st.st_size > 0) {
-                    done.fileBytes = static_cast<std::uint64_t>(st.st_size);
-                }
-                if (::close(context.outputFd.release()) != 0 && done.error.empty())
-                    done.error = "close failed: " + std::string(std::strerror(errno));
-                done.success = done.error.empty();
-                if (!done.success) {
-                    __android_log_print(ANDROID_LOG_ERROR, "RawrCamNative", "PNG_ENCODE_FAIL requestId=%llu err=%s",
-                                        (unsigned long long)requestId, done.error.c_str());
-                }
-                diagnostics::RuntimeTraceRecorder::instance().record(diagnostics::RuntimeTraceStage::JpegEncodeEnd, 0,
-                                                                     requestId, -1, 0, 0, done.success ? 1u : 0u);
-                std::lock_guard<std::mutex> lock(mutex_);
-                completion_ = std::move(done);
-                busy_ = false;
-                return;
-            }
+            } else {
             tjhandle handle = tj3Init(TJINIT_COMPRESS);
             unsigned char* jpegBuf = nullptr;
             std::size_t jpegSize = 0;
@@ -505,7 +450,9 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
                 }
             } catch (const std::exception& error) {
                 done.error = error.what();
-            } catch (...) {
+            }
+            }
+ catch (...) {
                 done.error = "jpeg_encoding_failed";
             }
             if (jpegBuf) tj3Free(jpegBuf);
@@ -582,45 +529,50 @@ bool JpegCaptureWriter::startUltraHdr(std::uint64_t requestId, const void* rgba8
     joinWorker();
     const auto* pixels = static_cast<const unsigned char*>(rgba8);
     const auto* mapPixels = static_cast<const unsigned char*>(mapRgba8);
+    const bool mapHasChromaticityPlane = mapBytes == mapRequired * 2u;
     const bool hasCaptureColor =
-        context.fittedGainMap ? context.fittedGainMap->captureColor : mapBytes == mapRequired * 2u;
+        context.fittedGainMap ? context.fittedGainMap->captureColor : mapHasChromaticityPlane;
     const int mapQuality = hasCaptureColor ? 95 : std::clamp(context.ultraHdr.gainmapQuality, 1, 100);
     std::vector<unsigned char> aspectPixels, aspectMap;
-    if (context.aspectNum && context.aspectDen) {
-        const auto crop = aspectCrop(width, height, context.aspectNum, context.aspectDen);
-        if (crop.width != width || crop.height != height) {
-            const auto mapCrop = scaledCrop(crop, width, height, mapWidth, mapHeight);
-            aspectPixels = cropPlanes(pixels, width, height, 1, crop);
-            aspectMap = cropPlanes(mapPixels, mapWidth, mapHeight, hasCaptureColor ? 2u : 1u, mapCrop);
-            __android_log_print(ANDROID_LOG_INFO, "RawrCamNative",
-                                "JPEG_ASPECT_CROP requestId=%llu aspect=%u:%u %ux%u -> %ux%u map %ux%u -> %ux%u",
-                                (unsigned long long)requestId, context.aspectNum, context.aspectDen, width, height,
-                                crop.width, crop.height, mapWidth, mapHeight, mapCrop.width, mapCrop.height);
-            pixels = aspectPixels.data();
-            width = crop.width;
-            height = crop.height;
-            mapPixels = aspectMap.data();
-            mapWidth = mapCrop.width;
-            mapHeight = mapCrop.height;
-        }
-    }
-    if (context.digitalZoom > 1.001f) {
-        // Rawr 17U fork: digital zoom, the image and its gain map alike (see the SDR path).
-        const std::uint32_t mapPlanes = hasCaptureColor ? 2u : 1u;
-        const auto crop = zoomCrop(width, height, context.digitalZoom);
-        const auto mapCrop = scaledCrop(crop, width, height, mapWidth, mapHeight);
-        const auto window = cropPlanes(pixels, width, height, 1, crop);
-        aspectPixels = resizePlanes(window.data(), crop.width, crop.height, 1, width, height);
-        pixels = aspectPixels.data();
-        const auto mapWindow = cropPlanes(mapPixels, mapWidth, mapHeight, mapPlanes, mapCrop);
-        aspectMap = resizePlanes(mapWindow.data(), mapCrop.width, mapCrop.height, mapPlanes, mapWidth, mapHeight);
-        mapPixels = aspectMap.data();
-        context.digitalZoomRatio = std::array<std::uint32_t, 2>{std::uint32_t(std::lround(context.digitalZoom * 100.0f)), 100u};
-        __android_log_print(ANDROID_LOG_INFO, "RawrCamNative", "JPEG_DIGITAL_ZOOM requestId=%llu zoom=%.2f %ux%u of %ux%u hdr",
-                            (unsigned long long)requestId, double(context.digitalZoom), crop.width, crop.height, width,
-                            height);
-    }
+    // The crop copies the image (hundreds of MB at 200 MP): an allocation failure must release the writer.
     try {
+        if (context.aspectNum && context.aspectDen) {
+            const auto crop = aspectCrop(width, height, context.aspectNum, context.aspectDen);
+            if (crop.width != width || crop.height != height) {
+                const auto mapCrop = scaledCrop(crop, width, height, mapWidth, mapHeight);
+                aspectPixels = cropPlanes(pixels, width, height, 1, crop);
+                // GPU-fitted capture-colour maps arrive as one fitted plane:
+                // the chromaticity plane was already folded into the remap.
+                aspectMap = cropPlanes(mapPixels, mapWidth, mapHeight, mapHasChromaticityPlane ? 2u : 1u, mapCrop);
+                __android_log_print(ANDROID_LOG_INFO, "RawrCamNative",
+                                    "JPEG_ASPECT_CROP requestId=%llu aspect=%u:%u %ux%u -> %ux%u map %ux%u -> %ux%u",
+                                    (unsigned long long)requestId, context.aspectNum, context.aspectDen, width, height,
+                                    crop.width, crop.height, mapWidth, mapHeight, mapCrop.width, mapCrop.height);
+                pixels = aspectPixels.data();
+                width = crop.width;
+                height = crop.height;
+                mapPixels = aspectMap.data();
+                mapWidth = mapCrop.width;
+                mapHeight = mapCrop.height;
+            }
+        }
+        if (context.digitalZoom > 1.001f) {
+            // Rawr 17U fork: digital zoom, the image and its gain map alike (see the SDR path).
+            // From Ed's #236: a GPU-fitted capture-colour map is one plane, so count the planes the map really has.
+            const std::uint32_t mapPlanes = mapHasChromaticityPlane ? 2u : 1u;
+            const auto crop = zoomCrop(width, height, context.digitalZoom);
+            const auto mapCrop = scaledCrop(crop, width, height, mapWidth, mapHeight);
+            const auto window = cropPlanes(pixels, width, height, 1, crop);
+            aspectPixels = resizePlanes(window.data(), crop.width, crop.height, 1, width, height);
+            pixels = aspectPixels.data();
+            const auto mapWindow = cropPlanes(mapPixels, mapWidth, mapHeight, mapPlanes, mapCrop);
+            aspectMap = resizePlanes(mapWindow.data(), mapCrop.width, mapCrop.height, mapPlanes, mapWidth, mapHeight);
+            mapPixels = aspectMap.data();
+            context.digitalZoomRatio = std::array<std::uint32_t, 2>{std::uint32_t(std::lround(context.digitalZoom * 100.0f)), 100u};
+            __android_log_print(ANDROID_LOG_INFO, "RawrCamNative", "JPEG_DIGITAL_ZOOM requestId=%llu zoom=%.2f %ux%u of %ux%u hdr",
+                                (unsigned long long)requestId, double(context.digitalZoom), crop.width, crop.height, width,
+                                height);
+        }
         worker_ = std::thread([this, requestId, pixels, width, height, mapPixels, mapWidth, mapHeight, mapQuality,
                                hasCaptureColor, aspectPixels = std::move(aspectPixels),
                                aspectMap = std::move(aspectMap), context = std::move(context)]() mutable {
@@ -717,7 +669,10 @@ bool JpegCaptureWriter::startUltraHdr(std::uint64_t requestId, const void* rgba8
                                          "JPEG_UHDR_FIT requestId=%llu fit=%d max=%.2f base=%.2f/%.2f fitMs=%.1f mapPx=%ux%u color=%d range=%.2f/%.2f backend=%s",
                                          (unsigned long long)requestId, didFit ? 1 : 0, fittedMax,
                                          context.ultraHdr.baseShare, context.ultraHdr.baseExponent,
-                                         std::chrono::duration<double, std::milli>(fitT1 - fitT0).count(), mapWidth,
+                                         context.fittedGainMap
+                                             ? context.gainmapFitMs
+                                             : std::chrono::duration<double, std::milli>(fitT1 - fitT0).count(),
+                                         mapWidth,
                                          mapHeight, colorRestored ? 1 : 0, context.ultraHdr.gainMapMinLog2,
                                          context.ultraHdr.gainMapMaxLog2, context.fittedGainMap ? "gpu" : "cpu");
                      if (!encodeParallel(mapEncodePixels, mapWidth, mapHeight, mapQuality, kGainMapSubsampling, requestId,

@@ -666,18 +666,27 @@ object PhotoFrames {
             val destination = target ?: uri
             resolver.openOutputStream(destination, "wt")?.use { out ->
                 java.io.DataInputStream(temp.inputStream().buffered(1 shl 16)).use { input ->
-                    val head = ByteArray(12)
-                    input.readFully(head)
-                    check(head[0] == 0xFF.toByte() && head[1] == 0xD8.toByte()) { "Not a JPEG" }
-                    out.write(head, 0, 2)
+                    check(input.readUnsignedShort() == 0xFFD8) { "Not a JPEG" }
+                    out.write(0xFF); out.write(0xD8)
                     if (details != null) out.write(details)
-                    val ownExif = head[2] == 0xFF.toByte() && head[3] == 0xE1.toByte() && String(head, 6, 4, Charsets.US_ASCII) == "Exif"
-                    if (ownExif && details != null) {
-                        // The encoder's own (empty) EXIF block gives way to the photo's.
-                        val length = ((head[4].toInt() and 0xFF) shl 8) or (head[5].toInt() and 0xFF)
-                        check(input.skipBytes(length - 8) == length - 8) { "Short JPEG" }
-                    } else {
-                        out.write(head, 2, 10)
+                    // The encoder's own (empty, big-endian) EXIF block gives way to the photo's, wherever it sits among
+                    // the leading APP segments: Android writes it after a JFIF block, and with both in the file the
+                    // gallery read our values in the other byte order (23 mm shown as 5888 mm, ISO 50 as 12800).
+                    while (true) {
+                        val marker = input.readUnsignedShort()
+                        if (marker !in 0xFFE0..0xFFEF) {
+                            out.write(marker shr 8); out.write(marker)
+                            break
+                        }
+                        val length = input.readUnsignedShort()
+                        check(length >= 2) { "Bad JPEG segment" }
+                        val body = ByteArray(length - 2)
+                        input.readFully(body)
+                        val encoderExif = marker == 0xFFE1 && body.size >= 6 && String(body, 0, 4, Charsets.US_ASCII) == "Exif"
+                        if (encoderExif && details != null) continue
+                        out.write(marker shr 8); out.write(marker)
+                        out.write(length shr 8); out.write(length)
+                        out.write(body)
                     }
                     input.copyTo(out, 1 shl 16)
                 }

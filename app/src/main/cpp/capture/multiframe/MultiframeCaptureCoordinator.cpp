@@ -16,6 +16,8 @@
 namespace rawrcam::capture::multiframe {
 namespace {
 constexpr const char* kTag = "RawrCamNative";
+// Keep a 128-frame ZSL ring buffer so 100-frame merges plus 5 Rexture long frames
+// and in-flight preview slots never starve the realtime pipeline.
 constexpr std::size_t kMultiframeRingFrames = 128u;
 // The ring is uncompressed RAW16 on the GPU. Its byte budget is the footprint
 // tuned on a 12.5 MP sensor; larger sensors get fewer frames, never more memory.
@@ -43,16 +45,28 @@ MultiframeCaptureCoordinator::~MultiframeCaptureCoordinator() { shutdown(); }
 void MultiframeCaptureCoordinator::recordFrame(VkCommandBuffer command, VkImage rawCopy, uint64_t timestampNs,
                                                const metadata::FrameMetadataSnapshot& metadata,
                                                const color::FrameColorTransform& color) {
+    if (suspendedForRecording()) return;
     if (multiframeFrameRing_) multiframeFrameRing_->observeSubmit(command, rawCopy, timestampNs, metadata, color);
 }
 void MultiframeCaptureCoordinator::recordFrameFromBuffer(VkCommandBuffer command, VkBuffer rawBuffer,
                                                          uint32_t rowLengthPixels, uint64_t timestampNs,
                                                          const metadata::FrameMetadataSnapshot& metadata,
                                                          const color::FrameColorTransform& color) {
+    if (suspendedForRecording()) return;
     if (multiframeFrameRing_)
         multiframeFrameRing_->observeSubmitFromBuffer(command, rawBuffer, rowLengthPixels, timestampNs, metadata, color);
 }
+bool MultiframeCaptureCoordinator::suspendedForRecording() {
+    if (!suspended_) return false;
+    // A merge still running would be waited for: later then.
+    if ((recordingProbe_ && recordingProbe_()) || multiframeWorkActive()) return true;
+    suspended_ = false;
+    LOGI("MULTIFRAME_RESUMED raw=%ux%u reason=recording_over", config_.rawWidth, config_.rawHeight);
+    configure(config_.rawWidth, config_.rawHeight, config_.cfa);
+    return false;
+}
 void MultiframeCaptureCoordinator::configureFullSize(uint32_t width, uint32_t height, uint32_t cfa) {
+    suspended_ = false;
     config_ = {width, height, cfa};
     configured_ = true;
     fullSizeOnly_ = true;
@@ -64,6 +78,16 @@ void MultiframeCaptureCoordinator::configureFullSize(uint32_t width, uint32_t he
     mfsrService_->configure(config_, experimentalMultiframeEnabled_);
 }
 void MultiframeCaptureCoordinator::configure(uint32_t width, uint32_t height, uint32_t cfa) {
+    if (configured_ && !fullSizeOnly_ && !fullSizeExpected_ && experimentalMultiframeEnabled_ && recordingProbe_ &&
+        recordingProbe_()) {
+        cancelPreparedMultiframeCapture();
+        abandonActiveBracket();
+        config_ = {width, height, cfa};
+        suspended_ = true;
+        LOGI("MULTIFRAME_SUSPENDED raw=%ux%u reason=lens_switch_recording", width, height);
+        return;
+    }
+    suspended_ = false;
     config_ = {width, height, cfa};
     configured_ = true;
     fullSizeOnly_ = fullSizeExpected_;
@@ -79,6 +103,7 @@ void MultiframeCaptureCoordinator::reset() noexcept {
     if (mfsrService_) mfsrService_->reset();
     resetZsl();
     configured_ = false;
+    suspended_ = false;
     fullSizeOnly_ = false;
     config_ = {};
 }
@@ -89,6 +114,7 @@ void MultiframeCaptureCoordinator::shutdown() noexcept {
 void MultiframeCaptureCoordinator::setExperimentalMultiframeEnabled(bool enabled) noexcept {
     if (experimentalMultiframeEnabled_ == enabled) return;
     experimentalMultiframeEnabled_ = enabled;
+    if (suspended_) return;  // built for the lens in use once the recording is over
     // Live multiframe owns an uncompressed RAW16 GPU ring. RZSL persistence is a
     // separate opt-in compressed path and does not keep the RAW ring alive.
     resetZsl();
@@ -110,8 +136,6 @@ void MultiframeCaptureCoordinator::initializeZslIfNeeded() noexcept {
             multiframeFrameRing_ = std::make_unique<rawrcam::capture::multiframe::MultiframeFrameRing>(
                 vulkanContext_.physicalDevice(), vulkanContext_.device(), config_.rawWidth, config_.rawHeight,
                 ringFrames);
-            LOGI("MULTIFRAME_ZSL_RING_READY frames=%zu budgetMB=%.0f", ringFrames,
-                 static_cast<double>(multiframeFrameRing_->usedBytes()) / (1024.0 * 1024.0));
             rawrcam::diagnostics::RuntimeTraceRecorder::instance().record(
                 rawrcam::diagnostics::RuntimeTraceStage::ZslRingReady, 0, 0, -1, 0, 0,
                 static_cast<uint32_t>(ringFrames), static_cast<int64_t>(multiframeFrameRing_->usedBytes()));
@@ -154,7 +178,7 @@ void MultiframeCaptureCoordinator::abandonBracket(std::uint64_t bracketRequestId
 }
 
 std::shared_ptr<BracketCollector> MultiframeCaptureCoordinator::armLongExposureBurst(std::uint32_t maxFrames) noexcept {
-    if (!experimentalMultiframeEnabled_ || !multiframeFrameRing_ || pendingMultiframeCapture_ || config_.cfa > 3u) {
+    if (suspended_ || !experimentalMultiframeEnabled_ || !multiframeFrameRing_ || pendingMultiframeCapture_ || config_.cfa > 3u) {
         LOGW("MULTIFRAME_LONG_BURST_REFUSED enabled=%d ring=%d pending=%d cfa=%u", experimentalMultiframeEnabled_ ? 1 : 0,
              multiframeFrameRing_ ? 1 : 0, pendingMultiframeCapture_ ? 1 : 0, config_.cfa);
         return nullptr;
@@ -249,7 +273,7 @@ bool MultiframeCaptureCoordinator::appendRextureLongFrame(FrozenBurst frame, std
 
 uint32_t MultiframeCaptureCoordinator::prepareExperimentalMultiframeOnShutter(uint32_t maxFrames) noexcept {
     auto& trace = rawrcam::diagnostics::RuntimeTraceRecorder::instance();
-    if (!experimentalMultiframeEnabled_ || !multiframeFrameRing_ || pendingMultiframeCapture_) {
+    if (suspended_ || !experimentalMultiframeEnabled_ || !multiframeFrameRing_ || pendingMultiframeCapture_) {
         trace.record(rawrcam::diagnostics::RuntimeTraceStage::MultiframeTrigger, 0, 0, -1, 0, 0, 1u, 0);
         return 0u;
     }

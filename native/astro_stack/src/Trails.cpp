@@ -303,6 +303,8 @@ struct TrailsStack::State {
     double lastTx = 0, lastTy = 0, lastK = 0, lastR = 0;
     // Sharpness of the recent frames.
     std::deque<float> sharpHist;
+    // Rawr 17U fork: the sharpness of the frames left out in a row (see add(): a level that holds isn't a smear).
+    std::deque<float> softRun;
     std::deque<double> zoomHist, rollHist;  // recent frames' zoom and roll (they change slowly)
     double zoomApplied = 0;            // the zoom the frames are moved by (rate-limited)
     double rollApplied = 0;            // the roll the frames are moved by (rate-limited, Dec 19)
@@ -940,7 +942,28 @@ double TrailsStack::add(const std::uint16_t* frame) {
         const float ref = median(std::move(h));
         // Last night's frames scattered ~1% around the recent median; an 8 px smear took 24% off.
         if (s.last.sharpness < c.smearRatio * ref) s.last.smeared = true;
+        // Rawr 17U fork (Paulo's run, Dec 24, 120 x 10 s): the ground went from ~1.00 to ~0.68 at frame 7 and stayed
+        // there (wind, haze on the lens, focus settling). The recent frames' level only followed used frames, so every
+        // frame after it was left out: 113 of 120, a 20 min run with 1.5 min of trails. A knock is one or two frames,
+        // each at its own level; three in a row within 10% of each other are how the run looks now: used from here on
+        // (the two before are rebuilt as any gap).
+        if (s.last.smeared) {
+            s.softRun.push_back(s.last.sharpness);
+            if (s.softRun.size() > 3) s.softRun.pop_front();
+            const auto [lo, hi] = std::minmax_element(s.softRun.begin(), s.softRun.end());
+            if (s.softRun.size() == 3 && *hi - *lo <= 0.1f * *hi) {
+                s.last.smeared = false;
+                s.sharpHist.assign(s.softRun.begin(), s.softRun.end());
+                if (s.log) {
+                    char line[120];
+                    std::snprintf(line, sizeof line, "TRAILS_LEVEL ground softer for good: %.3f -> %.3f", double(ref),
+                                  double(median(std::vector<float>(s.softRun.begin(), s.softRun.end()))));
+                    s.log(line);
+                }
+            }
+        }
     }
+    if (!s.last.smeared) s.softRun.clear();
     if (s.last.smeared) {
         ++s.dropped;
         ++s.pending;

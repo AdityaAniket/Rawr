@@ -204,12 +204,14 @@ class StillCaptureCoordinator(
                         multiframeRextureLongFrame = false,
                         multiframeTuningByLens = v.lastLensId?.let { v.multiframeTuningByLens - it } ?: v.multiframeTuningByLens,
                         multiframeTuning = t.copy(
-                            maxFrames = nightFrames.coerceIn(2, 90),
+                            maxFrames = nightFrames.coerceIn(2, 100),
                             mergeAlgorithm = if (t.mergeAlgorithm == MultiframeMergeAlgorithm.HdrPlusBracketed)
                                 MultiframeMergeAlgorithm.HdrPlusQuality else t.mergeAlgorithm,
                             // LONG (from apos-fandango's rawr-xiaomi14u): Smooth / Light trails go to his CPU stacker;
                             // daylight's short Smooth frames are handheld, lined up before averaging.
+                            // ASTRO goes to it too (Dec 25): the sky aligned on the stars.
                             stackerMerge = when (nightShot?.plan) {
+                                com.rawr.camera.night.NightPlan.Astro -> 8
                                 com.rawr.camera.night.NightPlan.Smooth -> if (nightShot?.handheld == true) 11 else 9
                                 com.rawr.camera.night.NightPlan.Trails -> 10
                                 else -> 0
@@ -244,7 +246,7 @@ class StillCaptureCoordinator(
                     current.multiframeQuadMerge && tuning.mergeAlgorithm == MultiframeMergeAlgorithm.Rexture
                 ).also { frames ->
                     check(frames >= 0) { "Full-resolution acquisition failed; no replacement capture was submitted" }
-                }.coerceAtMost(90)
+                }.coerceAtMost(100)
             } else {
                 0
             }).also { nightFrameCount = it }

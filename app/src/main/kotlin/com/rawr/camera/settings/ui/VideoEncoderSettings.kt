@@ -43,7 +43,8 @@ internal fun VideoEncoderSettings(state: SettingsUiState, dispatch: SettingsDisp
             )
             SettingDivider()
             SettingsRow(
-                "Bit depth"
+                "Bit depth",
+                supportingText = "10-bit has smoother gradients, good for skies and for grading. 8-bit plays on more devices."
             )
             if (state.values.videoLogEnabled) SettingsRow("10-bit", value = "Required by LOG")
             else CompactChoiceRow(listOf(10, 8), encoder.bitDepth, { "$it-bit" }) { set(encoder.copy(bitDepth = it)) }
@@ -102,7 +103,7 @@ internal fun VideoEncoderSettings(state: SettingsUiState, dispatch: SettingsDisp
                 ) { codecs.setApvBpp(context, it) }
             } else {
                 SettingDivider()
-                SettingsRow("Bitrate mode")
+                SettingsRow("Bitrate mode", supportingText = "CBR keeps the bitrate constant. VBR spends more on busy scenes and less on calm ones. CQ keeps the quality constant and lets the size vary.")
                 CompactChoiceRow(
                     VideoBitrateMode.entries.filter { it.wireValue in supportedModes || it == encoder.bitrateMode },
                     encoder.bitrateMode,
@@ -128,6 +129,7 @@ internal fun VideoEncoderSettings(state: SettingsUiState, dispatch: SettingsDisp
                 val frames = interval.frames(30)
                 SettingsRow(
                     "I-frame interval",
+                    supportingText = "How often a complete frame is stored. Every frame (All-I) is the easiest to edit; longer intervals make better use of the bitrate.",
                     value = if (frames <= 1) "Every frame"
                     else "${if (interval.wireValue == 1) "0.5" else "${interval.wireValue / 2}"} s · ${interval.frames(24)} / $frames frames"
                 )
@@ -183,7 +185,7 @@ internal fun VideoEncoderSettings(state: SettingsUiState, dispatch: SettingsDisp
                 set(encoder.copy(audioCodec = it))
             }
             SettingDivider()
-            SettingsRow("Source", value = encoder.audioSource.label)
+            SettingsRow("Source", supportingText = "Camcorder: tuned for video, usually stereo. Raw: no processing. Voice: tuned for speech, often mono. Mic: the phone's default.", value = encoder.audioSource.label)
             CompactChoiceRow(
                 VideoAudioSource.entries.filter {
                     it != VideoAudioSource.Unprocessed || unprocessedSupported || it == encoder.audioSource
@@ -192,7 +194,7 @@ internal fun VideoEncoderSettings(state: SettingsUiState, dispatch: SettingsDisp
                 { it.label }
             ) { set(encoder.copy(audioSource = it)) }
             SettingDivider()
-            SettingsRow("Input", value = encoder.audioRoute.label)
+            SettingsRow("Input", supportingText = "Auto lets the phone choose. Built-in is the phone's own microphone, External a connected one.", value = encoder.audioRoute.label)
             CompactChoiceRow(VideoAudioRoute.entries, encoder.audioRoute, { it.label }) {
                 set(encoder.copy(audioRoute = it))
             }
@@ -209,7 +211,7 @@ internal fun VideoEncoderSettings(state: SettingsUiState, dispatch: SettingsDisp
                 valueFormatter = { if (it.toInt() == 0) "0 dB" else "%+d dB".format(it.toInt()) }
             ) { set(encoder.copy(audioGainDb = it.toInt())) }
             SettingDivider()
-            SettingsRow("Low cut", value = if (encoder.audioLowCutHz == 0) "Off" else "${encoder.audioLowCutHz} Hz")
+            SettingsRow("Low cut", supportingText = "Cuts deep rumble below this frequency, such as wind and handling noise.", value = if (encoder.audioLowCutHz == 0) "Off" else "${encoder.audioLowCutHz} Hz")
             CompactChoiceRow(VideoEncoderConfig.AUDIO_LOW_CUT_HZ, encoder.audioLowCutHz, { if (it == 0) "Off" else "$it Hz" }) {
                 set(encoder.copy(audioLowCutHz = it))
             }

@@ -89,6 +89,25 @@ on the same five places. Not in Classic. The places are saved with the other set
 
 MEM is iG0Lka_ru's idea (Telegram); Ed built his on it (his #225).
 
+### Long press on a key
+
+A long press on most keys explains what the key does: RES, FORMAT, FPS, LOG, FILE, TIMER, TORCH, VIEW, SETUP and EDIT.
+On these it does something instead:
+
+| Key | Long press |
+|---|---|
+| **FILM**, **MULTI-F**, **STAB**, **CODEC**, **LOOK**, **DCP**, a lens | Opens its settings |
+| **DRIVE** | Opens the burst viewer |
+| **METER** | Settings > Exposure |
+| **FLASH** (photo) | Turns the torch on and off |
+| **MEM** | Goes back to the settings before |
+| **P.FRAME** | Turns the photo frame on or off |
+| **PEAKING**, **SCOPE** | Opens VIEW |
+| **ISO**, **SHUTTER**, **WB**, **AF** | Locks the value in use |
+| The last photo | Opens the Renderer |
+
+The same list is in **Settings > Display & Control > Long press on the keys**.
+
 ## 2.3 The exposure values
 
 Under the picture in Studio, or in one slim line in Minimal: **ISO**, **SHUTTER**, **EV**, **WB** and
@@ -144,6 +163,11 @@ Under each key's name is the **variant** in use: the same camera run in another 
 - **A tap on the lens in use** lists its variants over the bottom of the picture; tap one to switch.
 - **Settings > Display & Control > Tap again for the next variant** (off by default): a tap on the lens in
   use steps to its next variant instead of opening the list.
+- **Drag sideways on the lens buttons** for the **zoom dial** *(in testing)*: one arc through the lenses, the tele's optics and
+  digital zoom, 0.6x to 120x on the 17 Ultra. Drag left to zoom in; let go and it closes.
+- On the 17 Ultra, 0.6x, 1x and 3.2x in **Normal** switch without a stop *(in testing)*. The other variants still close
+  one camera and open the next, about 0.6 s. **Settings > Photo > Capture > Lens switch > Classic** brings that back for
+  all of them.
 - A press of the shutter **while the lens is still switching** waits for the new lens (up to 3 s) and then takes
   the photo, so it is not lost. That first photo is a single frame, even with MULTI-F on, because the new lens has
   no frames yet to merge; wait about a second after a switch for a merged photo.
@@ -155,7 +179,7 @@ Under each key's name is the **variant** in use: the same camera run in another 
 | **Normal** | All | The everyday mode: the sensor's binned 4:3 RAW (4096x3072, about 12 MP), fast and clean |
 | **DCG / DSG / DAG** | 1x, 3.2x / 0.6x / Front | The sensor's 14-bit dual-gain readout, with a lower top ISO. Front DAG is 16:9 |
 | **50MP** | 0.6x, 1x, 3.2x | The full 50 MP photo; the viewfinder stays binned at 30 fps. The camera does the remosaic |
-| **50MP Q** | 1x, 3.2x | *Experimental.* 50 MP from the sensor's quad RAW, remosaiced by Rawr instead of the camera |
+| **50MP Q** | 1x, 3.2x | *Experimental.* 50 MP from the sensor's quad RAW, remosaiced by Rawr instead of the camera. For fine detail in sunlight, the plain 1x 50MP keeps a little more |
 | **50>25** | 1x | The 50 MP photo resampled to 25 MP: faster merges, half-size DNGs |
 | **200>50 / 200>25** | 3.2x | The tele's 200 MP frames merged (up to 6) into a 50 MP or 25 MP DNG |
 | **200 SF** | 3.2x | One full 200 MP DNG (about 200 MB, DNG only) |
@@ -181,6 +205,7 @@ less noise (hold the phone still until the shutter is ready again). The options 
 | **FORMAT** | The photo's shape: Full (the whole sensor), 3:2, 5:4, 1:1, 16:9, 2.39 Scope or XPan. Only the JPEG is cropped; the DNG stays whole |
 | **TIMER** | The self-timer (3, 5 or 10 s) and, in Photo, **AUTO TRIGGER** (see below) |
 | **FLASH** | OFF, AUTO, ON or TORCH. A long press goes straight to TORCH and back |
+| **METER** | How Rawr AE meters: MATRIX, CENTRE, AVG, HIGH or SPOT (the same as MTR under VIEW). Not in NIGHT and LONG |
 | **FILM** | A film simulation over the look (see LOOK) |
 | **MULTI-F** | Multiframe: the merge and its number of frames (Rexture, HDR+ Quality, HDR+ Bracketed) |
 | **DRIVE** | SINGLE, BURST, INTERVAL, BRACKET, DOUBLE or DIPTYCH (see below) |
@@ -306,7 +331,12 @@ For shots on a tripod or a steady surface. In a row at the bottom of the picture
 - The shot it will take, and STEADY or TRIPOD from the gyroscope.
 
 A press plans the shot from what the viewfinder sees and merges long frames (up to 8 s in Low light, 15 s in
-Astro). During the run the shutter becomes a stop square and the screen dims.
+Astro). During the run the shutter becomes a stop square and the screen dims. The row over the
+picture goes, so the whole picture shows: a ring around the shutter fills as the time passes, and the frame, the
+time left, the shot and its ISO stand beside it (LONG too).
+
+**ASTRO** lines the frames up on the stars and keeps the ground still, so stars stay points; the JPEG gets a dark sky, the
+DNG does not. It reads the sky when you press (up to 10 s) and picks the ISO; an ISO you set yourself is kept.
 
 #### STAR TRAILS (*in testing*)
 
@@ -317,7 +347,7 @@ The stars' arcs across the sky as the Earth turns. The engine is apos-fandango's
 - At the press it measures the sky: a dark sky gets ISO 800; a city sky gets a lower ISO (down to 50) and, if that
   is not enough, shorter frames, so the sky does not turn grey.
 - TIME counts the exposure; each frame also takes about 1.8 s to save, so the panel shows the real length
-  (for example "~11:48" for 10 MIN) and, during the run, the time so far against it.
+  (for example "~11:48" for 10 MIN) and, during the run, the time left of it.
 - Planes, satellites and hot pixels are taken out; frames smeared by a knock are left out. The optical
   stabilisation is off during the run and comes back after.
 - The run ends at the TIME, with a tap on the stop square (the photo so far is kept), at 45 °C, or if three frames

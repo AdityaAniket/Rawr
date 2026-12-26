@@ -30,6 +30,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rawr.camera.architecture.CaptureDispatch
 import com.rawr.camera.architecture.SetExposureCandidate
+import com.rawr.camera.ui.rememberDial
+import com.rawr.camera.model.ExposureStops.steppedFrom
+import com.rawr.camera.model.ExposureStops.nearestIndex
 import com.rawr.camera.model.*
 import com.rawr.camera.ui.CaptureDimens
 import com.rawr.camera.ui.CaptureLabelStyle
@@ -56,11 +59,13 @@ private fun ExposureScrub(
     dispatch: CaptureDispatch,
     modifier: Modifier
 ) {
-    val capability = state.capabilities.capabilityFor(parameter)
-    val index = state.requestedCandidateIndexFor(parameter)
+    // Every value the camera takes (what live values are read against), and the ones the control steps through.
+    val dense = state.capabilities.capabilityFor(parameter)
+    val capability = rememberDial(dense)
+    val index = capability.nearestIndex(state.requestedCandidateIdFor(parameter))
     val latestCommittedIndex by rememberUpdatedState(index)
     val latestRequestedId by rememberUpdatedState(state.requestedCandidateIdFor(parameter))
-    val labels = capability.labelsAround(state.requestedCandidateIdFor(parameter))
+    val labels = dense.labelsAround(state.requestedCandidateIdFor(parameter))
     val title = parameter.displayLabel
     val haptics = LocalCaptureHaptics.current
     val isEv = parameter == ExposureParameter.Ev
@@ -106,8 +111,9 @@ private fun ExposureScrub(
                     }
                 }) else null
             ) { direction ->
-                val target = capability.steppedIndex(latestCommittedIndex, direction)
-                if (target != latestCommittedIndex) {
+                val target = if (capability.magneticSnapAnchorIds.isEmpty()) capability.steppedFrom(latestRequestedId, direction)
+                    else capability.steppedIndex(latestCommittedIndex, direction)
+                if (capability.candidates[target].id != latestRequestedId) {
                     haptics.sliderTick()
                     gestureIndex = target
                     residualPx = 0f

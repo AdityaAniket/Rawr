@@ -141,6 +141,7 @@ data class SetPriorityToggleIso(val iso: Int) : SettingsApplicationAction
 data class SetPriorityToggleShutter(val ns: Long) : SettingsApplicationAction
 
 data class SetAePriorityDisabled(val disabled: Boolean) : SettingsApplicationAction
+data class SetFaceDetectionEnabled(val enabled: Boolean) : SettingsApplicationAction
 
 data class SetRawrAeSettings(val value: RawrAeSettings) : SettingsApplicationAction
 

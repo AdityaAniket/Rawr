@@ -56,6 +56,18 @@ internal fun AfTarget(state: CaptureUiState, dispatch: CaptureDispatch) {
     // continuous AF; auto-dismiss does the same after a few seconds. MF has
     // no focus point (the lens sits at a distance), so the box goes too.
     if (state.focus.status == TargetStatus.Hidden || state.focus.mode == FocusMode.Mf) return
+    // A tap the camera holds until the next tap (vivo high-resolution lenses) never ends natively, so the box
+    // would stay for good: once the scan has finished, fade it after a few seconds. A new tap shows it again.
+    var faded by remember(state.focus.target) { mutableStateOf(false) }
+    val finished = state.focus.status == TargetStatus.Settled || state.focus.status == TargetStatus.Failed
+    LaunchedEffect(state.focus.target, finished, state.focus.mode) {
+        faded = false
+        if (finished && state.focus.mode == FocusMode.Af) {
+            kotlinx.coroutines.delay(3_000)
+            faded = true
+        }
+    }
+    if (faded) return
     val haptics = LocalCaptureHaptics.current
     val target = state.focus.target
     val color = targetColor(state.focus.status)

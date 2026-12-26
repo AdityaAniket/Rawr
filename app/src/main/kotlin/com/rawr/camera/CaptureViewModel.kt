@@ -39,6 +39,7 @@ import com.rawr.camera.model.withToneParameter
 import com.rawr.camera.settings.architecture.SetFilmSimDiscreteValue
 import com.rawr.camera.settings.architecture.SetFilmSimFlag
 import com.rawr.camera.settings.architecture.SetFilmSimNumericValue
+import com.rawr.camera.settings.architecture.withFilmLook
 import com.rawr.camera.settings.architecture.capturePreferences
 import com.rawr.camera.settings.architecture.editActiveProfileTone
 import com.rawr.camera.settings.architecture.withAgxDefault
@@ -229,7 +230,9 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             },
             { latestSettings }, previewCoordinator, controller,
             sensedFlicker = auxSensors.flickerFrequency,
-            sensedFlickerPeriodNs = auxSensors.flickerPeriodNs
+            sensedFlickerPeriodNs = auxSensors.flickerPeriodNs,
+            // From Ed's #237: with rawr AE, Auto falls back to the mains frequency of where the phone is.
+            mainsRegion = { com.rawr.camera.integration.MainsRegion.current(application) }
         )
     }
 
@@ -300,6 +303,12 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             launch {
                 settingsEditor.values.map { it.teleZoomStyle }.distinctUntilChanged().collect {
                     com.rawr.camera.ui.TeleZoomSheetState.style = com.rawr.camera.model.TeleZoomStyle.fromId(it)
+                }
+            }
+            // Rawr 17U fork: the ISO and shutter controls' step, for the capture UI and the grip's dial.
+            launch {
+                settingsEditor.values.map { it.exposureStep }.distinctUntilChanged().collect {
+                    com.rawr.camera.ui.ExposureDial.step = it
                 }
             }
             // Rawr 17U fork: the S/I priority switch's settings, for the capture UI and the controller.
@@ -410,6 +419,11 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             com.rawr.camera.settings.model.TapFocusSettings.holdMs.collect { previewCoordinator.setTapFocusHold(it) }
         }
         viewModelScope.launch {
+            // Rawr 17U fork: Settings > Capture > Lens switch.
+            com.rawr.camera.settings.model.LensSwitchSettings.load(getApplication())
+            com.rawr.camera.settings.model.LensSwitchSettings.mode.collect { previewCoordinator.setLensSwitchMode(it.id) }
+        }
+        viewModelScope.launch {
             // Rawr 17U fork: digital zoom (DigitalZoomSettings) - the lens in use's zoom in photo mode, 1 otherwise.
             com.rawr.camera.settings.model.DigitalZoomSettings.load(getApplication())
             // Video too, except RAW video (its frames are stored whole).
@@ -421,8 +435,45 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             ) { (mode, lens), zooms, on, codec ->
                 val rawVideo = mode == com.rawr.camera.model.CaptureMode.Video &&
                     codec == com.rawr.camera.video.VideoCodecSettings.Codec.Raw
-                if (on && !rawVideo) zooms[lens] ?: 1f else 1f
-            }.distinctUntilChanged().collect { previewCoordinator.setDigitalZoom(it) }
+                // The frames ease toward a new zoom (camera/DigitalZoom.h), except on another lens, mode or codec,
+                // or with the gesture off: those jump.
+                listOf(mode, lens, on, rawVideo) to (if (on && !rawVideo) zooms[lens] ?: 1f else 1f)
+            }.distinctUntilChanged().let { zoomFlow ->
+                var lastKey: List<Any?>? = null
+                zoomFlow.collect { (key, zoom) ->
+                    previewCoordinator.setDigitalZoom(zoom)
+                    if (key != lastKey) previewCoordinator.snapDigitalZoom()
+                    lastKey = key
+                }
+            }
+        }
+        viewModelScope.launch {
+            // Rawr 17U fork (Dec 23, audit 10, debug.rawr.zoom_per_lens): every lens's zoom, so each frame takes its
+            // own lens's whatever lens is selected (camera/DigitalZoom.h). A lens change does not snap: each lens
+            // eases on its own. The one zoom above still feeds frames that name no lens.
+            if (!previewCoordinator.zoomPerLens) return@launch
+            val sent = HashMap<String, Float>()
+            var lastKey: List<Any?>? = null
+            kotlinx.coroutines.flow.combine(
+                controller.state.map { it.captureMode }.distinctUntilChanged(),
+                com.rawr.camera.settings.model.DigitalZoomSettings.zooms,
+                com.rawr.camera.settings.model.DigitalZoomSettings.enabled,
+                androidx.compose.runtime.snapshotFlow { com.rawr.camera.video.VideoCodecSettings.codec }
+            ) { mode, zooms, on, codec ->
+                val rawVideo = mode == com.rawr.camera.model.CaptureMode.Video &&
+                    codec == com.rawr.camera.video.VideoCodecSettings.Codec.Raw
+                Triple(listOf(mode, on, rawVideo), zooms, on && !rawVideo)
+            }.collect { (key, zooms, applied) ->
+                for (id in zooms.keys + sent.keys) {
+                    val z = if (applied) zooms[id] ?: 1f else 1f
+                    if (sent[id] != z) {
+                        previewCoordinator.setDigitalZoomForLens(id, z)
+                        sent[id] = z
+                    }
+                }
+                if (key != lastKey) previewCoordinator.snapDigitalZoomAllLenses()
+                lastKey = key
+            }
         }
         viewModelScope.launch {
             // Rawr 17U fork: the codec can change from the capture screen's top bar (not only Settings): the video
@@ -608,7 +659,11 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             selection is com.rawr.camera.model.RenderProfileSelection.SaveLookAsNew) discardedLookTweak.value = null
         val next = settingsEditor.update { it.withRenderProfile(selection) }
         mutableRenderProfiles.value = next.toRenderProfileQuickState()
-        previewCoordinator.setColorRenderProfile(next.effectiveRenderProfileId(), next.regularLutProfileId())
+        // Only a changed profile or LUT reaches native: it rebakes the look table under the session lock, which a
+        // slider scrub (Local tone, Dehaze, ...) must not repeat on every tick. Look edits sync through setLook.
+        if (next.effectiveRenderProfileId() != before.effectiveRenderProfileId() ||
+            next.regularLutProfileId() != before.regularLutProfileId())
+            previewCoordinator.setColorRenderProfile(next.effectiveRenderProfileId(), next.regularLutProfileId())
         controller.dispatch(SyncToneControls.fromImageTone(next.activeImageTone()))
     }
 
@@ -618,7 +673,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             // compare), the settings and the first half stay as they are; null ends the compare. Halation cards
             // cover the whole viewfinder (mode 1) and grain cards show the grain loupe (mode 2, the middle of the
             // frame enlarged so the grain is rendered at about the photo's pixel size).
-            val current = latestSettings.filmSimLook
+            val current = latestSettings.filmValues()  // the look's film with the look engine on
             val look = event.edit?.invoke(current)
             android.util.Log.i("RawrFilmSheet", if (look == null) "HOLD_LOOK end" else
                 "HOLD_LOOK film=${look.film} paper=${look.paper} process=${look.process} mode=${event.mode} current=${current.film}")
@@ -628,7 +683,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         val next = settingsEditor.update { current ->
             when (event) {
                 is com.rawr.camera.architecture.CaptureFilmEvent.HoldLook -> current
-                is com.rawr.camera.architecture.CaptureFilmEvent.ApplyLook -> current.copy(filmSimLook = event.edit(current.filmSimLook))
+                is com.rawr.camera.architecture.CaptureFilmEvent.ApplyLook -> current.withFilmLook(event.edit)
                 is com.rawr.camera.architecture.CaptureFilmEvent.SelectPreset -> current.withFilmPreset(event.id)
                 is com.rawr.camera.architecture.CaptureFilmEvent.ImportPreset -> {
                     // Rawr 17U fork: the photo's look as a new saved preset, put in use straight away. A look that a
@@ -740,7 +795,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
                     if (video) c.copy(videoHighlightCompression = it) else c.copy(photoHighlightCompression = it)
                 }
                 is CaptureQuickEvent.SetMultiframeFrames -> c.editActiveMultiframeTuning {
-                    it.withValue(MultiframeNumericParameter.MaxFrames, event.frames.coerceIn(1, 90).toFloat())
+                    it.withValue(MultiframeNumericParameter.MaxFrames, event.frames.coerceIn(1, 30).toFloat())
                 }
                 CaptureQuickEvent.ToggleOwnMultiframe -> c.lastLensId?.let { lens ->
                     if (lens in c.multiframeTuningByLens) c.copy(multiframeTuningByLens = c.multiframeTuningByLens - lens)

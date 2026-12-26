@@ -38,6 +38,9 @@ int main(int argc,char** argv) {
          << "cfa=" << source.cfa << "\n"
          << "wb=" << source.wb[0] << ',' << source.wb[1] << ',' << source.wb[2] << "\n"
          << "orientation=" << source.orientation << "\n"
+         << "camera_to_srgb=" << source.cameraToSrgb[0] << ',' << source.cameraToSrgb[1] << ',' << source.cameraToSrgb[2] << ','
+         << source.cameraToSrgb[3] << ',' << source.cameraToSrgb[4] << ',' << source.cameraToSrgb[5] << ','
+         << source.cameraToSrgb[6] << ',' << source.cameraToSrgb[7] << ',' << source.cameraToSrgb[8] << "\n"
          << "gainmaps=" << info.raw.gainmap_count << "\n";
     std::ofstream provenance(out/"provenance.json");
     provenance << source.provenance;

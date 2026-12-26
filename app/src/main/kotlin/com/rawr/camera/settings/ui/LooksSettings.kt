@@ -123,7 +123,13 @@ internal fun LooksSettings(state: SettingsUiState, dispatch: SettingsDispatch) {
             "Delete", { deleting = null }) { dispatch.invoke(DeleteLook(target.id)) }
     }
     readOnly?.let { target ->
-        LookConfirmDialog("${target.name} is built in", "Built-in looks cannot be edited. Duplicate it to make your own copy.",
+        LookConfirmDialog("${target.name} is built in",
+            if (target.id == BuiltInLooks.RAWR_17U_ID)
+                "RAWR NTRL that follows the light on the 17 Ultra. In strong daylight, photos come out brighter when the " +
+                    "highlights have room, with lifted shadows, and a bright sky is kept better. At night and in dim rooms " +
+                    "photos come out brighter too, with the lamps held down. In video it looks like RAWR NTRL. It needs Rawr AE with Matrix metering. Built-in looks cannot be edited; " +
+                    "duplicate it to make your own copy."
+            else "Built-in looks cannot be edited. Duplicate it to make your own copy.",
             "Duplicate", { readOnly = null }) { dispatch.invoke(DuplicateLook(target.id)) }
     }
 }

@@ -109,7 +109,9 @@ enum class LookControl(val index: Int, val default: Float, val min: Float, val m
     FilmicHighlights(139, 0f, 0f, 2f, listOf("hard", "soft", "safe")),
     // Profile curve (DNG SDK)
     ProfileExposure(140, 0f, -4f, 4f),
-    ProfileShadows(141, 5f, 0f, 100f);
+    ProfileShadows(141, 5f, 0f, 100f),
+    /** Rawr 17U fork: EV Local tone takes off the darkest tones. No slider: RAWR 17U LUMA sets it on a photo's own look. */
+    LocalToneBlacks(274, 0f, 0f, 2f);
 
     /** JSON key: the name with a lower-case first letter. */
     val key: String get() = name.replaceFirstChar { it.lowercaseChar() }
@@ -246,6 +248,12 @@ data class LookSettings(
     val filmOn: Boolean = false,
     val film: FilmSimLook = FilmFactoryPresets.baseLook,
     val filmPresetId: String? = null,
+    /**
+     * Rawr 17U fork: photos follow the light ([BuiltInLooks.Rawr17U]). In strong daylight, with Rawr AE in Matrix, the
+     * exposure rises where the highlights have room, Local tone Shadows go up (less when the look already lifts them)
+     * and the RAW keeps a bright sky. The camera session does it (SessionFrameCallbacks.cpp); the 17 Ultra only.
+     */
+    val daylight: Boolean = false,
     /** The [LookControl]s that differ from their defaults (kept normalised by [with], so equal looks compare equal). */
     val params: Map<LookControl, Float> = emptyMap()
 ) {
@@ -292,6 +300,7 @@ data class LookSettings(
         it[DR_TARGET + 4] = if (dehazeOn) dehaze else 0f
         it[DR_TARGET + 5] = dehazeDistance
         for (c in LookControl.entries) it[c.index] = get(c)
+        if (!localToneOn) it[LookControl.LocalToneBlacks.index] = 0f
         for (ch in 0 until 4) {
             val base = CURVES + ch * CURVE_STRIDE
             val points = curves.channel(ch)
@@ -358,6 +367,7 @@ data class LookSettings(
         put("dynamicRangeDetail", localToneDetail.toDouble())
         put("dehaze", dehaze.toDouble()); put("dehazeDistance", dehazeDistance.toDouble())
         put("localToneInVideo", localToneInVideo); put("dehazeInVideo", dehazeInVideo)
+        if (daylight) put("daylight", true)
         if (filmOn || film != FilmFactoryPresets.baseLook || filmPresetId != null) {
             put("filmOn", filmOn)
             put("film", com.rawr.camera.settings.preferences.FilmSimCodec.encodeLook(film))
@@ -401,7 +411,7 @@ data class LookSettings(
         /** Grading curves (L, R, G, B): per channel the point count, then 16 x, y pairs; native look_controls::kGradingCurves. */
         const val CURVES = DR_TARGET + 6 + 82
         const val CURVE_STRIDE = 1 + 2 * GradingCurves.MAX_POINTS
-        const val CONTROL_COUNT = CURVES + 4 * CURVE_STRIDE
+        const val CONTROL_COUNT = CURVES + 4 * CURVE_STRIDE + 1  // + LookControl.LocalToneBlacks
         const val DR_TARGET_MIN = 3f
         const val DR_TARGET_MAX = 12f
 
@@ -435,6 +445,7 @@ data class LookSettings(
                 dehazeOn = if (j.has("dehazeOn")) j.optBoolean("dehazeOn") else f("dehaze", 0f) > 0f,
                 dehaze = f("dehaze", d.dehaze).takeIf { it > 0f || j.has("dehazeOn") }?.coerceIn(0f, 1f) ?: d.dehaze,
                 dehazeDistance = f("dehazeDistance", d.dehazeDistance).coerceIn(0f, 1f),
+                daylight = j.optBoolean("daylight", false),
                 // A look saved with the single "use in video" switch applies it to both tools.
                 localToneInVideo = if (j.has("localToneInVideo")) j.optBoolean("localToneInVideo", true) else j.optBoolean("useInVideo", true),
                 dehazeInVideo = if (j.has("dehazeInVideo")) j.optBoolean("dehazeInVideo", true) else j.optBoolean("useInVideo", true),

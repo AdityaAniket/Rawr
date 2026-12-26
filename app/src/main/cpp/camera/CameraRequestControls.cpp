@@ -309,12 +309,13 @@ CameraControlApplyResult applyCameraControlState(CameraRequest* request, const C
     // Face detection feeds the face boxes + face-steered continuous AF. FULL
     // carries per-face scores; fall back to SIMPLE. The repeating request is
     // reused, so explicitly write OFF when unsupported.
-    const uint8_t faceDetect = !state.capabilities.faceDetectSupported
+    const uint8_t faceDetect = !state.capabilities.faceDetectSupported || !state.faceDetectionEnabled
                                    ? ACAMERA_STATISTICS_FACE_DETECT_MODE_OFF
                                    : (state.capabilities.faceDetectFullMode
                                           ? ACAMERA_STATISTICS_FACE_DETECT_MODE_FULL
                                           : ACAMERA_STATISTICS_FACE_DETECT_MODE_SIMPLE);
-    if (state.capabilities.minimalRequestDefaults)
+    // Minimal-defaults devices keep the template's mode, unless the user turned face detection off.
+    if (state.capabilities.minimalRequestDefaults && state.faceDetectionEnabled)
         (void)request->setU8(ACAMERA_STATISTICS_FACE_DETECT_MODE, 0, nullptr);
     else
         (void)request->setU8(ACAMERA_STATISTICS_FACE_DETECT_MODE, 1, &faceDetect);

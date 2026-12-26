@@ -86,7 +86,8 @@ internal fun NightPanel(state: CaptureUiState, dispatch: CaptureDispatch, modifi
     val meterIso = state.exposureApplied.iso?.displayLabel?.filter { it.isDigit() }?.toIntOrNull()
     val shot = run?.shot ?: if (meterS != null && meterIso != null && meterIso > 0)
         NightPlanner.plan(plan, timeS, 1.67, meterS, meterIso, maxShutterS,
-            NightSettings.meterAtLimit(meterS, meterIso, maxIso)) else null
+            NightSettings.meterAtLimit(meterS, meterIso, maxIso),
+            meterIso.takeIf { NightSettings.isoByHand(state.exposureControl.mode) }) else null
 
     var nowMs by remember { mutableLongStateOf(android.os.SystemClock.uptimeMillis()) }
     if (run != null) LaunchedEffect(run?.startedAtMs) {
@@ -102,6 +103,9 @@ internal fun NightPanel(state: CaptureUiState, dispatch: CaptureDispatch, modifi
             delay(500)
         }
     }
+    // Rawr 17U fork (Paulo, Dec 25): during a run the picture is free; the time and the figures are at the shutter
+    // (NightRunReadout.kt).
+    if (nightRunAtShutter(state.captureLayout)) return
 
     // Paulo (Dec 6): a row of chips at the foot of the picture, just above the values, in the VIEW sheet's style (value
     // over name); held sideways each chip's text turns, as the values row's do.
@@ -436,9 +440,9 @@ private fun androidx.compose.foundation.layout.RowScope.NightChip(
         if (choices != null) ChoiceMenu(choicesOpen, { choicesOpen = false }, label, choices(), o)
         if (ruler != null) RangeRulerContent(ruler, o)
         else if (DockLayout.on) Column(Modifier.uprightInLandscape(o).dockDot(active), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(tr(label), color = DockLayout.Label, fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold,
+            Text(tr(label), color = overPicture(DockLayout.Label), fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold,
                 fontSize = 7.5.sp, maxLines = 1, softWrap = false)
-            Text(tr(value), color = valueColor ?: if (active) DockLayout.AccentText else DockLayout.Idle, fontFamily = CaptureMono,
+            Text(tr(value), color = valueColor ?: if (active) DockLayout.AccentText else overPicture(DockLayout.Idle), fontFamily = CaptureMono,
                 fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1, softWrap = false)
         } else Column(Modifier.uprightInLandscape(o), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
@@ -539,7 +543,7 @@ private fun NightDimEffect(dim: Boolean) {
 private fun chipHelp(tag: String, label: String): String? = when (tag) {
     "night_plan" -> if (label == "EFFECT")
         "Effect: SMOOTH averages the frames, so moving water, clouds and crowds blur; TRAILS keeps the brightest of each frame, for light trails such as cars (needs the dark). For stars, NIGHT's STAR TRAILS. Tap to change."
-        else "Plan: how NIGHT takes the shot. AUTO picks from the light and how steady the phone is; the others fix it (ASTRO for stars, STAR TRAILS for their arcs over a long run, both on a tripod). Tap to change."
+        else "How NIGHT takes the shot, always on a tripod. AUTO picks LOW LT or ASTRO from how dark the scene is. LOW LT (low light): dark scenes without stars (a street, a room, a beach), several long frames merged. ASTRO: stars as points on a dark sky. TRAILS (star trails): the stars' arcs over a long run. Tap to change."
     "night_time" -> if (label == "LENGTH")
         "Length: how long the exposure lasts; longer gives more blur on what moves. Tap to change."
         else "Time: how long NIGHT gathers light. AUTO picks it from the light; longer is cleaner but needs a steadier phone; ∞ runs until you tap the shutter. Tap to change."

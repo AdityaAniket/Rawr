@@ -86,6 +86,7 @@ struct CameraContextMetadata {
     bool photoHalf = false;       // Rawr 17U fork: Bayer resampled to half its pixels, codes kept (LensRoute::photoHalf)
     bool photoReduced25 = false;  // smaller reduced size: Bayer 3x bin (22 MP), 4x4 resampled to 25 MP (LensRoute::photoReduced25)
     bool photoPhaseFit = false;
+    bool photoPlacement = false;  // Rawr 17U fork: with photoPhaseFit, QuadPlacement.h instead of QuadDisparity.h
     // Photo contexts pin their original base-stream layout for a HAL binned-corner fallback.
     // Transient only: journaled pixels have already been cropped and remosaiced to Bayer.
     std::shared_ptr<const CameraContextMetadata> binnedFallbackContext;
@@ -96,6 +97,8 @@ struct CameraContextMetadata {
     std::array<float, 4> baselineBlackLevelPhysicalRggb{0, 0, 0, 0};
     float baselineWhiteLevel = 0.0f;
     StaticColorCalibration color{};
+    // The lens profile's colour matrix choice (LensRoute::colourMatrix): "auto", "hal" or "dng".
+    std::string colourMatrix = "auto";
     std::array<float, 2> sensorPhysicalSizeMm{0.0f, 0.0f};
     std::vector<float> availableFocalLengthsMm;
     std::vector<float> availableApertures;

@@ -6,6 +6,7 @@
 #include <sys/system_properties.h>
 #include <tonemap/TonemapMath.h>
 #include "camera/DigitalZoom.h"
+#include "camera/logical/LensSwitchMode.h"
 #include "encoding/ProcessingParameters.h"
 #include "encoding/SoftwareName.h"
 
@@ -116,9 +117,10 @@ rawrcam::capture::multiframe::MultiframeTuning multiframeTuning(JNIEnv* env, jfl
     if (count >= 25) {
         std::array<jfloat, 6> merge{4.0f, 13.0f, 32.0f, -2.0f, 2.0f, 0.0f};
         env->GetFloatArrayRegion(values, 23, std::min<jsize>(count - 23, jsize(merge.size())), merge.data());
-        // 9 / 10 / 11: LONG's Smooth, Light trails and Smooth handheld (apos-fandango's native/astro_stack).
-        if (!(merge[0] == 2.0f || merge[0] == 3.0f || merge[0] == 4.0f || merge[0] == 9.0f || merge[0] == 10.0f ||
-              merge[0] == 11.0f) ||
+        // 8: ASTRO; 9 / 10 / 11: LONG's Smooth, Light trails and Smooth handheld (apos-fandango's native/astro_stack).
+        // Dec 25: without the 8 here the whole tuning was refused and ASTRO fell back to Rexture without a word.
+        if (!(merge[0] == 2.0f || merge[0] == 3.0f || merge[0] == 4.0f || merge[0] == 8.0f || merge[0] == 9.0f ||
+              merge[0] == 10.0f || merge[0] == 11.0f) ||
             !inRange(merge[1], 1.0f, 22.0f) || !(merge[2] == 16.0f || merge[2] == 32.0f) ||
             !inRange(merge[3], -4.0f, 0.0f) || !inRange(merge[4], 0.0f, 16.0f) || !inRange(merge[5], 0.0f, 3.0f))
             return {};
@@ -162,7 +164,7 @@ rawrcam::encoding::dng::DngCaptureContext makeDngContext(jint fd, jint rotation,
     rawrcam::encoding::dng::DngCaptureContext out{};
     out.outputFd = rawrcam::encoding::OutputFd(fd);
     out.deviceRotationDegrees = rotation;
-    out.digitalZoom = rawrcam::camera::currentDigitalZoom();
+    out.digitalZoom = rawrcam::camera::stillDigitalZoom();
     out.wallClockUnixMillis = wallClockMillis;
     out.utcOffsetMinutes = utcOffsetMinutes;
     out.deviceMake = std::move(make);
@@ -207,22 +209,17 @@ void fillJpegContext(JNIEnv* env, rawrcam::capture::JpegCaptureRequest& jpeg, ji
     jpeg.output.quality = quality;
     jpeg.output.aspectNum = gPhotoAspectNum.load(std::memory_order_relaxed);
     jpeg.output.aspectDen = gPhotoAspectDen.load(std::memory_order_relaxed);
-    jpeg.output.digitalZoom = rawrcam::camera::currentDigitalZoom();
+    jpeg.output.digitalZoom = rawrcam::camera::stillDigitalZoom();
     jpeg.develop = rawrcam::jni::readCaptureDevelopSettings(
         {pipelineDiagnosticsEnabled, colorRenderProfile, jString(env, importedLutProfileId), dualAutoContrast,
          dualContrastPercent, fccSteps, defringeEnabled, defringeStrength, defringeEdgeThreshold, defringeLumaFloor,
          denoise, lensShadingCorrectionEnabled, highlightReconstructionEnabled, distortionCorrectionEnabled,
          demosaicAlgorithm});
     jpeg.output.rendererDisplayName = jString(env, rendererDisplayName);
-    jpeg.output.subsampling = jpegSubsampling == 4
-                                  ? rawrcam::encoding::jpeg::ChromaSubsampling::Png444_16
-                                  : jpegSubsampling == 3
-                                        ? rawrcam::encoding::jpeg::ChromaSubsampling::Png444
-                                        : jpegSubsampling == 0
-                                              ? rawrcam::encoding::jpeg::ChromaSubsampling::Yuv444
-                                              : (jpegSubsampling == 1
-                                                     ? rawrcam::encoding::jpeg::ChromaSubsampling::Yuv422
-                                                     : rawrcam::encoding::jpeg::ChromaSubsampling::Yuv420);
+    jpeg.output.subsampling = jpegSubsampling == 0
+                                  ? rawrcam::encoding::jpeg::ChromaSubsampling::Yuv444
+                                  : (jpegSubsampling == 1 ? rawrcam::encoding::jpeg::ChromaSubsampling::Yuv422
+                                                          : rawrcam::encoding::jpeg::ChromaSubsampling::Yuv420);
     jpeg.output.outputGamut = gPhotoDisplayP3.load(std::memory_order_relaxed)
                                   ? rawrcam::encoding::jpeg::OutputGamut::DisplayP3
                                   : rawrcam::encoding::jpeg::OutputGamut::SRgb;
@@ -241,6 +238,32 @@ extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreview
 extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setDigitalZoom(JNIEnv*, jobject,
                                                                                                      jfloat zoom) {
     rawrcam::camera::digitalZoomSetting().store(zoom, std::memory_order_relaxed);
+}
+// Rawr 17U fork: a lens tap holds the frames' zoom until the lens is switched (camera/DigitalZoom.h).
+extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_holdDigitalZoom(JNIEnv*, jobject) {
+    rawrcam::camera::holdDigitalZoom();
+}
+// Rawr 17U fork: the next frames take the zoom as set, without easing toward it (another lens). Thread-safe.
+extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_snapDigitalZoom(JNIEnv*,
+                                                                                                      jobject) {
+    rawrcam::camera::snapDigitalZoom();
+}
+// Rawr 17U fork (Dec 23, audit 10): the zoom per lens (camera/DigitalZoom.h zoomPerLens). Thread-safe.
+extern "C" JNIEXPORT jboolean JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_zoomPerLens(JNIEnv*,
+                                                                                                  jobject) {
+    return rawrcam::camera::zoomPerLens() ? JNI_TRUE : JNI_FALSE;
+}
+extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setDigitalZoomForLens(
+    JNIEnv* env, jobject, jstring lens, jfloat zoom) {
+    rawrcam::camera::setDigitalZoomForLens(jString(env, lens), zoom);
+}
+extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_snapDigitalZoomAllLenses(
+    JNIEnv*, jobject) {
+    rawrcam::camera::snapDigitalZoomAllLenses();
+}
+extern "C" JNIEXPORT jboolean JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_digitalZoomLensDrawn(
+    JNIEnv* env, jobject, jstring lens) {
+    return rawrcam::camera::digitalZoomLensDrawn(jString(env, lens)) ? JNI_TRUE : JNI_FALSE;
 }
 // Rawr 17U fork: recordings follow the digital zoom live (camera/DigitalZoom.h videoLiveZoom). Thread-safe.
 extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setVideoLiveZoom(JNIEnv*, jobject,
@@ -370,7 +393,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreview
     config.defringeStrength = finiteClamped(defringeStrength, 0.0f, 0.0f, 1.0f);
     config.waveletDenoiseStrength = finiteClamped(waveletDenoiseStrength, 0.0f, 0.0f, 8.0f);
     config.waveletDenoiseDetail = finiteClamped(waveletDenoiseDetail, 1.0f, 0.0f, 1.8f);
-    config.waveletDenoiseForceY = finiteClamped(waveletDenoiseForceY, 0.35f, 0.0f, 1.0f);
+    config.waveletDenoiseForceY = finiteClamped(waveletDenoiseForceY, 0.25f, 0.0f, 1.0f);
     config.waveletDenoiseScales = std::clamp(static_cast<int>(waveletDenoiseScales), 1, 7);
     rawrcam::session::setVideoImageSettings(handle(h), config);
 }
@@ -454,15 +477,24 @@ extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreview
 }
 extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setRawrAutoExposure(
     JNIEnv*, jobject, jlong h, jboolean enabled, jint nightLook, jint isoMin, jint isoMax, jlong shutterStartNs,
-    jlong shutterMaxNs, jfloat balanceEv, jfloat maxDigitalGainEv, jint speed, jint metering) {
+    jlong shutterMaxNs, jfloat balanceEv, jfloat maxDigitalGainEv, jint speed, jint metering, jboolean tuned17u) {
     rawrcam::session::setRawrAutoExposure(handle(h), enabled == JNI_TRUE, nightLook, isoMin, isoMax, shutterStartNs,
-                                          shutterMaxNs, balanceEv, maxDigitalGainEv, speed, metering);
+                                          shutterMaxNs, balanceEv, maxDigitalGainEv, speed, metering,
+                                          tuned17u == JNI_TRUE);
 }
 // Rawr 17U fork: lens switch while recording.
 extern "C" JNIEXPORT jboolean JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_videoLensFits(JNIEnv* env,
                                                                                                          jobject, jlong h,
                                                                                                          jstring v) {
     return rawrcam::session::videoLensFits(handle(h), jString(env, v)) ? JNI_TRUE : JNI_FALSE;
+}
+extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_prepareLens(JNIEnv* env, jobject,
+                                                                                                   jlong h, jstring v) {
+    rawrcam::session::prepareLens(handle(h), jString(env, v));
+}
+extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setLensSwitchMode(JNIEnv*, jobject,
+                                                                                                         jint mode) {
+    rawrcam::camera::lensSwitchModeSetting().store(mode, std::memory_order_relaxed);
 }
 extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_selectLens(JNIEnv* env, jobject,
                                                                                                   jlong h, jstring v) {
@@ -560,7 +592,7 @@ Java_com_rawr_camera_integration_NativePreviewEngine_setPersistZslRingEnabled(JN
 extern "C" JNIEXPORT jint JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_prepareExperimentalMultiframe(
     JNIEnv*, jobject, jlong h, jint maxFrames, jint longFrames, jboolean rextureLongFrame, jboolean quadMerge) {
     return static_cast<jint>(rawrcam::session::prepareExperimentalMultiframe(
-        handle(h), static_cast<uint32_t>(std::clamp(maxFrames, 2, 90)), static_cast<uint32_t>(std::clamp(longFrames, 0, 88)),
+        handle(h), static_cast<uint32_t>(std::clamp(maxFrames, 2, 100)), static_cast<uint32_t>(std::clamp(longFrames, 0, 98)),
         rextureLongFrame == JNI_TRUE, quadMerge == JNI_TRUE));
 }
 extern "C" JNIEXPORT void JNICALL
@@ -602,6 +634,10 @@ extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreview
     JNIEnv*, jobject, jlong h, jboolean v) {
     rawrcam::session::setAePriorityDisabled(handle(h), v == JNI_TRUE);
 }
+extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setFaceDetectionEnabled(
+    JNIEnv*, jobject, jlong h, jboolean v) {
+    rawrcam::session::setFaceDetectionEnabled(handle(h), v == JNI_TRUE);
+}
 extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setAutoMinFps(JNIEnv*, jobject,
                                                                                                      jlong h, jint v) {
     rawrcam::session::setAutoMinFps(handle(h), v);
@@ -622,7 +658,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreview
 }
 extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setExpectedMergeFrames(
     JNIEnv*, jobject, jlong h, jint frames) {
-    rawrcam::session::setExpectedMergeFrames(handle(h), static_cast<uint32_t>(std::clamp(frames, 1, 90)));
+    rawrcam::session::setExpectedMergeFrames(handle(h), static_cast<uint32_t>(std::clamp(frames, 1, 100)));
 }
 extern "C" JNIEXPORT void JNICALL
 Java_com_rawr_camera_integration_NativePreviewEngine_setExperimentalZeroCopy(JNIEnv*, jobject, jlong h, jboolean v) {
@@ -940,7 +976,6 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_rawr_camera_integration_NativePrevie
         makeDngContext(dngFd, rotation, static_cast<int64_t>(wallClockMillis), static_cast<int16_t>(utcOffsetMinutes),
                        deviceMake, deviceModel, jString(env, dngDisplayName));
     dng.compression = dngCompression == 1 ? rawrcam::encoding::dng::DngCompression::Uncompressed
-                    : dngCompression == 2 ? rawrcam::encoding::dng::DngCompression::Linear16
                                           : rawrcam::encoding::dng::DngCompression::LosslessJpeg;
     dng.processingRecipe = jString(env, captureRecipe);
     dng.gps = captureGps(env, gps);
@@ -985,7 +1020,6 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_rawr_camera_integration_NativePrevie
         baseDngFd, rotation, static_cast<int64_t>(wallClockMillis), static_cast<int16_t>(utcOffsetMinutes), deviceMake,
         deviceModel, jString(env, baseDngDisplayName));
     base.compression = dngCompression == 1 ? rawrcam::encoding::dng::DngCompression::Uncompressed
-                     : dngCompression == 2 ? rawrcam::encoding::dng::DngCompression::Linear16
                                            : rawrcam::encoding::dng::DngCompression::LosslessJpeg;
     base.sourceRole = "base";
     base.processingRecipe = jString(env, captureRecipe);

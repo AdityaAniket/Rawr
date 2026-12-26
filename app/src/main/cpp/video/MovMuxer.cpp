@@ -91,9 +91,12 @@ std::string creationDate(const MovMuxer::CaptureTime& time) {
     if (!gmtime_r(&seconds, &local)) throw std::runtime_error("movie capture time conversion failed");
     const int offset = std::abs(time.utcOffsetMinutes);
     char text[40];
-    const int size = std::snprintf(text, sizeof(text), "%04d-%02d-%02dT%02d:%02d:%02d.%03d%c%02d:%02d",
+    // Apple's QuickTime creationdate uses ISO 8601 with the local offset in basic ±HHMM form and no
+    // fractional seconds. This is what iPhone files carry and what Android/OEM media scanners parse;
+    // extended offsets (+HH:MM) and milliseconds are ignored/mis-parsed by some of them.
+    const int size = std::snprintf(text, sizeof(text), "%04d-%02d-%02dT%02d:%02d:%02d%c%02d%02d",
                                   local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour,
-                                  local.tm_min, local.tm_sec, int(time.wallClockUnixMillis % 1000),
+                                  local.tm_min, local.tm_sec,
                                   time.utcOffsetMinutes < 0 ? '-' : '+', offset / 60, offset % 60);
     if (size <= 0 || size_t(size) >= sizeof(text)) throw std::runtime_error("movie capture time formatting failed");
     return std::string(text, size_t(size));

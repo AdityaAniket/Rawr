@@ -156,7 +156,7 @@ private fun CompactStripStack(
         // Dock layout: over the picture the sheet gets the trays' dark backing.
         val dockSheet = if (DockLayout.active && LookSheetState.open) Modifier
             .padding(horizontal = 6.dp, vertical = 4.dp)
-            .background(androidx.compose.ui.graphics.Color(0xEB0E0E10), androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+            .background(androidx.compose.ui.graphics.Color(0xFF0E0E10).copy(alpha = sheetAlpha(.92f, if (DockLayout.on) DockLayout.buttons else 1f)), androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
             .padding(6.dp) else Modifier
         // Rawr 17U fork: look engine on (#230) - a film look's sheet has a LOOKS chip that shows the look library
         // instead; picking a look or closing the sheet goes back to the usual sheet.
@@ -164,7 +164,7 @@ private fun CompactStripStack(
         var looksOverFilm by remember { mutableStateOf(false) }
         LaunchedEffect(renderProfiles.activeLookId, LookSheetState.open) { looksOverFilm = false }
         if (filmOwner && !(engineLooks && looksOverFilm)) {
-            FilmStrip(
+            KeysOverPicture(DockLayout.active) { FilmStrip(
                 quick = if (state.captureMode == com.rawr.camera.model.CaptureMode.Video) filmQuick.forVideoSheet()
                     else filmQuick,
                 onSelectPreset = { onFilmEvent(CaptureFilmEvent.SelectPreset(it)) },
@@ -183,16 +183,16 @@ private fun CompactStripStack(
                 onCloseSheet = { LookSheetState.open = false },
                 onImportPhotoLook = { name, look -> onFilmEvent(CaptureFilmEvent.ImportPreset(name, look)) },
                 onLooks = if (engineLooks) ({ looksOverFilm = true }) else null
-            )
+            ) }
         } else if ((!state.filmSimEnabled || forceTonemapStrip || (engineLooks && looksOverFilm)) && LookSheetState.open && quick.showLook) {
-            LookSheetPanel(
+            KeysOverPicture(DockLayout.active) { LookSheetPanel(
                 profiles = renderProfiles,
                 state = state,
                 onSelectProfile = onSelectRenderProfile,
                 dispatch = dispatch,
                 onClose = { LookSheetState.open = false },
                 modifier = Modifier.fillMaxWidth().then(dockSheet)
-            )
+            ) }
         }
         // Rawr 17U fork, U5: with the values under the picture an open sheet takes the tiles' room (PanelPlace).
         // The portrait WB strip too: in the same room, in place of the tiles.
@@ -216,7 +216,7 @@ private fun CompactStripStack(
             }
             // Single-tap slider bar (ISO / SS / EV / WB / focus) sits right above the row it edits.
             // Dock, panel beside the picture: the tape opens along the picture's foot instead (CaptureLayout).
-            if (!SliderBar.inControls && !DockLayout.side) SliderBarView()
+            if (!SliderBar.inControls && !DockLayout.side) KeysOverPicture(DockLayout.active) { SliderBarView() }
             CompactParamRow(
                 state = state,
                 dispatch = dispatch,

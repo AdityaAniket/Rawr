@@ -39,6 +39,7 @@ internal fun ExperimentalSettings(state: SettingsUiState, dispatch: SettingsDisp
             SettingDivider()
             SettingsSwitchRow(
                 title = "Persistent Engine",
+                supportingText = "Keeps the photo engines ready between shots instead of rebuilding them, which saves time per photo.",
                 checked = state.values.persistentEngineEnabled
             ) { dispatch.invoke(SetPersistentEngineEnabled(it)) }
             if (GpuPlatform.supportsCustomDriver) {
@@ -119,6 +120,7 @@ internal fun DebugSettings(
             ) { dispatch.invoke(SetPipelineDiagnosticsEnabled(it)) }
             SettingsSwitchRow(
                 title = "Dump RZSL on Shutter",
+                supportingText = "Saves the raw frames of each shot, for debugging. Slow and large: keep it off.",
                 checked = state.values.persistZslRingOnShutterEnabled,
                 enabled = state.values.experimentalMultiframeEnabled
             ) { enabled ->

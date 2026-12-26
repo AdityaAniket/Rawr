@@ -23,6 +23,8 @@ import com.rawr.camera.architecture.CaptureTransitions
 import com.rawr.camera.architecture.ScrubRenderExposure
 import com.rawr.camera.architecture.SetExposureCandidate
 import com.rawr.camera.architecture.SetExposureMode
+import com.rawr.camera.settings.model.ExposureStep
+import com.rawr.camera.model.ExposureStops.nearestIndex
 import com.rawr.camera.model.CaptureMode
 import com.rawr.camera.model.CaptureUiState
 import com.rawr.camera.model.ExposureMode
@@ -45,9 +47,11 @@ internal fun CompactExposureButton(
         CompactRenderExposureButton(state, dispatch, modifier)
         return
     }
-    val capability = state.capabilities.capabilityFor(parameter)
+    // Every value the camera takes (what live values are read against), and the ones the control steps through.
+    val dense = state.capabilities.capabilityFor(parameter)
+    val capability = rememberDial(dense)
     val requestedId = state.requestedCandidateIdFor(parameter)
-    val index = state.requestedCandidateIndexFor(parameter)
+    val index = capability.nearestIndex(requestedId)
     val latestRequestedId by rememberUpdatedState(requestedId)
     val latestMode by rememberUpdatedState(state.exposureControl.mode)
     val haptics = LocalCaptureHaptics.current
@@ -76,11 +80,11 @@ internal fun CompactExposureButton(
         if (locked || isEv) {
             requestedId
         } else {
-            applied?.sourceCandidateId?.takeIf { capability.candidate(it) != null } ?: requestedId
+            applied?.sourceCandidateId?.takeIf { dense.candidate(it) != null } ?: requestedId
         }
-    val seedIndex = capability.indexOf(seedId).takeIf { it >= 0 } ?: index
+    val seedIndex = capability.nearestIndex(seedId)
     val latestSeedIndex by rememberUpdatedState(seedIndex)
-    val requestedLabels = capability.labelsAround(requestedId)
+    val requestedLabels = dense.labelsAround(requestedId)
     // In Video the shutter control always speaks in shutter angles, even
     // while unlocked (Auto): show the nearest preset to the live exposure.
     // The ExposureMonitor keeps the exact 1/N telemetry; this button is the
@@ -89,7 +93,7 @@ internal fun CompactExposureButton(
         parameter == ExposureParameter.Shutter && state.captureMode == CaptureMode.Video
     val appliedAngleLabel =
         if (isVideoShutter) {
-            applied?.sourceCandidateId?.let { capability.candidate(it)?.displayLabel }
+            applied?.sourceCandidateId?.let { dense.candidate(it)?.displayLabel }
         } else {
             null
         }
@@ -145,7 +149,10 @@ internal fun CompactExposureButton(
                 title = title,
                 labels = latestBarLabels,
                 // Rawr 17U fork: the video shutter has few values with wide labels: room for a label on every one.
-                spacingDp = if (isVideoShutter) 40f else 14f,
+                spacingDp = if (isVideoShutter) 40f else if (!isEv && ExposureDial.step == ExposureStep.Half) 20f else 14f,
+                // In standard steps the full stops carry the labels.
+                majors = if (isEv || isVideoShutter || ExposureDial.step == ExposureStep.Fine) null
+                else capability.candidates.indices.filter { capability.candidates[it].id in capability.fullStopAnchorIds }.toSet(),
                 autoLabel = if (isEv) "0.0" else "AUTO",
                 onAuto = if (isEv) {
                     zeroEvId?.let { id ->
@@ -251,7 +258,7 @@ internal fun CompactExposureButton(
             )
             .then(
                 if (interactive) {
-                    Modifier.pointerInput(state.orientation, parameter, capability.candidates.size) {
+                    Modifier.pointerInput(state.orientation, parameter, capability.candidates) {
                         val detentPx = CaptureDimens.ExposureDetentSpacing.toPx()
                         val magnetic = capability.magneticSnapAnchorIds.isNotEmpty()
                         val fineStepPx = if (magnetic) detentPx / 8f else detentPx

@@ -1,0 +1,259 @@
+#version 450
+// Quad sample placement (2x2 on-chip lens; Rawr 17U fork), instead of raw_disparity.comp, mirrors
+// app/src/main/cpp/imaging/QuadPlacement.h expression for expression; see
+// there for the model. One workgroup per 32 x 16 (pass 15) or 16 x 16 blocks, by pc.pass:
+//  15. per block: green plane, its smoothed gradient and Laplacian, and the
+//      regression terms of the in-block split on the gradient, summed per
+//      4 x 4-block cell into the moments image (idle until the Detail passes);
+//  16. 3 x 3 cell window sums, the separation of the block halves per axis at
+//      the four cells around each block, interpolated, and the samples moved
+//      to their own pixels: pd image (the loaded raw) in, raw image out.
+// Kept apart from raw_remosaic.comp: its shared memory would push that shader
+// past the 32 KB limit. Each pass has its own pipeline (specializedPass, 0 =
+// pc.pass): only that pass's code and shared memory are compiled in.
+layout(constant_id = 0) const uint specializedPass = 0u;
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 2, r16ui) writeonly uniform uimage2D rawImage;
+layout(set = 0, binding = 8, rgba32f) writeonly uniform image2D termImage;
+layout(set = 0, binding = 9, rgba32f) readonly uniform image2D termRead;
+layout(set = 0, binding = 10, r16ui) readonly uniform uimage2D pdRead;
+// Same layout as raw_remosaic.comp (plus the noise model at the end).
+layout(push_constant) uniform P {
+    uint width;
+    uint height;
+    uint rowStrideBytes;
+    uint block;
+    uint order;
+    uint raw10;
+    uint pass;
+    uint blocksX;
+    uint blocksY;
+    uint parityR;
+    uint parityB;
+    float codesPerDn;
+    float blackLevel;
+    uint fit;
+    uint fitStride;
+    uint fieldRow0;
+    uint fieldHeight;
+    uint disparity;
+    float noiseSlope;
+    float noiseFloor;
+    layout(offset = 116) float whiteLevel;  // 0: unknown, no clipping test
+}
+pc;
+
+const int CELL = 4;  // QuadPlacement::kCell
+const int M = 4;     // blocks read around a tile
+const float kPrior = 0.02, kMinSigma = -1.0, kMaxSigma = 6.0, kLostSigma = -0.7, kTrustSigma = -0.4;
+const float kBlurLow = 1.5, kBlurHigh = 2.25;
+const float kFineLow = 0.2, kFineHigh = 0.5, kClipLow = 0.88, kClipHigh = 0.94, kMaxRatio = 8.0, kMinGreen = 4.0;
+
+// Pass 15: one workgroup per TW x 16 blocks, each invocation two blocks (x and x + 16). Block means of the
+// tile + 4 blocks, green plane of the tile + 3, smoothed green plane and splits of the tile + 2, energies of the tile + 1.
+const int TW = 32;
+const int AW = TW + 8, A = 16 + 8;  // 40 x 24
+const int GW = TW + 6, G = 16 + 6;  // 38 x 22
+const int EW = TW + 4, E = 16 + 4;  // 36 x 20
+const int NW = TW + 2, N = 16 + 2;  // 34 x 18
+shared float sMean[AW * A];          // pass 16: the tile + 3 (22 x 22)
+shared float sGreen[GW * G];         // pass 16: the tile + 2 (20 x 20)
+shared float sSmooth[EW * E];
+shared vec2 sSplit[EW * E];
+shared vec2 sEnergy[NW * N];         // gradient^2, Laplacian^2
+shared vec4 sTerms[TW * 16];         // pass 16: cell sums of the tile's cells + 2 (8 x 8), then their window sums (6 x 6)
+const int WINDOWS = 64;
+
+float sampleAt(int x, int y) { return float(imageLoad(pdRead, ivec2(x, y)).r); }
+uint roundDn(float v) { return uint(clamp(floor(v + 0.5), 0.0, 65535.0)); }
+float variance(float m) { return pc.noiseSlope * max(m - pc.blackLevel, 0.0) + pc.noiseFloor; }
+bool greenBlock(int bx, int by) {  // QuadDisparity.h quadGreenBlock
+    const bool diagonal = ((bx ^ by) & 1) == 0;
+    return pc.order == 1u || pc.order == 2u ? diagonal : !diagonal;
+}
+
+// The ring entries of an (w + 2 r) x (h + 2 r) tile around its w x h inner tile, k < 2 r (w + 2 r) + 2 r h.
+ivec2 ringAt(int k, int w, int h, int r) {
+    const int side = w + 2 * r;
+    if (k < r * side) return ivec2(k % side, k / side);
+    k -= r * side;
+    if (k < r * side) return ivec2(k % side, h + r + k / side);
+    k -= r * side;
+    const int c = k % (2 * r);
+    return ivec2(c < r ? c : w + c, r + k / (2 * r));
+}
+int mirrored(int v, int n) { return v < 0 ? -v : (v >= n ? 2 * n - 2 - v : v); }
+void loadBlock(ivec2 q, int bw, int bh, out float s[4]) {  // mirrored about the frame's edge blocks
+    const int x = 2 * mirrored(q.x, bw), y = 2 * mirrored(q.y, bh);
+    s = float[4](sampleAt(x, y), sampleAt(x + 1, y), sampleAt(x, y + 1), sampleAt(x + 1, y + 1));
+}
+float meanOf(float s[4]) { return 0.25 * ((s[0] + s[1]) + (s[2] + s[3])); }
+void stageGateBlock(ivec2 t, float s[4]) {  // t in the mean tile (origin tile - 4)
+    sMean[t.y * AW + t.x] = meanOf(s);
+    const ivec2 e = t - 2;
+    if (e.x >= 0 && e.y >= 0 && e.x < EW && e.y < E)
+        sSplit[e.y * EW + e.x] = vec2((s[1] + s[3]) - (s[0] + s[2]), (s[2] + s[3]) - (s[0] + s[1]));
+}
+vec2 splitAt(ivec2 q, int l) {  // block q, its index in sSplit: the green plane of the splits
+    return greenBlock(q.x, q.y) ? sSplit[l] : 0.25 * ((sSplit[l + 1] + sSplit[l - 1]) + (sSplit[l + EW] + sSplit[l - EW]));
+}
+vec2 splitRow(ivec2 q, int l) { return (splitAt(q - ivec2(1, 0), l - 1) + splitAt(q + ivec2(1, 0), l + 1)) + 2.0 * splitAt(q, l); }
+float greenRow(int l) { return (sGreen[l - 1] + sGreen[l + 1]) + 2.0 * sGreen[l]; }
+
+void gatePass(int bw, int bh, ivec2 b0, int lidx, ivec2 lid) {
+    for (int h = 0; h < 2; ++h) {
+        const ivec2 t = lid + ivec2(16 * h, 0);
+        float s[4];
+        loadBlock(b0 + t, bw, bh, s);
+        stageGateBlock(t + M, s);
+    }
+    for (int k = lidx; k < AW * A - TW * 16; k += 256) {
+        const ivec2 t = ringAt(k, TW, 16, M);
+        float s[4];
+        loadBlock(b0 - M + t, bw, bh, s);
+        stageGateBlock(t, s);
+    }
+    barrier();
+    for (int i = lidx; i < GW * G; i += 256) {
+        const ivec2 q = b0 - 3 + ivec2(i % GW, i / GW);
+        const int l = (i / GW + 1) * AW + (i % GW + 1);
+        sGreen[i] = greenBlock(q.x, q.y) ? sMean[l] : 0.25 * ((sMean[l + 1] + sMean[l - 1]) + (sMean[l + AW] + sMean[l - AW]));
+    }
+    barrier();
+    for (int i = lidx; i < EW * E; i += 256) {
+        const int l = (i / EW + 1) * GW + (i % EW + 1);
+        sSmooth[i] = ((greenRow(l - GW) + greenRow(l + GW)) + 2.0 * greenRow(l)) * 0.0625;
+    }
+    barrier();
+    for (int i = lidx; i < NW * N; i += 256) {
+        const int c = (i / NW + 1) * EW + (i % NW + 1);
+        const float ex = 0.5 * (sSmooth[c + 1] - sSmooth[c - 1]), ey = 0.5 * (sSmooth[c + EW] - sSmooth[c - EW]);
+        const float lap = sSmooth[c] - 0.25 * ((sSmooth[c + 1] + sSmooth[c - 1]) + (sSmooth[c + EW] + sSmooth[c - EW]));
+        sEnergy[i] = vec2(ex * ex + ey * ey, lap * lap);
+    }
+    barrier();
+    const float clipLow = pc.whiteLevel > pc.blackLevel ? pc.blackLevel + kClipLow * (pc.whiteLevel - pc.blackLevel) : 1e9;
+    for (int h = 0; h < 2; ++h) {
+        const ivec2 t = lid + ivec2(16 * h, 0);
+        const ivec2 q = b0 + t;
+        vec4 terms = vec4(0.0);
+        if (q.x < bw && q.y < bh) {
+            float top = 0.0, g2 = 0.0, l2 = 0.0;
+            for (int j = -1; j <= 1; ++j)
+                for (int k = -1; k <= 1; ++k) {
+                    top = max(top, sMean[(t.y + M + j) * AW + t.x + M + k]);
+                    const vec2 en = sEnergy[(t.y + 1 + j) * NW + t.x + 1 + k];
+                    g2 += en.x;
+                    l2 += en.y;
+                }
+            if (top < clipLow) {
+                const int l = (t.y + 2) * EW + t.x + 2;
+                const vec2 split = ((splitRow(q - ivec2(0, 1), l - EW) + splitRow(q + ivec2(0, 1), l + EW)) + 2.0 * splitRow(q, l)) * 0.0625;
+                const float fine = clamp((kFineHigh * g2 - l2) / ((kFineHigh - kFineLow) * g2 + 1e-6), 0.0, 1.0);
+                const float w = fine / (1.0 + variance(sSmooth[l]));
+                const float r = 4.0 * l2 / (g2 + 1e-6);
+                const float gain = 0.5 * (1.0 + 0.625 * r / (1.0 + 0.165 * r));
+                const float ex = gain * (sSmooth[l + 1] - sSmooth[l - 1]), ey = gain * (sSmooth[l + EW] - sSmooth[l - EW]);
+                terms = vec4(w * (split.x * ex), w * (ex * ex), w * (split.y * ey), w * (ey * ey));
+            }
+        }
+        sTerms[t.y * TW + t.x] = terms;  // blocks outside the frame add 0 (exact)
+    }
+    barrier();
+    if (lidx < TW / CELL * 4) {  // one cell each, its blocks in raster order (QuadPlacement.h)
+        const int cx = lidx % (TW / CELL), cy = lidx / (TW / CELL);
+        vec4 acc = vec4(0.0);
+        for (int j = 0; j < CELL; ++j)
+            for (int i = 0; i < CELL; ++i) acc += sTerms[(cy * CELL + j) * TW + cx * CELL + i];
+        const ivec2 c = b0 / CELL + ivec2(cx, cy);
+        const int cw = (bw + CELL - 1) / CELL, ch = (bh + CELL - 1) / CELL;
+        if (c.x < cw && c.y < ch) imageStore(termImage, c, acc);
+    }
+}
+
+// A window that reads far below zero is aliased texture, not depth: in focus.
+float trusted(float sigma) {
+    return 1.0 + clamp((sigma - kLostSigma) / (kTrustSigma - kLostSigma), 0.0, 1.0) * (sigma - 1.0);
+}
+
+void correctPass(int bw, int bh, ivec2 b0, int lidx, ivec2 lid) {
+    const int cw = (bw + CELL - 1) / CELL, ch = (bh + CELL - 1) / CELL;
+    const ivec2 c0 = b0 / CELL;
+    if (lidx < 64) {
+        const ivec2 c = c0 - 2 + ivec2(lidx % 8, lidx / 8);
+        sTerms[lidx] = c.x >= 0 && c.y >= 0 && c.x < cw && c.y < ch ? imageLoad(termRead, c) : vec4(0.0);
+    }
+    float s[4];
+    loadBlock(b0 + lid, bw, bh, s);
+    sMean[(lid.y + 3) * 22 + lid.x + 3] = meanOf(s);
+    if (lidx < 22 * 22 - 256) {
+        const ivec2 t = ringAt(lidx, 16, 16, 3);
+        float h[4];
+        loadBlock(b0 - 3 + t, bw, bh, h);
+        sMean[t.y * 22 + t.x] = meanOf(h);
+    }
+    barrier();
+    for (int i = lidx; i < 20 * 20; i += 256) {
+        const ivec2 g = b0 - 2 + ivec2(i % 20, i / 20);
+        const int a = (i / 20 + 1) * 22 + (i % 20 + 1);
+        sGreen[i] = greenBlock(g.x, g.y) ? sMean[a] : 0.25 * ((sMean[a + 1] + sMean[a - 1]) + (sMean[a + 22] + sMean[a - 22]));
+    }
+    if (lidx < 36) {  // window of cell c0 - 1 + (i, j): its 3 x 3 cells in raster order (outside cells add 0)
+        const int i = lidx % 6, j = lidx / 6;
+        vec4 acc = vec4(0.0);
+        for (int dj = -1; dj <= 1; ++dj)
+            for (int di = -1; di <= 1; ++di) acc += sTerms[(j + 1 + dj) * 8 + (i + 1 + di)];
+        sTerms[WINDOWS + lidx] = acc;
+    }
+    barrier();
+    const ivec2 q = b0 + lid;
+    if (q.x >= bw || q.y >= bh) return;
+    const float fx = (float(q.x) + 0.5) * (1.0 / float(CELL)) - 0.5, fy = (float(q.y) + 0.5) * (1.0 / float(CELL)) - 0.5;
+    const int cx0 = clamp(int(floor(fx)), 0, cw - 1), cx1 = min(cx0 + 1, cw - 1);
+    const int cy0 = clamp(int(floor(fy)), 0, ch - 1), cy1 = min(cy0 + 1, ch - 1);
+    const float tx = clamp(fx - float(cx0), 0.0, 1.0), ty = clamp(fy - float(cy0), 0.0, 1.0);
+    const int cxs[4] = int[4](cx0, cx1, cx0, cx1), cys[4] = int[4](cy0, cy0, cy1, cy1);
+    float sxc[4], syc[4];
+    for (int k = 0; k < 4; ++k) {
+        const vec4 t = sTerms[WINDOWS + (cys[k] - c0.y + 1) * 6 + (cxs[k] - c0.x + 1)];
+        const int n = (min(CELL * (cxs[k] + 2), bw) - max(CELL * (cxs[k] - 1), 0)) *
+                      (min(CELL * (cys[k] + 2), bh) - max(CELL * (cys[k] - 1), 0));
+        const float prior = kPrior * float(n);
+        sxc[k] = trusted(clamp((t.x + prior) / (t.y + prior), kMinSigma, kMaxSigma));
+        syc[k] = trusted(clamp((t.z + prior) / (t.w + prior), kMinSigma, kMaxSigma));
+    }
+    const float topX = sxc[0] + (sxc[1] - sxc[0]) * tx, bottomX = sxc[2] + (sxc[3] - sxc[2]) * tx;
+    const float topY = syc[0] + (syc[1] - syc[0]) * tx, bottomY = syc[2] + (syc[3] - syc[2]) * tx;
+    const float sigmaX = topX + (bottomX - topX) * ty, sigmaY = topY + (bottomY - topY) * ty;
+    const int l = (lid.y + 2) * 20 + lid.x + 2;
+    const int x = 2 * q.x, y = 2 * q.y;
+    const float hi = max(max(s[0], s[1]), max(s[2], s[3]));
+    const bool clips = pc.whiteLevel > pc.blackLevel;
+    const float clipLow = clips ? pc.blackLevel + kClipLow * (pc.whiteLevel - pc.blackLevel) : 1e9;
+    const float clipHigh = clips ? pc.blackLevel + kClipHigh * (pc.whiteLevel - pc.blackLevel) : 2e9;
+    const float fade = clamp((clipHigh - hi) / (clipHigh - clipLow), 0.0, 1.0);
+    const float ratio = clamp((meanOf(s) - pc.blackLevel) / max(sGreen[l] - pc.blackLevel, kMinGreen), 0.0, kMaxRatio);
+    const float slopeX = (8.0 * (sGreen[l + 1] - sGreen[l - 1]) - (sGreen[l + 2] - sGreen[l - 2])) * (1.0 / 24.0);
+    const float slopeY = (8.0 * (sGreen[l + 20] - sGreen[l - 20]) - (sGreen[l + 40] - sGreen[l - 40])) * (1.0 / 24.0);
+    const float mx = fade * ratio * ((1.0 - sigmaX) * 0.5) * slopeX;
+    const float my = fade * ratio * ((1.0 - sigmaY) * 0.5) * slopeY;
+    const float blurX = fade * clamp((sigmaX - kBlurLow) / (kBlurHigh - kBlurLow), 0.0, 1.0);
+    const float blurY = fade * clamp((sigmaY - kBlurLow) / (kBlurHigh - kBlurLow), 0.0, 1.0);
+    const float cx = mx - blurX * ((((s[1] + s[3]) - (s[0] + s[2])) + 4.0 * mx) - 2.0 * ratio * slopeX) * 0.25;
+    const float cy = my - blurY * ((((s[2] + s[3]) - (s[0] + s[1])) + 4.0 * my) - 2.0 * ratio * slopeY) * 0.25;
+    const float cd = max(blurX, blurY) * ((s[0] + s[3]) - (s[1] + s[2])) * 0.25;
+    for (int k = 0; k < 4; ++k) {
+        const float ox = (k & 1) != 0 ? 1.0 : -1.0, oy = (k & 2) != 0 ? 1.0 : -1.0;
+        imageStore(rawImage, ivec2(x + (k & 1), y + (k >> 1)), uvec4(roundDn(s[k] + (cx * ox + cy * oy - cd * ox * oy)), 0u, 0u, 0u));
+    }
+}
+
+void main() {
+    const int bw = int(pc.width / 2u), bh = int(pc.height / 2u);
+    const int lidx = int(gl_LocalInvocationIndex);
+    const ivec2 lid = ivec2(gl_LocalInvocationID.xy);
+    if ((specializedPass != 0u ? specializedPass : pc.pass) == 15u)
+        gatePass(bw, bh, ivec2(gl_WorkGroupID.xy) * ivec2(TW, 16), lidx, lid);
+    else
+        correctPass(bw, bh, ivec2(gl_WorkGroupID.xy) * 16, lidx, lid);
+}

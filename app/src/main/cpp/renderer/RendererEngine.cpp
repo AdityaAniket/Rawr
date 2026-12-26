@@ -1040,9 +1040,35 @@ std::vector<uint8_t> RendererEngine::render(DngSource& source, const std::string
     if (options.overview) {
         context.ultraHdrEnabled = false;
     }
+    context.gainMapFitParams.reset();
     if (context.ultraHdrEnabled) {
         context.gainmapCstRowMajor = source.cameraToSrgb;
         context.hasGainmapCst = true;
+        // Same contract as single-frame capture: fit the wide-range map on
+        // the GPU while it is still in VRAM for full-resolution RGB maps up
+        // to kGainMapFitMaxPixels; diagnostic dumps keep the CPU fit.
+        const uint64_t pixels = uint64_t(w) * h;
+        if (!context.diagnosticsEnabled && pixels <= rawrcam::color::kGainMapFitMaxPixels) {
+            rawrcam::color::UltraHdrParams uh;
+            uh.enabled = true;
+            uh.gainMapMinLog2 = context.gainmapParams.minLog2;
+            uh.gainMapMaxLog2 = context.gainmapParams.maxLog2;
+            uh.gamma = context.gainmapParams.gamma;
+            uh.offsetSdr = context.gainmapParams.offsetSdr;
+            uh.offsetHdr = context.gainmapParams.offsetHdr;
+            uh.hdrCapacityMinLog2 = context.gainmapParams.hdrCapacityMin;
+            uh.hdrCapacityMaxLog2 = context.gainmapParams.hdrCapacityMax;
+            uh.clipBoost = context.gainmapParams.clipBoost;
+            uh.satProtect = context.gainmapParams.satProtect;
+            uh.multiChannelMap = context.gainmapParams.multiChannelMap;
+            uh.mapBlurSigma = context.gainmapParams.mapBlurSigma;
+            uh.fullResMap = context.gainmapParams.fullResMap;
+            uh.glowStrength = context.gainmapParams.glowStrength;
+            uh.glowMax = context.gainmapParams.glowMax;
+            if (uh.fullResMap && uh.gamma == 1.0f && uh.gainMapMinLog2 == 0.0f && uh.gainMapMaxLog2 > 0.0f &&
+                uh.offsetSdr > 0.0f && uh.offsetHdr > 0.0f)
+                context.gainMapFitParams = uh;
+        }
     }
     // reset() destroys persisted engines. Only release the previous output;
     // successful calls have already consumed the worker completion.

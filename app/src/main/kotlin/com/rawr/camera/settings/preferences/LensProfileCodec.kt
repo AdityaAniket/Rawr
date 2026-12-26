@@ -31,6 +31,7 @@ import com.rawr.camera.settings.model.RawStreamSettings
 import com.rawr.camera.settings.model.BufferSettings
 import com.rawr.camera.settings.model.LensExposure
 import com.rawr.camera.settings.model.LensLevels
+import com.rawr.camera.settings.model.LensColourMatrix
 import com.rawr.camera.settings.model.LensMirror
 import com.rawr.camera.settings.model.LensOutputSize
 import com.rawr.camera.settings.model.LensProfile
@@ -273,7 +274,7 @@ internal object LensProfileCodec {
             objectField(streams, "photo")?.let { photo ->
                 streamSize(photo, required = true)
                 buffers(photo, count = true)
-                number(photo, "mergeFrameLimit", 0.0..90.0, true)
+                number(photo, "mergeFrameLimit", 0.0..100.0, true)
                 flags(photo, "mergeFramesOneByOne", "includePreview")
                 levels(photo)
             }
@@ -382,6 +383,7 @@ internal object LensProfileCodec {
             }
             objectField(image, "distortion")
             choice(image, "mirror", LensMirror.entries.map { it.wireName })
+            choice(image, "colourMatrix", LensColourMatrix.entries.map { it.wireName })
         }
     }
 
@@ -486,6 +488,7 @@ internal object LensProfileCodec {
                 }
                 i.distortion?.let { put("distortion", JSONObject(it)) }
                 if (i.mirror != LensMirror.None) put("mirror", i.mirror.wireName)
+                if (i.colourMatrix != LensColourMatrix.Auto) put("colourMatrix", i.colourMatrix.wireName)
                 if (i.dcpProfiles.isNotEmpty() && dcpDir == null) {
                     put("dcpProfiles", JSONArray().apply {
                         i.dcpProfiles.distinctBy { it.file }.forEach { put(JSONObject().put("file", it.file).put("name", it.name)) }
@@ -566,7 +569,7 @@ internal object LensProfileCodec {
                         choice = choice,
                         useCase = useCase(p),
                         bufferUsage = bufferUsage(p),
-                        mergeFrameLimit = p.optInt("mergeFrameLimit").coerceIn(0, 90),
+                        mergeFrameLimit = p.optInt("mergeFrameLimit").coerceIn(0, 100),
                         mergeFramesOneByOne = p.optBoolean("mergeFramesOneByOne"),
                         includePreview = p.optBoolean("includePreview", true),
                         bufferCount = p.optJSONObject("buffers")?.optInt("count", 0) ?: 0,
@@ -633,6 +636,7 @@ internal object LensProfileCodec {
                 } ?: LensCropEdges(),
                 distortion = image?.optJSONObject("distortion")?.toString(),
                 mirror = LensMirror.fromWire(image?.optString("mirror")),
+                colourMatrix = LensColourMatrix.fromWire(image?.optString("colourMatrix")),
                 dcp = image?.optJSONObject("dcp")?.let { d ->
                     d.optString("file").takeIf { DcpFileStore.isFileName(it) }?.let { BundledDcpProfiles.reference(it, d.optString("name")) }
                 },

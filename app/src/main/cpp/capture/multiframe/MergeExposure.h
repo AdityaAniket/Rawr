@@ -19,14 +19,14 @@ inline constexpr std::uint32_t kMergeAlgorithmHdrPlusBracketed = 3u;
 // (native/astro_stack) combines the frames, read from the journal. Average = SMOOTH (one long exposure, tripod),
 // Lighten = LIGHT TRAILS (brightest moment where something passed), Aligned = SMOOTH handheld (daylight's short
 // viewfinder frames, each aligned to the middle one and averaged; frames that don't line up are left out).
-// 8 is his Night / Astro stack (sky aligned on the stars): reserved, not offered here yet.
+// Astro = NIGHT's ASTRO (Dec 25): his Night / Astro stack, the sky aligned on the stars and the ground fixed.
 inline constexpr std::uint32_t kMergeAlgorithmAstro = 8u;
 inline constexpr std::uint32_t kMergeAlgorithmMotionAverage = 9u;
 inline constexpr std::uint32_t kMergeAlgorithmMotionLighten = 10u;
 inline constexpr std::uint32_t kMergeAlgorithmMotionAligned = 11u;
 // Merges done by native/astro_stack from the journal (never live, no GPU merge).
 inline constexpr bool isStackerMerge(std::uint32_t a) noexcept {
-    return a == kMergeAlgorithmMotionAverage || a == kMergeAlgorithmMotionLighten || a == kMergeAlgorithmMotionAligned;
+    return a == kMergeAlgorithmAstro || a == kMergeAlgorithmMotionAverage || a == kMergeAlgorithmMotionLighten || a == kMergeAlgorithmMotionAligned;
 }
 // Rexture (native/multiframe/merge_rexture): equal-exposure bursts at native resolution. One merge window holds up
 // to kRextureMaxPixels (~72 bytes of arena per pixel: ~0.91 GiB at 13 MP, ~3.45 GiB at 50 MP on the device, between

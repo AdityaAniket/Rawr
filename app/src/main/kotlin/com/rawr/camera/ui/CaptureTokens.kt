@@ -116,9 +116,14 @@ internal fun Modifier.flatPanel(color: Color, shape: Shape = RectangleShape, ove
     }
 
 /** Backing of a sheet over the picture, with the same hairline as the panels in the matte look. */
-internal fun Modifier.flatSheet(shape: Shape, before: Color = Color.Black.copy(alpha = .62f)): Modifier =
+@androidx.compose.runtime.Composable
+internal fun Modifier.flatSheet(shape: Shape, before: Color = Color.Black.copy(alpha = .62f),
+                                /** Drawn on the dock's own sheet (FILM, LOOK), which keeps the least backing. */
+                                nested: Boolean = false): Modifier =
     if (CaptureFlat.on) {
-        background(CaptureFlat.sheet, shape).let { m -> CaptureFlat.edge?.let { m.border(.75.dp, it, shape) } ?: m }
+        val keys = LocalKeysAlpha.current
+        val sheet = CaptureFlat.sheet
+        background(sheet.copy(alpha = if (nested && DockLayout.active) sheet.alpha * keys else sheetAlpha(sheet.alpha, keys)), shape).let { m -> CaptureFlat.edge?.let { m.border(.75.dp, it, shape) } ?: m }
     } else {
         background(before, shape)
     }

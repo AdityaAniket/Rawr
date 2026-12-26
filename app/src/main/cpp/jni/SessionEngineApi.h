@@ -43,8 +43,10 @@ void setSensedFlickerPeriodNs(EngineHandle handle, int64_t periodNs) noexcept;
 // rawr auto exposure: opt-in app-owned AE (NativeCameraController::RawrAeConfig).
 void setRawrAutoExposure(EngineHandle handle, bool enabled, int nightLook, int isoMin, int isoMax,
                          int64_t shutterStartNs, int64_t shutterMaxNs, float balanceEv, float maxDigitalGainEv,
-                         int speed, int metering) noexcept;
+                         int speed, int metering, bool tuned17u) noexcept;
 void selectLens(EngineHandle handle, const std::string& lensId) noexcept;
+// Rawr 17U fork: camera 0: this lens's recording stage, built ahead (NativeCameraController::prepareLens).
+void prepareLens(EngineHandle handle, const std::string& lensId) noexcept;
 // Rawr 17U fork: whether the lens's RAW fills the running recording (true when not recording).
 bool videoLensFits(EngineHandle handle, const std::string& lensId) noexcept;
 bool setCameraProfile(EngineHandle handle, const std::string& json) noexcept;
@@ -82,6 +84,7 @@ void setLocalTone(EngineHandle handle, float shadowsEv, float highlightsEv, floa
 void setExpectedMergeFrames(EngineHandle handle, uint32_t frames) noexcept;
 void setAutoMinFps(EngineHandle handle, int fps) noexcept;
 void setAePriorityDisabled(EngineHandle handle, bool disabled) noexcept;
+void setFaceDetectionEnabled(EngineHandle handle, bool enabled) noexcept;
 bool setRecordingFps(EngineHandle handle, int fps) noexcept;
 // Rawr 17U fork: RAW video's monitor surface (ownership passes on) and its targeting.
 void setRawVideoMonitor(EngineHandle handle, ANativeWindow* window) noexcept;

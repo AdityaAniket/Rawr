@@ -149,7 +149,7 @@ internal fun LevelsRows(levels: LensLevels, camera: ProbedCamera?, tagPrefix: St
         if (levels.isStatic) {
             var perChannel by remember { mutableStateOf(levels.blackRggb.distinct().size > 1) }
             SettingDivider()
-            SettingsSwitchRow(title = "Per-channel black levels", checked = perChannel) { on ->
+            SettingsSwitchRow(title = "Per-channel black levels", supportingText = "Sets the black level of red, the two greens and blue one by one.", checked = perChannel) { on ->
                 perChannel = on
                 if (!on) onChange(levels.copy(blackRggb = List(4) { levels.blackRggb.first() }))
             }

@@ -48,10 +48,10 @@ private val creditGroups = listOf(
     CreditGroup(
         "CODE AND PROFILES",
         listOf(
-            "Steve" to "HDR+ Bracketed (reworked), Dynamic Range Local, shutter sound rule, Voice Shutter, Watch Remote, the tele's aperture and focal length in EXIF",
+            "Steve" to "HDR+ Bracketed (reworked), Dynamic Range Local, shutter sound rule, Voice Shutter, Watch Remote, the tele's aperture and focal length in EXIF, two camera fixes",
             "apos-fandango (Rawr X14U)" to "Grip USB reading, gyro stabilisation, AF-L hold, NIGHT, LONG, PANO and STAR TRAILS, the stacker and BRACKET's HDR merge, burst and bracketing, METER Spot, the Ultra HDR zoom fix",
             "the-marox" to "Xiaomi 15 support, Gyroflow gyro log, the video encoder prepared while framing",
-            "mikebilly" to "The rebuilt gyro video stabilisation (PR #18)",
+            "mikebilly" to "The rebuilt gyro video stabilisation (PR #18), seamless lens switching and the zoom dial on the 17 Ultra (PR #21)",
             "Anton Tretiakov" to "LOFIC (specification and root module), the tele's optical zoom keys",
             "Alessio" to "23mm DCG4 lens profile for the 15 Ultra",
             "Unspektrawesome" to "Lens profile values for the 50 MP modes",
@@ -67,12 +67,13 @@ private val creditGroups = listOf(
             "Tadi Channel (Telegram)" to "The Multi-lens camera (t.me/TadiBlog/1130)",
             "Google android/camera-samples" to "The multi-camera sample behind the Multi-lens camera",
             "Oleg Seknin" to "BRACKET's centre and live preview",
-            "iG0Lka" to "The Minimal layout and MEM"
+            "iG0Lka" to "The Minimal layout, MEM, the METER key, standard ISO and shutter steps, see-through keys"
         )
     ),
     CreditGroup(
         "TRANSLATIONS",
-        listOf("agabey_42" to "Turkish", "arcticstellar" to "Bengali", "Vete71ROK" to "Russian (polished)")
+        listOf("agabey_42" to "Turkish", "arcticstellar" to "Bengali", "Vete71ROK" to "Russian (polished)",
+            "CoconutOvO" to "Simplified Chinese")
     ),
     CreditGroup(
         "REQUESTS, REPORTS AND TESTS",
@@ -80,7 +81,8 @@ private val creditGroups = listOf(
             "柴芜" to "", "KavasCr" to "", "Psychofedex" to "", "iG0Lka" to "", "rayfon" to "", "dvrn.drmz" to "",
             "rifandaadam" to "", "NaveenRayala" to "", "Internet Explorer" to "", "Lynette" to "",
             "Aleksander Szymczak" to "", "Matt" to "", "Tom" to "", "Galițchi Cezar" to "", "Faisal Arnob" to "",
-            "itzdfplayer" to "", "Solarvors" to "", "Oleg I" to "", "QualityDoesMatter" to ""
+            "itzdfplayer" to "", "Solarvors" to "", "Oleg I" to "", "QualityDoesMatter" to "",
+            "Pece" to ""
         )
     ),
     CreditGroup("OPEN SOURCE", listOf("" to "The libraries Rawr uses are listed under Open-source licenses"))

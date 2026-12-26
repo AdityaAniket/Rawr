@@ -112,6 +112,7 @@ bool BlockRemosaicGpu::prepareRun(uint32_t block, imaging::CfaRemosaicQuality qu
     if (quadOut && block != 2) throw std::runtime_error("block_remosaic_quad_out_block");
     field = fit && fit->active && block == 2 ? fit : nullptr;
     if (block != 2) disparity = false;
+    placementWhite_ = fit ? fit->placementWhite : 0.0f;
     if (quadOut) convert = false;
     // The chroma stage (Detail+): quad Detail, 4-aligned frame (a window starts on a multiple of 8 rows, or is the frame).
     convert = convert && block == 2 && quality == imaging::CfaRemosaicQuality::Detail && width_ % 4 == 0 &&
@@ -301,6 +302,8 @@ void BlockRemosaicGpu::submitWindow(uint32_t slot, uint32_t block, uint32_t orde
         f.fieldHeight = height_;
     }
     f.disparity = disparity;
+    f.placement = placementWhite_ > 0.0f;
+    f.whiteLevel = placementWhite_;
     f.convert = convert;
     f.convertClip = std::max(black + 1.0f, 1020.0f);
     f.noiseSlope = noiseSlope;

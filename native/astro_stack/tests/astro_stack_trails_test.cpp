@@ -356,6 +356,27 @@ int main() {
         check(turn[14] > 0.4 * kRoll && jump < 3e-5, "the roll followed, then held where it can't be measured");
     }
 
+    // Rawr 17U fork (Paulo's run, Dec 24): the ground softer from frame 7 on and staying so. Only the first two of those
+    // are left out (and rebuilt); the rest of the run is used.
+    {
+        TrailsStack ls(cfg);
+        std::vector<std::uint16_t> f(std::size_t(W) * H);
+        for (std::uint32_t i = 0; i < 30; ++i) {
+            const double soft = i >= 7 ? 0.6 + 0.02 * (i % 3) : 1.0;  // the fine texture's contrast
+            for (std::uint32_t y = 0; y < H; ++y)
+                for (std::uint32_t x = 0; x < W; ++x) {
+                    double v = kSky;
+                    if (y >= kHorizon)
+                        v = 90 + soft * (35 * std::sin(x * 0.045) * std::cos(y * 0.07) + 25 * std::sin((x + y) * 0.21));
+                    v += nrm(rng) * 3.0;
+                    f[std::size_t(y) * W + x] = std::uint16_t(std::lround(std::clamp(kBlack + v, 0.0, double(kWhite))));
+                }
+            ls.add(f.data());
+        }
+        std::printf("  softer for good: used %u of 30, dropped %u\n", ls.frames(), ls.dropped());
+        check(ls.dropped() == 2 && ls.frames() == 28, "a run whose ground turns softer for good goes on");
+    }
+
     std::printf("%s\n", failures ? "FAILED" : "ALL PASSED");
     return failures ? 1 : 0;
 }

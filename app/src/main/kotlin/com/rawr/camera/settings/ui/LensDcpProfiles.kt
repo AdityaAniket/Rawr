@@ -16,6 +16,7 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.rawr.camera.settings.model.LensColourMatrix
 import com.rawr.camera.settings.model.LensImage
 import com.rawr.camera.ui.icons.Icons
 import com.rawr.camera.ui.icons.rounded.DeleteOutline
@@ -32,14 +33,29 @@ internal fun LensDcpProfiles(
     onRemove: (String) -> Unit,
     onImport: () -> Unit,
     onMove: (Int, Int) -> Unit = { _, _ -> },
-    onSort: (Boolean) -> Unit = {}
+    onSort: (Boolean) -> Unit = {},
+    onColourMatrix: (LensColourMatrix) -> Unit = {}
 ) {
     var open by remember { mutableStateOf(false) }
     val haptics = LocalSettingsHaptics.current
     SettingsGroup(title = "Colour") {
+        DropdownChoiceRow(
+            title = "Colour matrix",
+            selected = image.colourMatrix,
+            values = LensColourMatrix.entries,
+            label = { it.label },
+            enabled = image.dcp == null,
+            supportingText = if (image.dcp == null)
+                "Which matrix turns the camera's colours into sRGB for photos and the viewfinder."
+            else "Not used while a DCP profile is selected: the profile's own matrices apply.",
+            optionText = { it.detail },
+            testTag = lensEditorTag("colourMatrix"),
+            onSelect = onColourMatrix
+        )
+        SettingDivider()
         SettingsRow(
             title = if (importing) "Importing profile…" else "DCP profile",
-            value = image.dcp?.name ?: "Camera default",
+            value = image.dcp?.name ?: "None",
             supportingText = "Applies the profile’s colour and tone before your selected look; embeds it in DNG files",
             enabled = !importing,
             testTag = lensEditorTag("dcp"),
@@ -73,7 +89,7 @@ internal fun LensDcpProfiles(
             text = {
                 Column(Modifier.fillMaxWidth().heightIn(max = 360.dp)
                     .verticalScroll(rememberScrollState()).selectableGroup()) {
-                    DcpChoice("Camera default", image.dcp == null, lensEditorTag("dcpDefault"),
+                    DcpChoice("None", image.dcp == null, lensEditorTag("dcpDefault"),
                         onSelect = { onSelect(null) })
                     ReorderableColumn(
                         list = image.availableDcps,

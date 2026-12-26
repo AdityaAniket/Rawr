@@ -5,8 +5,6 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -89,7 +87,8 @@ class AuxSensors(
             pressureSensor != null || rotationSensor != null
 
     private val classifier = FlickerClassifier()
-    private val handler = Handler(Looper.getMainLooper())
+    // Rawr 17U fork: delivered on SensorThread, not the main thread (publish() only writes a StateFlow).
+    private val handler = SensorThread.handler
 
     @Volatile private var flickerRawHz: Float? = null
     @Volatile private var flicker: FlickerFrequency? = null

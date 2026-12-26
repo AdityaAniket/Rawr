@@ -6,7 +6,7 @@
 
 > **Rawr 17U - unofficial modified version of Rawr.**
 > Based on Rawr 0.5.2 by adityawarmanfw (GPL-3.0-only, see `NOTICE` and `LICENSE`), synced with its main
-> branch up to #227 (its capture elements UI, #188 and #193, is the Original layout):
+> branch up to #242 (its capture elements UI, #188 and #193, is the Original layout):
 > [github.com/adityawarmanfw/rawr](https://github.com/adityawarmanfw/rawr)
 >
 > Modified by Paulo Gonçalves ([@utalpt](https://github.com/utalpt)), November 2026. Not affiliated with
@@ -40,7 +40,7 @@
   version they build on, e.g. `0.5.1-17u.1`, and each one installs over the previous.
 - Watch Remote (written by Steve): the watch app is `rawr17u-remote-wear-<version>.apk` on the same release, installed on a Wear
   OS watch paired with the phone (same version as the phone app).
-- Test build: [rawr-debug.apk](https://github.com/utalpt/rawr/releases/download/debug/rawr-debug.apk)
+- Test build: [rawr17u-debug.apk](https://github.com/utalpt/rawr/releases/download/debug/rawr17u-debug.apk)
   ([release page](https://github.com/utalpt/rawr/releases/tag/debug)). Every push to `xiaomi-17u` rebuilds it;
   install it over the previous one.
 - Lens setup (50 MP, 200 MP tele, vendor keys, merge limits) is built into the APK. If you restored an older
@@ -55,7 +55,7 @@
 
 Everything the fork adds, kept here also once Ed has taken it into Rawr: those items say *(Already in
 Rawr: Ed's #N)*, with the pull request it came in. Entry by entry, with how each was checked:
-[CHANGELOG.md](CHANGELOG.md). Synced with Ed's main up to #227 (18 Dec 2026; his capture elements UI, #188 and #193, is the Original layout; his #209-#213 took in this fork's own changes, and his #225 is MEM in his screen, built on this fork's). Where each feature lives in the code,
+[CHANGELOG.md](CHANGELOG.md). Synced with Ed's main up to #242 (23 Dec 2026; his #243, Rexture bracketing, is not in yet; his capture elements UI, #188 and #193, is the Original layout; his #209-#213 took in this fork's own changes, and his #225 is MEM in his screen, built on this fork's). Where each feature lives in the code,
 its commits and whether it is generic or 17U-only: [Porting notes](#porting-notes-for-ed-and-other-forks).
 
 **Photo: 50 and 200 MP**
@@ -90,7 +90,7 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
 - **Photo aspect ratios:** 3:2 (35 mm), 5:4, 1:1, 16:9, 2.39:1 Scope and XPan 65:24, from the picker in
   the top bar. The JPEG and its gain map are cropped, the DNG stays full; 3:2 and 16:9 fill the screen width
   in the viewfinder, like 16:9 video. *(Already in Rawr: Ed's #201.)*
-- **Digital zoom:** pinch the viewfinder for up to 16x on the lens in use (Settings > Display & Control > Pinch to
+- **Digital zoom:** pinch the viewfinder for up to 28x on the lens in use (the limit from mikebilly's PR #21) (Settings > Display & Control > Pinch to
   zoom), each lens with its own zoom. The JPEG is the zoomed area (its Ultra HDR gain map resized without false
   colour in clipped highlights, after apos-fandango's fix in his Rawr X14U); the DNG stays the whole frame with the zoom in its
   EXIF. In HEVC and APV video the zoom set before recording is recorded (not in RAW video, not with gyro
@@ -106,7 +106,9 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   *(Already in Rawr: Ed's #212.)*
 - **1x 50MP Q, Tele 50MP Q, 1x 50>25 Q and Tele 50>25 Q** (experimental): the main camera's and the tele's 50 MP
   quad RAW (sensor modes 11 and 2) remosaiced by Rawr (Ed's Detail+ with his per-position correction, #191, #164,
-  #166) instead of the camera; the 50>25 Q lenses then resample to 25 MP, like 1x 50>25. In Auto WB the photo takes
+  #166) instead of the camera. On 1x 50MP Q this fork places each sample where its half of the pixel block's lens saw
+  it, instead of Ed's correction: sharp detail in sunlight had 2-pixel steps (1x 50MP still keeps a little more
+  detail there). The 50>25 Q lenses then resample to 25 MP, like 1x 50>25. In Auto WB the photo takes
   the viewfinder's white balance. The camera keeps 8 full-size frames for them, so "Hold still" is about 1.1 s with
   17 frames. With Ed's Quad Merge (#214, #216; Settings > Photo > Capture > Multiframe, off by default) the 1x 50MP Q
   and Tele 50MP Q bursts merge as quad instead (on the 17U, some handheld shots' JPEGs then show 2-pixel steps on
@@ -125,7 +127,7 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   and Spot metering uses the viewfinder exposure. Each switched frame must match its own capture request
   and sensor result before it can enter the stack. In the first seconds after opening the camera or switching to
   this lens the viewfinder's exposure is still settling, and a photo without a tap can focus short of a bright
-  subject: wait a few seconds or tap to focus. The DNG
+  subject (a known defect of the autofocus without a tap; a tap to focus avoids it until it is fixed). The DNG
   adjustment accounts for the difference between the captured exposure and the displayed brightness. A photo
   is four consecutive pairs stacked onto the steadiest one, the Long and the Short with the same alignment, averaged
   only where they agree within the noise (less noise in smooth areas, no ghosts, detail untouched). The viewfinder shows the Long and the Short merged, so highlights above
@@ -161,6 +163,10 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   scene comes out a little brighter than the viewfinder, more when the viewfinder's exposure was at its limit. The
   shutter is a stop square during a run and the screen dims; ASTRO moves to the 1x with focus at infinity. Checked
   on the 17U: 4 frames of 8 s at ISO 640 in a dark room.
+- **NIGHT > ASTRO** (in testing; from apos-fandango's Rawr X14U and this fork): from apos-fandango, his Astro stack (the
+  frames aligned on the stars, the ground kept still), his dark-sky look (JPEG only) and his sky probe. From this fork:
+  all three wired to ASTRO, the ISO read from the sky at the press, down to 50, and the 1x's measured light falloff
+  taken off the sky. On the 17U, under a full moon: 8 of 8 frames aligned, stars from 10.5 to 4.8 px long.
 - **NIGHT > STAR TRAILS** (in testing; from apos-fandango's Rawr X14U and this fork): from apos-fandango (release
   x14u-2026.12.19), the whole star trails engine and its session - 10 s frames added one by one to a running combine
   (brightness from every frame, colour from the frame where a star was brightest), frames put back in place by the
@@ -255,6 +261,15 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
 - One lens button per focal length (0.6x, 1x, tele) with a
   variant picker: `Normal`, `50MP`, `200>50` / `200>25` / `200 SF`, `ISZ` (in-sensor zoom) and the dual-gain
   readouts `DCG`, `DSG`, `DAG` (14-bit, with a per-lens ISO cap).
+- **Seamless lens switching** (17 Ultra, in testing; mikebilly's PR #21 and this fork; Settings > Photo > Capture > Lens
+  switch, Seamless by default): 0.6x, 1x and Tele (Normal) share one camera, so the viewfinder and a recording go on
+  through a switch. From mikebilly: the shared camera, a **zoom dial** from 0.6x to 120x (a sideways drag on the lens
+  buttons; on other phones too, over their own lenses), a digital zoom and exposure per lens, the stabiliser's look-ahead kept across a Tele switch. From this
+  fork: the camera part in files of its own; each switch's first frame metered before it is shown; the 1x starting at
+  its own exposure; the multi-frame buffers left alone while recording; lens profiles of one's own; the dial in the
+  theme's colour. On the 17U: more than 120 switches without falling back; 4K60 takes with switches lost 0.8 to 2.0% of
+  their frames, one 4.1%. The other modes and lenses (DCG, DSG, ISZ, 50 MP, LOFIC, front) switch as before. Not tried
+  yet in NIGHT, LONG and ASTRO.
 - **Tele optical zoom from 75 to 100 mm:** the periscope moves to any focal length in between (one tele
   button, named by the zoom the optics are at, 3.2x to 4.3x), from a **TELE** cell in the exposure row. Settings
   > Display & Control > Tele Zoom Control picks the control: **Bar** (presets and a FOCAL tape above the exposure row),
@@ -290,6 +305,17 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   manually or sets EV, shutter, ISO or the tele's optics (Settings > Display & Control > Focus ring, only on
   phones that have it), with speed and direction settings (reversed by default). The ring's reading comes from the fork author's Tele
   Zoom (utalpt/x17u-telezoom). Asked for by Psychofedex.
+- **RAWR 17U LUMA** (in testing; 17 Ultra only, in LOOKS with Ed's Rextone on, with Rawr AE and Matrix metering): RAWR
+  NTRL that follows the light, for photos. Brighter by day where the highlights have room and against the sun or bright
+  clouds, a little brighter at night and in dim rooms; shadows lifted with the blacks kept down, sky and lamps held
+  down, blues and clouds by day closer to what the eye sees.
+- **Sunlight on the 17 Ultra's 1x and Tele:** Auto white balance held within what sunlight can be (a picture full of sea
+  turned pink), and a flat lens shading map from the camera replaced by a normal one (dark corners by day).
+- **METER key** in the row above the picture, **ISO and shutter in standard steps** (1/3 or 1/2 stop, or Fine; Settings >
+  Exposure) and **see-through keys** over a 16:9 or 3:2 picture (Settings > Display & Control > Controls over the
+  picture > Buttons): all three asked for by iG0Lka.
+- **Help on the keys:** a long press on a key with no other use for it says what the key does, and Settings > Display &
+  Control lists what a long press does on the others.
 - Each lens can keep its own frame count, look, tone and film.
 - **Tap focus holds for** (Settings > Display & Control): 2, 4, 6, 10, 20 or 30 s, or until the next tap, before
   continuous AF takes over again (4 s, as before, by default). From apos-fandango's Rawr X14U (dd8556fa).
@@ -478,12 +504,13 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
 
 **Language**
 - The interface in **Portuguese, Spanish, French, German, Italian, Ukrainian and Polish** (machine-made),
-  **Turkish** (by @agabey_42), **Bengali** (by @arcticstellar) and **Russian** (machine-made, polished by
+  **Turkish** (by @agabey_42), **Bengali** (by @arcticstellar), **Simplified Chinese** (by
+  @CoconutOvO, PR #20; the texts newer than it filled in with AI) and **Russian** (machine-made, polished by
   Vete71ROK on Telegram), following the phone or chosen in Settings >
   System > Language, with **Export / Import language file** (JSON, English as
   the key) to correct a translation or add a language without a new build. The list of texts is generated
   from the sources at build time. The capture screen's keys, trays and newer texts, which were missing, are
-  translated with AI in all ten; the credits say what each person did, in each language; the list is in
+  translated with AI in all eleven; the credits say what each person did, in each language; the list is in
   alphabetical order. *(Already in Rawr: Ed's #200.)*
 
 **Video**
@@ -658,6 +685,7 @@ Credits are in the commits and in the code comments.
 | Photo aspect ratios | `model/PhotoAspect.kt`, `encoding/jpeg/JpegAspectCrop.h`, `JpegCaptureWriter.cpp`, `CaptureTopBar.kt` | 485a3603 | Generic |
 | Video aspect ratios (cinema) | `video/VideoAspect.kt`, `video_pipeline/VideoCrop.h`, `SessionEngine.cpp` | 57372f10, 6026a5b5 | Generic |
 | 4K60 10-bit fast path | `cpp/video/VideoFastPath`, `shaders/video_fast_yuv.comp`, `VideoRecorder.cpp` | 70181e75 | Generic shaders; tuned on the 17U |
+| Seamless lens switching (mikebilly's PR #21 and this fork) | `camera/logical/` (`CameraZero.inl`, `CameraZeroSession.inl`, `FirstFrameMeter.h`), calls in `NativeCameraController.cpp`, `ui/ZoomDial.kt`, `settings/model/LensSwitchSettings.kt` | b3a52ac6 | 17U only (the shared camera) |
 | Stabilisation (mikebilly's PR #18), Level horizon, Lighter | `geometry/Stabilizer.h`, `StabilizerTuning.h`, `cpp/video/VideoFastPath` (warp, turn and tight passes), `shaders/video_fast_yuv.comp`, `VideoRecorder.cpp` (stabilizerReach), `video/StabilizerSensor.kt` | b4dacfc9 (mikebilly's PR #18 with the fork's part), 225e781b, fe7d3542, 1b6735c8 | Generic (mikebilly's stabiliser; figures from the 17U) |
 | Photo frames | `frame/PhotoFrame.kt` (designs, drawing, EXIF and gain map), `frame/FrameActivity.kt`, hooks in `CaptureViewModel.kt`, `BracketHdr.kt`, `PanoMerger.kt`, `RendererOutputPublisher.kt` | d510f9bc | Generic |
 | The fork's settings in Ed's backup | `settings/preferences/ForkBackup.kt`, three hooks in `SettingsBackupStore.kt`, one in `SettingsActivity.kt` | f9bfc55a, a6cf79ac | Generic (lists the fork's preference files) |

@@ -33,7 +33,9 @@ internal class CaptureSettingsSync(
     /** Mains flicker confirmed by the phone's flicker sensor; must emit at once (null = none). */
     private val sensedFlicker: Flow<FlickerFrequency?> = flowOf(null),
     /** Period of any flicker the sensor confirmed, mains or PWM, ns; must emit at once (0 = none). */
-    private val sensedFlickerPeriodNs: Flow<Long> = flowOf(0L)
+    private val sensedFlickerPeriodNs: Flow<Long> = flowOf(0L),
+    /** The region the phone is in, for the mains frequency guess (re-read whenever the setting is applied). */
+    private val mainsRegion: () -> String = { java.util.Locale.getDefault().country }
 ) {
     private val bindings = mutableListOf<suspend () -> Unit>()
     private var firstApplies = 0
@@ -116,8 +118,9 @@ internal class CaptureSettingsSync(
         }
         // Auto follows the flicker sensor when the phone has one (see antibandingModeFor).
         syncStream(
-            combine(values.map { it.antiFlicker }.distinctUntilChanged(), sensedFlicker) { setting, flicker ->
-                com.rawr.camera.settings.model.antibandingModeFor(setting, flicker?.hz)
+            combine(values.map { it.antiFlicker to it.rawrAe.enabled }.distinctUntilChanged(), sensedFlicker) { (setting, rawrAeOn), flicker ->
+                // From Ed's #237: with rawr AE (no camera flicker detection), the region's mains frequency.
+                com.rawr.camera.settings.model.antibandingModeFor(setting, flicker?.hz, rawrAeOn, mainsRegion())
             }.distinctUntilChanged()
         ) { previewCoordinator.setAntibandingMode(it) }
         // rawr AE keeps its shutter in step with it under Auto, PWM LEDs included (native FlickerPeriod.h).
@@ -145,14 +148,18 @@ internal class CaptureSettingsSync(
         // on the local tone lift matches the still's.
         syncSetting({
             if (!it.isVideo && it.experimentalMultiframeEnabled)
-                (it.activeMultiframeTuning.zslFrames() + it.activeMultiframeTuning.allPostShutterFrames()).coerceIn(1, 90)
+                (it.activeMultiframeTuning.zslFrames() + it.activeMultiframeTuning.allPostShutterFrames()).coerceIn(1, 100)
             else 1
         }) { previewCoordinator.setExpectedMergeFrames(it) }
         syncSetting({ it.maxPostGainId }) {
             previewCoordinator.setMaxAePostGain(com.rawr.camera.settings.model.maxPostGainForId(it))
         }
         syncSetting({ it.aePriorityDisabled }) { previewCoordinator.setAePriorityDisabled(it) }
-        syncSetting({ it.rawrAe }) { previewCoordinator.setRawrAutoExposure(it) }
+        syncSetting({ it.faceDetectionEnabled }) { previewCoordinator.setFaceDetectionEnabled(it) }
+        // Rawr 17U fork: the look in use may add the daylight adjustments (LookSettings.daylight).
+        syncSetting({
+            it.rawrAe to (it.lookEngineEnabled && com.rawr.camera.settings.model.BuiltInLooks.on17Ultra && it.effectiveLook().daylight)
+        }) { (ae, daylight) -> previewCoordinator.setRawrAutoExposure(ae, daylight) }
         syncSetting({ it.autoMinFpsId }) {
             previewCoordinator.setAutoMinFps(com.rawr.camera.settings.model.autoMinFpsForId(it))
         }

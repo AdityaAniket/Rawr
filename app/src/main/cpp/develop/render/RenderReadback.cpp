@@ -213,12 +213,15 @@ void completeReadback(RenderResources& resources, RenderCommandSession& commands
             done.tonemapMs = ms(6, 7);
             done.lookStageMs = resources.lookEngine() ? ms(12, 13) : 0.0;
             done.denoiseMs = (rendered.denoiseStrength > 0.0f || rendered.chromaDenoise) ? ms(10, 11) : 0.0;
-            done.gainmapMs = rendered.ultraHdrEnabled ? ms(8, 9) : 0.0;
+            const bool gpuGainMapFit = resources.gainMapFit() != nullptr;
+            done.gainmapMs = rendered.ultraHdrEnabled ? (gpuGainMapFit ? ms(8, 18) : ms(8, 9)) : 0.0;
+            done.gainmapFitMs = rendered.ultraHdrEnabled && gpuGainMapFit ? ms(18, 19) : 0.0;
             emit("STILL_GPU_TIMING requestId=" + std::to_string(rendered.requestId) +
                  " wbMs=" + std::to_string(done.colorProcessingMs) + " rtHighlightMs=" +
                  std::to_string(done.highlightReconstructionMs) + " fccMs=" + std::to_string(done.refinementMs) +
                  " tonemapMs=" + std::to_string(done.tonemapMs) + " denoiseMs=" + std::to_string(done.denoiseMs) +
                  " gainmapMs=" + std::to_string(done.gainmapMs) +
+                 " gainmapFitMs=" + std::to_string(done.gainmapFitMs) +
                  " gainmapClip=" + std::to_string(gainmapClipUsed ? 1 : 0) +
                  " gainmapBoost=" + std::to_string(gainmapClipBoost) + " colorRender=" +
                  std::string(rawrcam::tonemap_integration::colorRenderProfileName(rendered.colorRenderProfile)) +
@@ -232,7 +235,7 @@ void completeReadback(RenderResources& resources, RenderCommandSession& commands
     // lands here, keeping the EXIF parts exact in both cases.
     done.queueGapsMs = std::max(0.0, done.queueGapsMs - (done.colorProcessingMs + done.highlightReconstructionMs +
                                                          done.refinementMs + done.tonemapMs + done.lookStageMs + done.denoiseMs +
-                                                         done.gainmapMs + done.postTailMs));
+                                                         done.gainmapMs + done.gainmapFitMs + done.postTailMs));
 
     // Keep the canonical TonemapEngine RGBA8 byte order. Step 3 has no
     // Android Bitmap/JPEG consumer yet, so no platform-specific channel swap belongs here.

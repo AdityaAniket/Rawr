@@ -8,11 +8,27 @@
 #include "metadata/CameraMetadataReader.h"
 #include "imaging/LoficGrab.h"
 #ifdef __ANDROID__
+#include <sys/system_properties.h>
+
 #include "video/RawVideoWriter.h"  // Rawr 17U fork: RAW video
 #endif
 #include "metadata/MetadataDiagnostics.h"
 
 namespace rawrcam::camera {
+namespace {
+bool isXiaomi17Ultra() {
+#ifdef __ANDROID__
+    static const bool match = [] {
+        char device[PROP_VALUE_MAX] = {};
+        __system_property_get("ro.product.device", device);
+        return std::string(device) == "nezha";
+    }();
+    return match;
+#else
+    return false;
+#endif
+}
+}  // namespace
 void CameraResultProcessor::reset() {
     resultState_.reset();
     loficRecovery_ = {};
@@ -47,6 +63,39 @@ CameraResultActions CameraResultProcessor::process(const CameraRequest* requestC
         frame->blackLevelPhysicalRggb = staticLevels->blackRggb;
         frame->effectiveWhiteLevel = staticLevels->white;
         frame->effectiveWhiteLevelSource = metadata::EffectiveWhiteLevelSource::ProfileStatic;
+    }
+    // Rawr 17U fork: a daylight frame whose shading map has no vignetting in it (LensShadingRepair.h).
+    if (frame && cameraContext && isXiaomi17Ultra()) {
+        const int slot = LensShadingRepair::slot(cameraContext->cameraId, cameraContext->lensId);
+        const bool own = shadingRepair_.hasLast(slot);
+        const float weight = shadingRepair_.apply(slot, frame->lensShadingMap, frame->lensShadingMapWidth,
+                                                  frame->lensShadingMapHeight, frame->exposureTimeNs, frame->sensitivity);
+        if ((weight > 0.0f) != shadingRepaired_) {
+            shadingRepaired_ = weight > 0.0f;
+            diag("CAMERA_LENS_SHADING_FLAT lens=" + cameraContext->lensId + " repaired=" +
+                 std::to_string(int(shadingRepaired_)) + " weight=" + std::to_string(weight) +
+                 " from=" + (own ? "last" : "built-in"));
+        }
+    }
+    // Rawr 17U fork: Auto's red held to sunlight's in strong light (SunlightWhiteBalance.h). By the mode the user chose:
+    // a full-size still holds the viewfinder's gains with the camera's own Auto off.
+    if (frame && cameraContext && isXiaomi17Ultra() && control.whiteBalanceMode == WhiteBalanceControlMode::Auto) {
+        const auto lens = sunlightWhiteBalance(cameraContext->cameraId);
+        const float asked = frame->colorCorrectionGainsRggb[0];
+        const bool limited = limitSunlightRed(frame->colorCorrectionGainsRggb, lens,
+                                              sunlightWeight(frame->exposureTimeNs, frame->sensitivity, lens.aperture));
+        if (limited) {
+            const auto& g = frame->colorCorrectionGainsRggb;
+            const float green = 0.5f * (g[1] + g[2]);
+            frame->neutralColorPoint = {green / g[0], 1.0f, green / g[3]};
+            frame->hasNeutralColorPoint = true;
+        }
+        if (limited != sunlightRedLimited_) {
+            sunlightRedLimited_ = limited;
+            diag("CAMERA_SUNLIGHT_WB lens=" + cameraContext->lensId + " limited=" + std::to_string(int(limited)) +
+                 " asked=" + std::to_string(asked) + " red=" + std::to_string(frame->colorCorrectionGainsRggb[0]) +
+                 " blue=" + std::to_string(frame->colorCorrectionGainsRggb[3]));
+        }
     }
 #ifdef __ANDROID__
     // Rawr 17U fork: RAW video keeps each frame's levels and colour with the frame (the converter's DNG tags).

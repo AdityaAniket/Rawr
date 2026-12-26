@@ -120,6 +120,10 @@ int main(int argc, char** argv) {
     for (const uint32_t oldSize : {uint32_t(offsetof(tonemap::TonemapParams, adaptiveTone)),
                                    uint32_t(offsetof(tonemap::TonemapParams, agx)),
                                    uint32_t(offsetof(tonemap::TonemapParams, localTone)),
+                                   uint32_t(offsetof(tonemap::TonemapParams, exposureNote)),
+                                   uint32_t(offsetof(tonemap::TonemapParams, exposureNote) + offsetof(tonemap::ExposureNote, tuned17u)),
+                                   uint32_t(offsetof(tonemap::TonemapParams, exposureNote) + offsetof(tonemap::ExposureNote, sceneBlue)),
+                                   uint32_t(offsetof(tonemap::TonemapParams, exposureNote) + offsetof(tonemap::ExposureNote, sceneRangeCut)),
                                    uint32_t(offsetof(tonemap::TonemapParams, localTone) + offsetof(tonemap::LocalToneParams, sigma))}) {
         std::ifstream in(path, std::ios::binary);
         std::string bytes((std::istreambuf_iterator<char>(in)), {});
@@ -144,7 +148,13 @@ int main(int argc, char** argv) {
         const bool hadLocal = oldSize > offsetof(tonemap::TonemapParams, localTone);
         assert(old.tone.localTone.shadowsEv == (hadLocal ? 2.5f : 0.0f));
         assert(old.tone.localTone.highlightsEv == (hadLocal ? 1.5f : 2.0f));
-        assert(old.tone.localTone.sigma == 5.0f && old.tone.localTone.coarsestMip == 6u && !old.tone.localTone.boostLocalContrast);
+        if (oldSize >= offsetof(tonemap::TonemapParams, exposureNote)) {  // all but the exposure note
+            assert(old.tone.localTone.sigma == 3.5f && old.tone.localTone.coarsestMip == 8u && old.tone.localTone.boostLocalContrast);
+        } else {
+            assert(old.tone.localTone.sigma == 5.0f && old.tone.localTone.coarsestMip == 6u && !old.tone.localTone.boostLocalContrast);
+        }
+        assert(old.tone.exposureNote.mode == (oldSize > offsetof(tonemap::TonemapParams, exposureNote) ? j.tone.exposureNote.mode : -1));
+        assert(old.tone.exposureNote.tuned17u == 0);
         std::filesystem::remove(oldPath);
     }
 
@@ -738,6 +748,26 @@ int main(int argc, char** argv) {
         };
         assert(same(loaded.frame.metadata.cameraContext));
         for (const auto& m : loaded.metadata) assert(same(m.cameraContext));
+        // A full-length job whose saved DCP bytes no longer parse still loads:
+        // the profile is dropped, the calibration and lens profile stay.
+        auto corrupt = withLens;
+        const auto attachCorruptDcp = [&](rawrcam::metadata::CameraContextMetadataPtr& context) {
+            auto copy = std::make_shared<rawrcam::metadata::CameraContextMetadata>(*context);
+            auto bad = std::make_shared<rawrcam::color::DcpProfile>(*dcpProfile);
+            bad->bytes = {'I', 'I', 0x52, 0x43, 0, 0};
+            copy->dcpProfile = std::move(bad);
+            context = std::move(copy);
+        };
+        attachCorruptDcp(corrupt.frame.metadata.cameraContext);
+        for (auto& m : corrupt.metadata) attachCorruptDcp(m.cameraContext);
+        const auto corruptPath =
+            jobPath(root, acquisition ? "lens-corrupt-acquired.dng" : "lens-corrupt-burst.dng");
+        save(corruptPath, corrupt, [&](size_t) { return j.frame.raw16; });
+        const auto corruptLoaded = load(corruptPath, [](CaptureJob&, size_t, const std::vector<uint8_t>&) {});
+        const auto& corruptContext = corruptLoaded.frame.metadata.cameraContext;
+        assert(corruptContext && corruptContext->profileDistortion &&
+               corruptContext->profileDistortion->fx == lens.fx && !corruptContext->dcpProfile);
+        for (const auto& m : corruptLoaded.metadata) assert(m.cameraContext && !m.cameraContext->dcpProfile);
     }
     // Strip loader's exact addressing contract still reads rows from either frame.
     {

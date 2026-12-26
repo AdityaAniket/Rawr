@@ -201,9 +201,56 @@ LookDynamicRange decodeDynamicRange(const LookSpec& spec) {
     out.shadows = at(spec, c::kDrShadows, 0.f, -100.f, 100.f);
     out.highlights = at(spec, c::kDrHighlights, 0.f, -100.f, 100.f);
     out.detail = at(spec, c::kDrDetail, 0.f, -100.f, 100.f);
+    out.blacks = at(spec, c::kDrBlacks, 0.f, 0.f, 2.f);
     out.dehazeStrength = at(spec, c::kDehazeStrength, 0.f, 0.f, 1.f);
     out.dehazeDistance = at(spec, c::kDehazeDistance, c::kDefaultDehazeDistance, 0.f, 1.f);
     return out;
+}
+
+void addSceneTone(LookSpec& spec, float shadows, float rangeCut, float highlightsCut, float blacksEv) {
+    namespace c = look_controls;
+    if (!(shadows > 0.0f) && !(rangeCut > 0.0f) && !(highlightsCut > 0.0f)) return;
+    const auto dr = decodeDynamicRange(spec);
+    if (!(dr.target > 0.0f) && dr.shadows == 0.0f) return;  // Local tone switched off
+    // An older look has fewer values than the Local tone's: the ones in between take their defaults.
+    constexpr std::size_t last = std::max(c::kDrShadows, c::kDrHighlights);
+    if (spec.controls.size() <= last) {
+        if (spec.controls.size() <= c::kLookLutStrength) return;  // too old to extend safely
+        spec.controls.resize(last + 1, 0.0f);
+    }
+    spec.controls[c::kDrTarget] = withSceneRangeCut(dr.target, rangeCut);
+    spec.controls[c::kDrShadows] = withSceneShadows(dr.shadows, shadows);
+    spec.controls[c::kDrHighlights] = withSceneHighlightsCut(dr.highlights, highlightsCut);
+    // Only a look of the full length can carry it: filling the values in between with 0 would change their defaults.
+    if (spec.controls.size() == c::kDrBlacks) spec.controls.push_back(0.0f);
+    if (spec.controls.size() > c::kDrBlacks)
+        spec.controls[c::kDrBlacks] = withSceneBlacks(dr.blacks, dr.shadows, blacksEv);
+}
+
+void addSceneBlue(LookSpec& spec, float weight) {
+    namespace c = look_controls;
+    // Fitted on four photos at once (Paulo, Dec 25; GCam's beside three of them). Next to GCam's the clouds were grey and
+    // leaned to green-blue, with the whites the same: colour for the bright tones, and cyan and blue turned away from
+    // green. A dark sky must not follow: more saturation, darker blues and vibrance for all tones made it navy (12:39).
+    // Lavender, where only the deepest sky reaches, lifts it instead.
+    struct Node {
+        std::size_t index;
+        float hueDeg, saturation, brightness;  // %, as the look's sliders
+    };
+    constexpr Node kNodes[] = {{4, 8.0f, 5.0f, -5.0f}, {5, 6.0f, 5.0f, 0.0f}, {6, 0.0f, -10.0f, 25.0f}};  // cyan, blue, lavender
+    constexpr float kChromaHighlights = 30.0f;  // %
+    // Only a look that has the equalizer's values: filling the ones in between with 0 would change their defaults.
+    if (!(weight > 0.0f) || spec.controls.size() <= c::kEqWhiteLevel) return;
+    const auto add = [&](std::size_t control, float amount, float limit) {
+        auto& value = spec.controls[control];
+        value = std::clamp(value + amount * weight, -limit, limit);
+    };
+    for (const Node& node : kNodes) {
+        add(c::kEqHue + node.index, node.hueDeg, 180.0f);
+        add(c::kEqSaturation + node.index, node.saturation, 100.0f);
+        add(c::kEqBrightness + node.index, node.brightness, 100.0f);
+    }
+    add(c::kCbChromaRange + 2, kChromaHighlights, 100.0f);
 }
 
 std::string formatLookControls(const std::vector<float>& controls) {

@@ -36,6 +36,16 @@ class I18nTest {
         assertEquals("Filme", tr("Film"))
     }
 
+    @Test fun systemChinesePicksTheSimplifiedFile() {
+        fun code(tag: String) = I18n.systemCode(java.util.Locale.forLanguageTag(tag))
+        assertEquals("zh-CN", code("zh-CN"))
+        assertEquals("zh-CN", code("zh-Hans-CN"))
+        assertEquals("zh-CN", code("zh-Hans-HK"))
+        assertEquals("zh", code("zh-TW"))
+        assertEquals("zh", code("zh-Hant-HK"))
+        assertEquals("pt", code("pt-PT"))
+    }
+
     /**
      * Every bundled language carries every text Portuguese has (the fork keeps Portuguese complete), so none falls
      * behind. A language can have more: a community file may also fill texts left in English elsewhere.

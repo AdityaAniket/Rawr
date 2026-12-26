@@ -22,6 +22,5 @@ struct SingleFrameDevelopResult {
     develop::rendered::RenderOutputView pixels;
     double demosaicMs = 0.0;
     double demosaicSetupMs = 0.0;
-    std::shared_ptr<const std::vector<uint8_t>> linearRgba16f;
 };
 }  // namespace rawrcam::capture

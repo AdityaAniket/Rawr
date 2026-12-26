@@ -122,7 +122,7 @@ std::optional<FrozenBurst> MultiframeFrameRing::freezeFrame(std::uint64_t frameI
 std::optional<FrozenBurst> MultiframeFrameRing::freeze(std::size_t maxFrames) {
     if (!ring_) return std::nullopt;
     FrozenBurst out;
-    const std::size_t requested = std::clamp<std::size_t>(maxFrames, 2u, 90u);
+    const std::size_t requested = std::clamp<std::size_t>(maxFrames, 2u, 100u);
     // Over-fetch so tagged one-shot frames (HDR+ bracket dark frames, the DCG
     // ISO probe) can be dropped: they are not at the preview exposure.
     out.snapshot = ring_->snapshot(requested + 8u);

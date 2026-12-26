@@ -67,7 +67,7 @@ void setSensedFlickerPeriodNs(EngineHandle h, int64_t periodNs) noexcept {
 }
 void setRawrAutoExposure(EngineHandle h, bool enabled, int nightLook, int isoMin, int isoMax, int64_t shutterStartNs,
                          int64_t shutterMaxNs, float balanceEv, float maxDigitalGainEv, int speed,
-                         int metering) noexcept {
+                         int metering, bool tuned17u) noexcept {
     if (!h) return;
     rawrcam::camera::RawrAeConfig c;
     c.enabled = enabled;
@@ -80,6 +80,7 @@ void setRawrAutoExposure(EngineHandle h, bool enabled, int nightLook, int isoMin
     c.maxDigitalGainEv = std::isfinite(maxDigitalGainEv) ? std::clamp(maxDigitalGainEv, 0.0f, 16.0f) : 2.0f;
     c.speed = std::clamp(speed, 0, 2);
     c.metering = std::clamp(metering, 0, 3);
+    c.tuned17u = tuned17u;
     engine(h)->cameraControls().setRawrAeConfig(c);
 }
 std::string exportCameraControls(EngineHandle h) noexcept {
@@ -98,6 +99,9 @@ void selectLens(EngineHandle h, const std::string& v) noexcept {
     if (!h) return;
     engine(h)->noteLensSwitch(v);  // Rawr 17U fork: a switch while recording
     engine(h)->cameraControls().selectLens(v);
+}
+void prepareLens(EngineHandle h, const std::string& v) noexcept {
+    if (h) engine(h)->cameraControls().prepareLens(v);
 }
 bool videoLensFits(EngineHandle h, const std::string& v) noexcept { return !h || engine(h)->videoLensFits(v); }
 bool setCameraProfile(EngineHandle h, const std::string& json) noexcept {
@@ -211,6 +215,9 @@ void setAutoMinFps(EngineHandle h, int fps) noexcept {
 }
 void setAePriorityDisabled(EngineHandle h, bool disabled) noexcept {
     if (h) engine(h)->cameraControls().setAePriorityDisabled(disabled);
+}
+void setFaceDetectionEnabled(EngineHandle h, bool enabled) noexcept {
+    if (h) engine(h)->cameraControls().setFaceDetectionEnabled(enabled);
 }
 bool setRecordingFps(EngineHandle h, int fps) noexcept { return h && engine(h)->cameraControls().setRecordingFps(fps); }
 void setRawVideoMonitor(EngineHandle h, ANativeWindow* window) noexcept {

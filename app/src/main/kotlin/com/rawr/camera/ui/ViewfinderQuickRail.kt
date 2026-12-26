@@ -265,7 +265,7 @@ private fun CaptureSharpeningLevel.railLabel(): String = when (this) {
     CaptureSharpeningLevel.Sharpest -> "MAX"
 }
 
-private fun RawrMetering.railLabel(): String = when (this) {
+internal fun RawrMetering.railLabel(): String = when (this) {
     RawrMetering.Matrix -> "MATRIX"
     RawrMetering.CenterWeighted -> "CENTRE"
     RawrMetering.Average -> "AVG"
@@ -412,7 +412,7 @@ internal fun ViewfinderQuickPanel(
                             help = HELP_SHUT,
                             onDoubleClick = { onEvent(CaptureQuickEvent.SetMaxShutter(RawrMaxShutter.Auto)) }
                         ) { onEvent(CaptureQuickEvent.SetMaxShutter(nextShutter)) }
-                        val maxFrames = if (quick.frameLimit > 0) quick.frameLimit else 90
+                        val maxFrames = if (quick.frameLimit > 0) quick.frameLimit else 100
                         val defaultFrames = com.rawr.camera.settings.model.MultiframeTuning().maxFrames.coerceIn(1, maxFrames)
                         ResetChip(
                             lensId = quick.lensId.orEmpty(),
@@ -503,7 +503,7 @@ internal fun ViewfinderQuickPanel(
                     }
                     QuickSheetTab.Lens -> {
                         // Frames for the lens in use, capped by its profile limit (a 1-frame lens has nothing to pick).
-                        val maxFrames = if (quick.frameLimit > 0) quick.frameLimit else 90
+                        val maxFrames = if (quick.frameLimit > 0) quick.frameLimit else 100
                         val framesEnabled = enabled && quick.multiframeEnabled && maxFrames > 1
                         val frames = quick.frames.coerceIn(1, maxFrames)
                         val defaultFrames = com.rawr.camera.settings.model.MultiframeTuning().maxFrames.coerceIn(1, maxFrames)

@@ -10,7 +10,7 @@ namespace rawrcam::capture {
 // so the pass only needs window-sized memory. Each window is a strip's own
 // rows ("core") plus kMargin rows above and below, more than the block-CFA
 // remosaic reads (16 rows suffice for every quality on 2x2 and 4x4 blocks;
-// the quad disparity correction before it reads 29 more),
+// the quad disparity correction before it reads 31 more),
 // so the result is bit-identical to one whole-frame pass. Cores and windows
 // are multiples of 8 rows: block grid and CFA phase survive. The last window
 // is pulled up to end at the frame (same edge clamping as the whole frame),
@@ -19,7 +19,7 @@ namespace rawrcam::capture {
 struct StripLayout {
     static constexpr uint32_t kMargin = 48;
     // The chroma stage after the remosaic (imaging/QuadConvert.h) reads cells up to 33 px away (from the corrected
-    // quad, valid 29 rows from a window edge: 62) and Detail's output 2 px away (valid 45 rows: 47): 64 rows.
+    // quad, valid 31 rows from a window edge: 64) and Detail's output 2 px away (valid 47 rows: 49): 64 rows.
     static constexpr uint32_t kConvertMargin = 64;
     uint32_t core = 0, window = 0, saved = 0, margin = kMargin;
     // One strip (window == height) unless the height is a multiple of 8 and a

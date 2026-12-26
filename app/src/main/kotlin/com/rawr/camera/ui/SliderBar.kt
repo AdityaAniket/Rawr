@@ -153,7 +153,7 @@ private fun SliderRuler(spec: SliderBarSpec, modifier: Modifier, compact: Boolea
     val labelEvery = if (spec.labels.size <= 16) 1 else if (spec.labels.size <= 40) 3 else 5
     // Dock layout: the marker and the value in hand are white (the theme colour is left to recording).
     val accent = if (DockLayout.on) DockLayout.Accent else CaptureColors.Accent
-    val labelStyle = TextStyle(color = Color.White.copy(alpha = .55f), fontSize = 9.sp, fontFamily = CaptureMono)
+    val labelStyle = TextStyle(color = Color.White.copy(alpha = 1f - .45f * LocalKeysAlpha.current), fontSize = 9.sp, fontFamily = CaptureMono)
     val compactCurrentStyle = TextStyle(color = accent, fontSize = 11.sp, fontFamily = CaptureMono, fontWeight = FontWeight.Bold)
     val currentStyle = TextStyle(color = accent, fontSize = 13.sp, fontFamily = CaptureMono, fontWeight = FontWeight.Bold)
     BoxWithConstraints(

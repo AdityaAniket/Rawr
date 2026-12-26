@@ -86,4 +86,57 @@ class LookFilmTest {
             .copy(lookEngineEnabled = true).withLookLibraryReady()
         assertEquals(BuiltInLooks.NTRL_ID, plain.activeLookId)
     }
+
+    /** Rawr 17U fork: with Rextone on, only the presets worked: every other card wrote the fields the engine does not read. */
+    @Test fun filmSheetCardsEditTheLooksFilmWithAndWithoutTheEngine() {
+        val edits = listOf<(FilmSimLook) -> FilmSimLook>(
+            { it.withDiscrete(SetFilmSimDiscreteValue(FilmSimDiscreteField.Film, 9)) },
+            { it.withDiscrete(SetFilmSimDiscreteValue(FilmSimDiscreteField.Paper, 4)) },
+            { it.copy(cameraDiffusionEnabled = true, cameraDiffusionStrength = 2f) },
+            { it.copy(grainEnabled = true, grainAmount = 2f) },
+            { it.copy(halationEnabled = true, halationAmount = 4f) }
+        )
+        for (v in listOf(engineOn().withFilmOn(true), engineOff().withFilmOn(true))) edits.forEach { edit ->
+            val next = v.withFilmLook(edit)
+            assertEquals(edit(v.filmValues()), next.filmValues())
+            assertEquals(next.filmValues(), next.lookResolved().filmSimLook)  // what the photo is taken with
+            assertTrue(next.filmOn())
+        }
+    }
+
+    /** Rawr 17U fork: OWN LOOK for a lens kept only the fields the engine does not read. */
+    @Test fun aLensKeepsItsOwnLookWithTheEngineOn() {
+        val main = engineOn().copy(lastLensId = "1x")
+        val tele = main.withLensSelected("4.3x").withOwnLookForActiveLens(true)
+            .withFilmOn(true).withFilmLook { it.copy(grainEnabled = true, grainAmount = 2f) }
+        val back = tele.withLensSelected("1x")
+        assertEquals(main.effectiveLook(), back.effectiveLook())
+        assertFalse(back.filmOn())
+        val again = back.withLensSelected("4.3x")
+        assertEquals(tele.effectiveLook(), again.effectiveLook())
+        assertTrue(again.filmOn())
+        // Lenses without their own look share the one in use.
+        val shared = back.withFilmOn(true)
+        assertTrue(shared.withLensSelected("0.6x").filmOn())
+        // A lens look saved before the engine was on leaves the look in use.
+        val old = back.copy(lookByLens = back.lookByLens.mapValues { it.value.copy(look = null, activeLookId = null) })
+        assertEquals(old.effectiveLook(), old.withLensSelected("4.3x").effectiveLook())
+    }
+
+    /**
+     * Rawr 17U fork: with the look engine on these fields are not what renders, so code outside the settings model
+     * goes through filmValues() / filmOn() / filmPresetId() and withFilmEdit. Allowed: photos, which are taken from
+     * lookResolved(), and the photo editor's own recipe.
+     */
+    @Test fun nothingElseTouchesTheFilmFieldsBehindTheLookEngine() {
+        val root = listOf("src/main/kotlin/com/rawr/camera", "app/src/main/kotlin/com/rawr/camera").map { java.io.File(it) }
+            .first { it.isDirectory }
+        val allowed = setOf("StillCaptureCoordinator.kt", "RendererRecipe.kt")
+        val fields = Regex("""(filmSimLook|selectedFilmPresetId)\s*=[^=]|[sS]ettings(Values)?(\.value)?\.(filmSimLook|filmSimEnabled|selectedFilmPresetId)|current\.filmSim""")
+        val found = root.walkTopDown().filter { it.extension == "kt" && it.name !in allowed }
+            .filterNot { it.path.replace('\\', '/').contains("/settings/") }
+            .flatMap { f -> f.readLines().mapIndexedNotNull { i, line -> if (fields.containsMatchIn(line)) "${f.name}:${i + 1}: ${line.trim()}" else null } }
+            .toList()
+        assertEquals(emptyList(), found)
+    }
 }

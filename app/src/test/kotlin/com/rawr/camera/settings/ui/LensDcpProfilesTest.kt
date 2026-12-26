@@ -7,6 +7,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import com.rawr.camera.settings.model.LensDcp
+import com.rawr.camera.settings.model.LensColourMatrix
 import com.rawr.camera.settings.model.LensImage
 import com.rawr.camera.ui.CaptureTheme
 import kotlin.test.assertEquals
@@ -51,6 +52,28 @@ class LensDcpProfilesTest {
         compose.onNodeWithTag(lensEditorTag("dcpImport")).performClick()
         compose.runOnIdle { assertEquals(1, imports) }
         compose.onNodeWithTag(lensEditorTag("dcpPicker")).assertDoesNotExist()
+    }
+    @Test fun colourMatrixRowOffersAutoHalAndDngSpec() {
+        val image = mutableStateOf(LensImage())
+        compose.setContent {
+            CaptureTheme {
+                LensDcpProfiles(image.value, false, null, {}, {}, {},
+                    onColourMatrix = { image.value = image.value.copy(colourMatrix = it) })
+            }
+        }
+        compose.onNodeWithTag(lensEditorTag("colourMatrix")).assertExists().performClick()
+        compose.onNodeWithText("HAL").performClick()
+        compose.runOnIdle { assertEquals(LensColourMatrix.Hal, image.value.colourMatrix) }
+        compose.onNodeWithTag(lensEditorTag("colourMatrix")).performClick()
+        compose.onNodeWithText("DNG Spec").performClick()
+        compose.runOnIdle { assertEquals(LensColourMatrix.DngSpec, image.value.colourMatrix) }
+        // A selected DCP replaces the matrix: the row is disabled.
+        compose.runOnIdle { image.value = image.value.importDcp(LensDcp("4".repeat(32) + ".dcp", "Tungsten")) }
+        compose.onNodeWithTag(lensEditorTag("colourMatrix")).performClick()
+        compose.onNodeWithText("Warmer and more saturated", substring = true).assertDoesNotExist()
+        compose.runOnIdle { image.value = image.value.selectDcp(null) }
+        compose.onNodeWithTag(lensEditorTag("colourMatrix")).performClick()
+        compose.onNodeWithText("Warmer and more saturated", substring = true).assertExists()
     }
     @OptIn(ExperimentalTestApi::class)
     @Test fun sortingAndDraggingUpdateThePickerOrderWithoutChangingSelection() {

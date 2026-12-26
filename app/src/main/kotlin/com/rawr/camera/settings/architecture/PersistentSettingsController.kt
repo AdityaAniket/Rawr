@@ -96,7 +96,7 @@ class PersistentSettingsController(
             is ReportImageToneApplication -> reduceRuntimeSettings(state, action, defaults)
 
             is SetSaveLocationTree, is SetPipelineDiagnosticsEnabled, is SetExperimentalZeroCopyEnabled,
-            is SetSaveBaseDng, is SetExperimentalMultiframeEnabled, is SetUltraHdrEnabled, is SetShutterSound, is SetShutterSoundFollowSystem, is SetVoiceShutter, is SetAutoTrigger, is SetWatchRemote, is SetTeleZoomStyle, is SetTeleZoomAlwaysOn, is SetPriorityToggleStyle, is SetPriorityToggleIso, is SetPriorityToggleShutter, is SetAePriorityDisabled,
+            is SetSaveBaseDng, is SetExperimentalMultiframeEnabled, is SetUltraHdrEnabled, is SetShutterSound, is SetShutterSoundFollowSystem, is SetVoiceShutter, is SetAutoTrigger, is SetWatchRemote, is SetTeleZoomStyle, is SetTeleZoomAlwaysOn, is SetPriorityToggleStyle, is SetPriorityToggleIso, is SetPriorityToggleShutter, is SetAePriorityDisabled, is SetFaceDetectionEnabled,
             is SetRawrAeSettings,
             is SetPersistentEngineEnabled, is SetLookEngineEnabled, is SetLook, is SetCustomGpuDriverEnabled, is SetCustomGpuDriverInstalled,
             is SetPersistZslRingEnabled, is SetPersistZslRingOnShutterEnabled -> reduceAppSettings(state, action)

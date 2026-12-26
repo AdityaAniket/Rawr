@@ -35,6 +35,10 @@ internal fun SettingsValues.withFilmNumeric(
 internal fun SettingsValues.withFilmDiscrete(action: SetFilmSimDiscreteValue): SettingsValues =
     withFilmEdit { it.copy(filmSimLook = it.filmSimLook.withDiscrete(action)) }
 
+/** Rawr 17U fork: a film sheet card's edit of the whole film look (stock, paper, filter, grain, halation, RESET). */
+internal fun SettingsValues.withFilmLook(edit: (FilmSimLook) -> FilmSimLook): SettingsValues =
+    withFilmEdit { it.copy(filmSimLook = edit(it.filmSimLook)) }
+
 internal fun SettingsValues.withFilmFlag(action: SetFilmSimFlag): SettingsValues =
     withFilmEdit { it.copy(filmSimLook = it.filmSimLook.withFlag(action)) }
 

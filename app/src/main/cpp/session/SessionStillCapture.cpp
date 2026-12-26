@@ -41,6 +41,8 @@ uint64_t SessionEngine::requestRawStillCapture(rawrcam::encoding::dng::DngCaptur
         appendDiagnostic("RAW_STILL_CAPTURE_REQUEST_REJECTED reason=invalid_dng_fd");
         return 0;
     }
+    const auto pressedNote = exposureNoteNow();  // before any wait below, as prepareExperimentalMultiframe
+    const auto pressedDaylight = pipelineCallbacks_.daylight17u();
     const bool jpegRequested = jpegContext.output.outputFd.valid();
     if (jpegRequested && (jpegContext.output.quality < 95 || jpegContext.output.quality > 100)) {
         appendDiagnostic("RAW_STILL_CAPTURE_REQUEST_REJECTED reason=invalid_jpeg_quality quality=" +
@@ -79,10 +81,17 @@ uint64_t SessionEngine::requestRawStillCapture(rawrcam::encoding::dng::DngCaptur
     }
     std::unique_lock<std::mutex> lock(mu_);
     dngContext.autoKeyEv = appliedAutoKeyEv();
+    // Rawr 17U fork: the photo's own look carries what the scene does to its Local tone, as the viewfinder shows them.
+    if (jpegContext.develop.look) {
+        tonemap_integration::addSceneTone(*jpegContext.develop.look, pressedDaylight.shadows, pressedDaylight.rangeCut,
+                                              pressedDaylight.highlightsCut, pressedDaylight.blacksEv);
+        tonemap_integration::addSceneBlue(*jpegContext.develop.look, pressedDaylight.blue);
+    }
     if (dngContext.captureTone) {
         auto capturedTone = std::make_shared<tonemap::TonemapParams>(*dngContext.captureTone);
         // The frame is picked later; noise-limit by the latest viewfinder frame.
         applyAutoKey(*capturedTone, latestLiftNoise(capturedTone->aePostGain * std::exp2(capturedTone->exposureEV)));
+        capturedTone->exposureNote = pressedNote;
         dngContext.captureTone = std::move(capturedTone);
     }
     // Long exposure: the viewfinder runs a shorter shutter, so the capture is
@@ -171,7 +180,7 @@ std::string SessionEngine::pollJpegWriteCompletion() {
 void SessionEngine::setPersistZslRingEnabled(bool enabled) {
     std::lock_guard<std::mutex> lock(mu_);
     capture_.multiframe().setPersistZslRingEnabled(enabled);
-    LOGI("ZSL_RING_PERSIST enabled=%s", enabled ? "true" : "false");
+    LOGI("ZSL_RING enabled=%s", enabled ? "true" : "false");
 }
 void SessionEngine::setExperimentalMultiframeEnabled(bool enabled) {
     std::lock_guard<std::mutex> lock(mu_);
@@ -235,6 +244,15 @@ uint32_t SessionEngine::prepareExperimentalMultiframe(uint32_t maxFrames, uint32
                                                      bool quadMerge) {
     LOGI("MULTIFRAME_PREPARE maxFrames=%u longFrames=%u rextureLong=%d quad=%d", maxFrames, longFrames,
          rextureLongFrame ? 1 : 0, quadMerge ? 1 : 0);
+    // Rawr 17U fork: how the shot is metered and what the look does to the scene, as the shutter is pressed. A full-size
+    // burst takes seconds, and by its end the phone is often lowered (18:01:23, 50 MP: the photo lost its shadows).
+    const auto pressedNote = exposureNoteNow();
+    const auto pressedDaylight = pipelineCallbacks_.daylight17u();
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        pressedNote_ = pressedNote;
+        pressedDaylight_ = pressedDaylight;
+    }
     // HDR+ Bracketed: when the shutter/gain limits would leave the long
     // frames too dark to help (they would be skipped), freeze their slots as
     // burst frames instead. Checked outside mu_ like other camera calls.
@@ -429,6 +447,28 @@ uint32_t SessionEngine::adoptCollectedBurst(
                ? prepared
                : 0u;
 }
+// Rawr 17U fork: how the shot is metered as the shutter is pressed, for the photo's details.
+tonemap::ExposureNote SessionEngine::exposureNoteNow() const {
+    tonemap::ExposureNote note{};
+    const auto* controller = cameraControls_.controller();
+    if (!controller) return note;
+    const auto context = controller->rawrAeContext();
+    note.mode = context.manualActive ? 3 : !context.engaged ? 4 : std::clamp(context.mode, 0, 2);
+    note.metering = context.spotActive ? 4 : std::clamp(context.config.metering, 0, 3);
+    note.focusArea = context.focusArea ? 1 : 0;
+    note.userEv = context.userEv;
+    if (note.mode <= 2 && context.config.tuned17u) {
+        const auto daylight = pipelineCallbacks_.daylight17u();
+        note.tuned17u = 1;
+        note.brightLiftEv = daylight.liftEv;
+        note.sceneShadows = daylight.shadows;
+        note.sceneRangeCut = daylight.rangeCut;
+        note.sceneHighlightsCut = daylight.highlightsCut;
+        note.sceneBlacksEv = daylight.blacksEv;
+        note.sceneBlue = daylight.blue;
+    }
+    return note;
+}
 uint64_t SessionEngine::startPreparedMultiframeCapture(
     rawrcam::encoding::dng::DngCaptureContext baseDng, rawrcam::encoding::dng::DngCaptureContext mergedDng,
     rawrcam::capture::JpegCaptureRequest mergedJpeg, bool dumpRzslRequested,
@@ -476,14 +516,23 @@ uint64_t SessionEngine::startPreparedMultiframeCapture(
                                  frames);
         }
         applyAutoKey(tone, noise);
+        tone.exposureNote = pressedNote_;
+        if (mergedJpeg.develop.look) {  // as requestRawStillCapture
+            const auto& daylight = pressedDaylight_;
+            tonemap_integration::addSceneTone(*mergedJpeg.develop.look, daylight.shadows, daylight.rangeCut,
+                                                  daylight.highlightsCut, daylight.blacksEv);
+            tonemap_integration::addSceneBlue(*mergedJpeg.develop.look, daylight.blue);
+        }
         if (baseDng.captureTone) {
             auto capturedTone = std::make_shared<tonemap::TonemapParams>(*baseDng.captureTone);
             applyAutoKey(*capturedTone, noise);
+            capturedTone->exposureNote = tone.exposureNote;
             baseDng.captureTone = std::move(capturedTone);
         }
         if (mergedDng.captureTone) {
             auto capturedTone = std::make_shared<tonemap::TonemapParams>(*mergedDng.captureTone);
             applyAutoKey(*capturedTone, noise);
+            capturedTone->exposureNote = tone.exposureNote;
             mergedDng.captureTone = std::move(capturedTone);
         }
         baseDng.autoKeyEv = tone.adaptiveTone.liftEv;

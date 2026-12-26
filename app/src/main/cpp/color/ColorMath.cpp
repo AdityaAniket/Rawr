@@ -463,14 +463,20 @@ constexpr double kTintScale = -3000.0;  // dng_temperature: uv distance -> tint 
 
 }  // namespace
 
-std::optional<DngColorSpecResult> solveDngColorSpec(const DngColorSpecInput& in, const Vec3& cameraNeutral) {
+std::optional<DngColorSpecResult> solveDngColorSpec(const DngColorSpecInput& in, const Vec3& cameraNeutral,
+                                                     bool* singular) {
     for (float v : cameraNeutral)
         if (!std::isfinite(v) || !(v > 0.0f)) return std::nullopt;
     const auto p = prepare(in);
     if (!p) return std::nullopt;
     const V3 neutral{cameraNeutral[0], cameraNeutral[1], cameraNeutral[2]};
     const auto found = neutralToXy(*p, neutral);
-    if (!found) return std::nullopt;
+    if (!found) {
+        // neutralToXy only fails when the white-dependent xyzToCamera matrix
+        // is not invertible (ColorMatrix1/2 or its interpolated calibration).
+        if (singular) *singular = true;
+        return std::nullopt;
+    }
     const auto white = *found;
 
     // SetWhiteXY.
@@ -494,8 +500,17 @@ std::optional<DngColorSpecResult> solveDngColorSpec(const DngColorSpecInput& in,
         if (!(scale > 0.0) || !std::isfinite(scale)) return std::nullopt;
         for (auto& v : pcsToCamera) v /= scale;
         const auto inverted = inv(pcsToCamera);
-        if (!inverted) return std::nullopt;
+        if (!inverted) {
+            if (singular) *singular = true;
+            return std::nullopt;
+        }
         cameraToPcs = *inverted;
+    }
+    const auto cameraToPcsInverse = inv(cameraToPcs);
+    if (!cameraToPcsInverse || !std::all_of(cameraToPcsInverse->begin(), cameraToPcsInverse->end(),
+                                             [](double v) { return std::isfinite(v); })) {
+        if (singular) *singular = true;
+        return std::nullopt;
     }
 
     // Exposure convention of this app: the camera neutral lands at Y = 1.

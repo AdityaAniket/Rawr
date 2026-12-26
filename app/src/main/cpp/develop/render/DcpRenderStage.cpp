@@ -6,6 +6,10 @@
 #include <cstring>
 #include <stdexcept>
 
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
+
 #include "color/ColorMath.h"
 #include "color/DcpRenderData.h"
 #include "vulkan/HostMemory.h"
@@ -88,7 +92,17 @@ void DcpRenderStage::record(VkCommandBuffer command, const color::DcpProfilePtr&
     const auto srgbToProfile = inverse(proPhotoToSrgb);
     const auto toProfile = multiply(*srgbToProfile, cameraToSrgb);
     const auto toCamera = inverse(toProfile);
-    if (!toCamera) throw std::runtime_error("DCP render matrix is singular");
+    if (!toCamera) {
+        if (singularProfile_.get() != profile.get() || singularMatrix_ != toProfile) {
+            singularProfile_ = profile;
+            singularMatrix_ = toProfile;
+#ifdef __ANDROID__
+            __android_log_print(ANDROID_LOG_WARN, "RawrCamNative", "DCP_RENDER_SKIPPED reason=singular_matrix profile=%s",
+                                profile->name.c_str());
+#endif
+        }
+        return;
+    }
     if (profile_ != profile || toneCurve_ != toneCurve) {
         const auto data = color::dcpRenderData(*profile, toneCurve);
         rawr::vk::DeviceObjects storage(device_);

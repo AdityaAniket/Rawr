@@ -377,7 +377,7 @@ internal fun FilmStockSheet(
     Column(
         modifier
             .fillMaxWidth()
-            .flatSheet(RoundedCornerShape(14.dp))
+            .flatSheet(RoundedCornerShape(14.dp), nested = true)
             .padding(vertical = 6.dp)
             .testTag("film_stock_sheet"),
         verticalArrangement = Arrangement.spacedBy(6.dp)

@@ -316,6 +316,8 @@ data class LensImage(
     val distortion: String? = null,
     /** Mirror of the image (photo, video, viewfinder; DNG via its orientation). */
     val mirror: LensMirror = LensMirror.None,
+    /** Which camera-to-sRGB matrix renders the lens: Auto, the camera's own (HAL) or the DNG colour spec. */
+    val colourMatrix: LensColourMatrix = LensColourMatrix.Auto,
     /** Camera profile (.dcp) replacing the camera's colour; null for the camera's own. */
     val dcp: LensDcp? = null,
     val exposure: LensExposure = LensExposure(),
@@ -419,6 +421,20 @@ enum class LensMirror(val wireName: String, val label: String) {
     }
 }
 
+/**
+ * The lens's camera-to-sRGB matrix; [wireName] is the profile JSON value. Auto uses the camera's own colour
+ * transform when the phone ships one calibration for both lights, else the DNG colour spec.
+ */
+enum class LensColourMatrix(val wireName: String, val label: String, val detail: String) {
+    Auto("auto", "Auto", "Picks HAL or DNG Spec for this phone."),
+    Hal("hal", "HAL", "The camera's own colour transform for each frame. Warmer and more saturated."),
+    DngSpec("dng", "DNG Spec", "The standard DNG colour calibration of the sensor. Cooler and more neutral.");
+
+    companion object {
+        fun fromWire(value: String?): LensColourMatrix = entries.firstOrNull { it.wireName == value } ?: Auto
+    }
+}
+
 val SENSOR_LAYOUT_BLOCKS = listOf(1, 2, 4)
 val COLOUR_ORDERS = listOf("RGGB", "GRBG", "GBRG", "BGGR")
 val LIVE_REMOSAIC_QUALITIES = listOf("fast", "standard", "detail")
@@ -441,7 +457,7 @@ fun validateLensProfile(lens: LensProfile, others: List<LensProfile>): List<Stri
     if (lens.camera.id.isBlank()) add("Choose a camera")
     streams.photo?.let {
         if (it.choice.width <= 0 || it.choice.height <= 0) add("Photo stream width and height must be positive whole numbers")
-        if (it.mergeFrameLimit !in 0..90) add("Merged photo frame limit must be between 0 and 90")
+        if (it.mergeFrameLimit !in 0..100) add("Merged photo frame limit must be between 0 and 100")
         if (it.bufferCount != 0 && it.bufferCount !in 2..16) add("Photo stream buffer count must be 2 to 16")
     }
     val layout = lens.image.sensorLayout

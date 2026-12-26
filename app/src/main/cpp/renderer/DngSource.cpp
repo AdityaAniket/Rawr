@@ -312,6 +312,32 @@ DngSource::DngSource(const std::string& path, const CfaOverride& cfaOverride)
             cameraToSrgb[i] = float(final[i] / normal);
             if (!std::isfinite(cameraToSrgb[i])) throw std::runtime_error("Invalid DNG color calibration");
         }
+        // A capture rendered with the camera's own colour transform (the lens's HAL choice, or Auto on a phone
+        // with one calibration for both lights) records that matrix in its frame recipe. The DNG's standard tags
+        // cannot express it, so a re-render reads it back to match the JPEG.
+        if (rawr) {
+            const std::string sourceKey = "colorSource\\\":\\\"";
+            const auto source = provenance.find(sourceKey);
+            const std::string matrixKey = "cameraToLinearSrgbRowMajor\\\":[";
+            const auto matrixAt = provenance.find(matrixKey);
+            if (source != std::string::npos && matrixAt != std::string::npos &&
+                provenance.compare(source + sourceKey.size(), 20, "ISP_COLOR_CORRECTION") == 0) {
+                const char* cursor = provenance.c_str() + matrixAt + matrixKey.size();
+                std::array<float, 9> stored{};
+                bool ok = true;
+                for (size_t i = 0; i < 9 && ok; ++i) {
+                    char* end = nullptr;
+                    stored[i] = std::strtof(cursor, &end);
+                    ok = end != cursor && std::isfinite(stored[i]);
+                    cursor = end;
+                    if (ok && i < 8) {
+                        ok = *cursor == ',';
+                        ++cursor;
+                    }
+                }
+                if (ok) cameraToSrgb = stored;
+            }
+        }
         // Rawr embeds the selected DCP in IFD0. Read its metadata without
         // pulling a potentially hundreds-of-megabytes RAW payload into RAM.
         if (provenance.find("com.rawrcam.color.dcp") != std::string::npos) {

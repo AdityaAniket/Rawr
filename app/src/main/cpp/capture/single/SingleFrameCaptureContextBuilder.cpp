@@ -68,9 +68,7 @@ develop::rendered::RenderedStillContext makeSingleFrameRenderContext(
     rendered.tonemapParams = tonemapParams;
     rendered.tonemapParams.aePostGain = aePostGain;
     if (jpeg) {
-        const bool isPng = jpeg->output.subsampling == encoding::jpeg::ChromaSubsampling::Png444 ||
-                           jpeg->output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16;
-        rendered.ultraHdrEnabled = !isPng && jpeg->output.ultraHdr.enabled;
+        rendered.ultraHdrEnabled = jpeg->output.ultraHdr.enabled;
         rendered.gainmapParams = jpeg->output.ultraHdr.toGainmapParams();
         // HDR gainmap input is camera RGB: same calibrated matrix the
         // tonemap/film path uses (never the AP1->sRGB default).
@@ -89,15 +87,10 @@ develop::rendered::RenderedStillContext makeSingleFrameRenderContext(
     }
     // Film still state, snapshotted with the frame: enabled flag, full
     // look, and the sensor->linear-sRGB matrix the film input needs.
-    rendered.filmEnabled = filmEnabled;
-    rendered.png16 = !filmEnabled &&
-                     jpeg && jpeg->output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16 &&
+    rendered.png16 = !jpeg->develop.film.enabled &&
+                     jpeg->output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16 &&
                      jpeg->output.digitalZoom <= 1.001f;
-    if (rendered.png16 && jpeg &&
-        jpeg->develop.colorRenderProfile == tonemap_integration::ColorRenderProfile::AgX) {
-        rendered.tonemapParams.outputSpace = {tonemap::color::Gamut::DisplayP3,
-                                             tonemap::color::TransferFunction::SRgb};
-    }
+    rendered.filmEnabled = filmEnabled;
     rendered.filmTiled =
         uint64_t(rendered.width) * rendered.height >= 12000000u && (!filmLook.grainEnabled || filmLook.grainModel != 2);
     rendered.filmLook = filmLook;
@@ -134,6 +127,23 @@ develop::rendered::RenderedStillContext makeSingleFrameRenderContext(
             }
         }
         rendered.diagnosticsEnabled = jpeg->develop.pipelineDiagnosticsEnabled;
+        // Full-resolution RGB gain map fit on the GPU for single-frame stills
+        // up to kGainMapFitMaxPixels (covers 50 MP): the renderer already has
+        // the wide-range map in VRAM and the CPU fit + highlight colour restore
+        // cost ~165 ms per shot at 12 MP. Diagnostic dumps keep the CPU path.
+        // Aspect-cropped shots also stay on the CPU path: the writer crops base
+        // and map after fit, while the CPU fit runs on the cropped map. Fitting
+        // the uncropped frame would leak the ceiling/range of pixels outside the
+        // selected aspect into EXIF.
+        if (rendered.ultraHdrEnabled && !rendered.diagnosticsEnabled) {
+            const auto& output = jpeg->output;
+            const auto& uh = output.ultraHdr;
+            const uint64_t pixels = uint64_t(rendered.width) * rendered.height;
+            if (uh.fullResMap && uh.gamma == 1.0f && uh.gainMapMinLog2 == 0.0f && uh.gainMapMaxLog2 > 0.0f &&
+                uh.offsetSdr > 0.0f && uh.offsetHdr > 0.0f && !(output.aspectNum && output.aspectDen) &&
+                pixels <= color::kGainMapFitMaxPixels)
+                rendered.gainMapFitParams = uh;
+        }
         rendered.cfaPattern = captured.metadata.cameraContext->rawPreviewCfa;
         rendered.lensShading = develop::highlight::LensShadingMapSnapshot::fromMetadata(
             captured.metadata, jpeg->develop.lensShadingCorrectionEnabled);

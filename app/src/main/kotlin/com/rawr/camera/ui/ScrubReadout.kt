@@ -62,6 +62,7 @@ internal fun scaleAround(labels: List<String>, index: Int, radius: Int = 3): Pai
 }
 
 /** Translucent rounded backing for a viewfinder control; red outline while it is being scrubbed. */
+@androidx.compose.runtime.Composable
 internal fun Modifier.viewfinderChip(active: Boolean = false): Modifier {
     // Dock layout, relief: every chip of the sheets (LOOK, FILM, VIEW, WB, TELE) is a key; the one in use sinks.
     if (DockLayout.relief) return this.dockChip(active)

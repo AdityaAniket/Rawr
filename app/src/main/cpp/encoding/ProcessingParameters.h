@@ -49,6 +49,8 @@ struct ToneParameters {
     // Look engine on: the look's own description (and the part that still runs under film) replaces the tone lines above.
     std::string lookDescription;
     std::string lookDescriptionFilm;
+    // Rawr 17U fork: how the shot was metered (tonemap::ExposureNote); empty when unknown.
+    std::string exposureNote;
 };
 
 inline std::string highlightMethodLabel(std::uint32_t method) {
@@ -80,19 +82,16 @@ inline std::string formatOutputParameters(const OutputParameters& output) {
                             iterations == 4 ? "Sharp" : iterations == 6 ? "Sharpest" : "Custom";
         out << level << " (" << iterations << " iterations)";
     }
-    out << '\n';
-    if (output.subsampling.find("PNG") != std::string::npos) {
-        out << "- Output format: " << output.subsampling << '\n';
-    } else {
-        out << "- JPEG quality: " << output.jpegQuality << ", " << output.subsampling << '\n';
-    }
-    out << "- Color profile: " << output.colorProfile << '\n';
+    out << '\n'
+        << "- JPEG quality: " << output.jpegQuality << ", " << output.subsampling << '\n'
+        << "- Color profile: " << output.colorProfile << '\n';
     return out.str();
 }
 
 // "Adaptive tone:" section, printed before tone or film (it feeds both).
 inline std::string formatAdaptiveTone(const ToneParameters& tone) {
     std::ostringstream out;
+    if (!tone.exposureNote.empty()) out << tone.exposureNote << '\n';
     out << std::showpos << std::fixed << std::setprecision(2) << "Adaptive tone:\n";
     if (!(tone.adaptiveLiftEv > 0.0f)) {
         out << "- Shadow lift: off\n";

@@ -89,8 +89,27 @@ class PreviewLookController final {
     // off. Live: changes need no engine rebuild.
     std::optional<tonemap_integration::LookDynamicRange> dynamicRange() const {
         std::lock_guard<std::mutex> lock(dynamicRangeMutex_);
-        return dynamicRange_;
+        auto out = dynamicRange_;
+        // Rawr 17U fork: what a bright scene changes in the look's Local tone (viewfinder; stills carry it in their look).
+        // Not when Local tone is switched off.
+        if (out && (out->target > 0.0f || out->shadows != 0.0f)) {
+            out->blacks = tonemap_integration::withSceneBlacks(out->blacks, out->shadows, sceneBlacks_.load(std::memory_order_relaxed));
+            out->shadows = tonemap_integration::withSceneShadows(out->shadows, sceneShadows_.load(std::memory_order_relaxed));
+            out->target = tonemap_integration::withSceneRangeCut(out->target, sceneRangeCut_.load(std::memory_order_relaxed));
+            out->highlights =
+                tonemap_integration::withSceneHighlightsCut(out->highlights, sceneHighlightsCut_.load(std::memory_order_relaxed));
+        }
+        return out;
     }
+    void setSceneTone(float shadows, float rangeCut, float highlightsCut, float blacksEv) noexcept {
+        sceneShadows_.store(shadows, std::memory_order_relaxed);
+        sceneRangeCut_.store(rangeCut, std::memory_order_relaxed);
+        sceneHighlightsCut_.store(highlightsCut, std::memory_order_relaxed);
+        sceneBlacks_.store(blacksEv, std::memory_order_relaxed);
+    }
+    // Rawr 17U fork: the scene's share of the deeper daylight blue (LookSpec.h, addSceneBlue). Call it when it changes:
+    // the look table is baked again, off the frame thread.
+    void setSceneBlue(float weight);
     void suppressForVideo(bool suppressed);
     std::optional<rawrcam::tonemap_integration::RenderTransformLut> videoRenderLut() const;
     void createTone();
@@ -151,6 +170,8 @@ class PreviewLookController final {
     std::string importedLutProfileId_;
     bool lookEngine_ = false;
     tonemap_integration::LookSpec lookSpec_{};
+    float sceneBlue_ = 0.0f;  // under specMutex_
+    tonemap_integration::LookSpec shownLookLocked() const;  // lookSpec_ with it
     // Guards lookSpec_ and the engine sync against the frame thread's noteDcpProfile.
     std::mutex specMutex_;
     const color::DcpProfile* curveSource_ = nullptr;  // frame thread only
@@ -158,6 +179,7 @@ class PreviewLookController final {
     void publishDynamicRange();
     mutable std::mutex dynamicRangeMutex_;
     std::optional<tonemap_integration::LookDynamicRange> dynamicRange_;  // lookEngine_ ? decoded lookSpec_ : none
+    std::atomic<float> sceneShadows_{0.0f}, sceneRangeCut_{0.0f}, sceneHighlightsCut_{0.0f}, sceneBlacks_{0.0f};  // Rawr 17U fork
     std::mutex filmBuildMutex_;
     std::condition_variable filmBuildCv_;
     std::optional<FilmBuildRequest> pendingFilmBuild_;

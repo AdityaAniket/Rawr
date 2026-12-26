@@ -73,6 +73,7 @@ internal fun CaptureSettings(state: SettingsUiState, dispatch: SettingsDispatch)
             SettingDivider()
             SettingsSwitchRow(
                 title = "OIS",
+                supportingText = "The lens's optical stabilisation, for steadier photos by hand.",
                 checked = state.values.oisEnabledPreference,
                 enabled = state.capabilities.oisSupported
             ) { dispatch.invoke(SetOisPreference(it)) }
@@ -106,6 +107,7 @@ internal fun CaptureSettings(state: SettingsUiState, dispatch: SettingsDispatch)
             if (android.os.Build.DEVICE == "nezha") {
                 SettingsRow(
                     title = "LOFIC Camera",
+                    supportingText = "A separate camera screen that merges the two LOFIC exposures of the 1x into one DNG, for scenes with very bright and very dark parts. Needs Anton Tretiakov's root module.",
                     value = "Needs the X17U LOFIC RAW module",
                     testTag = SettingsTestTags.row("Capture", "lofic_camera"),
                     onClick = {
@@ -116,6 +118,7 @@ internal fun CaptureSettings(state: SettingsUiState, dispatch: SettingsDispatch)
                 // Rawr 17U fork: the multi-lens camera (test): 0.6x, 1x and 3.2x at once, one DNG from each per press.
                 SettingsRow(
                     title = "Multi-lens Camera (test)",
+                    supportingText = "Each press takes one DNG from each of the three cameras. Made for fun: a normal photo has better quality.",
                     value = "0.6x, 1x and 3.2x at once, one DNG each",
                     testTag = SettingsTestTags.row("Capture", "multi_camera"),
                     onClick = {
@@ -123,9 +126,24 @@ internal fun CaptureSettings(state: SettingsUiState, dispatch: SettingsDispatch)
                     }
                 )
                 SettingDivider()
+                // Rawr 17U fork: how a lens switch runs (LensSwitchSettings).
+                if (com.rawr.camera.settings.model.LensSwitchSettings.available) {
+                    androidx.compose.runtime.LaunchedEffect(Unit) { com.rawr.camera.settings.model.LensSwitchSettings.load(context) }
+                    val lensSwitch by com.rawr.camera.settings.model.LensSwitchSettings.mode.collectAsState()
+                    DropdownChoiceRow(
+                        title = "Lens switch",
+                        selected = lensSwitch,
+                        values = com.rawr.camera.settings.model.LensSwitchSettings.Mode.entries,
+                        label = { it.label },
+                        supportingText = lensSwitch.detail,
+                        testTag = SettingsTestTags.row("Capture", "lens_switch")
+                    ) { com.rawr.camera.settings.model.LensSwitchSettings.set(it) }
+                    SettingDivider()
+                }
                 // The "1x LOFIC" lens in the lens bar (viewfinder and photos from the LOFIC Long/Short pair).
                 SettingsSwitchRow(
                     title = "LOFIC Lens (1x LOFIC)",
+                    supportingText = "Adds the 1x LOFIC lens to the lens bar, whose photos hold very bright and very dark parts. The JPEG arrives a little later, with a notification. Needs Anton Tretiakov's root module.",
                     checked = com.rawr.camera.lofic.LoficLensSwitch.enabled,
                     testTag = SettingsTestTags.row("Capture", "lofic_lens")
                 ) {
@@ -139,6 +157,7 @@ internal fun CaptureSettings(state: SettingsUiState, dispatch: SettingsDispatch)
                 // Rawr 17U fork: the lenses the Q lenses replaced, for comparison tests (off by default).
                 SettingsSwitchRow(
                     title = "Comparison Lenses (test)",
+                    supportingText = "Adds the lenses that the Q lenses replaced, for side-by-side tests.",
                     value = "1x 50>25, Tele 200>50 and 200>25",
                     checked = com.rawr.camera.model.ComparisonLensSwitch.enabled,
                     testTag = SettingsTestTags.row("Capture", "comparison_lenses")
@@ -206,7 +225,15 @@ internal fun CaptureSettings(state: SettingsUiState, dispatch: SettingsDispatch)
             }
             SettingDivider()
             SettingsSwitchRow(
+                title = "Face Detection",
+                checked = state.values.faceDetectionEnabled,
+                supportingText = "Draws boxes on faces and steers the focus to the face or the eye. Off, the camera's own autofocus is all that is left. Applies to every lens.",  // help text from this fork; the setting is Ed's #239
+                testTag = SettingsTestTags.row("Capture", "face_detection")
+            ) { dispatch.invoke(SetFaceDetectionEnabled(it)) }
+            SettingDivider()
+            SettingsSwitchRow(
                 title = "Location Tagging",
+                supportingText = "Writes where the photo was taken, and the direction the lens points to, into the photo.",
                 checked = state.values.locationTagging && locationGranted,
                 testTag = SettingsTestTags.row("Capture", "location_tagging")
             ) { enabled ->
@@ -227,6 +254,7 @@ internal fun OisSettings(state: SettingsUiState, dispatch: SettingsDispatch) {
         SettingsGroup {
             SettingsSwitchRow(
                 title = "OIS",
+                supportingText = "The lens's optical stabilisation, for steadier photos by hand.",
                 checked = state.values.oisEnabledPreference
             ) { dispatch.invoke(SetOisPreference(it)) }
         }
@@ -239,6 +267,7 @@ internal fun ExposureSettings(state: SettingsUiState, dispatch: SettingsDispatch
     val hardware = LocalLensHardware.current
     val prioritySupported by produceState(true, hardware) { value = hardware.aePrioritySupported() }
     val boostLimited = state.values.maxPostGainId != "gain.100"
+    val mainsRegion = com.rawr.camera.integration.MainsRegion.current(LocalContext.current)
     SettingsPageContainer {
         val ae = state.values.rawrAe
         val setAe: (RawrAeSettings) -> Unit = { dispatch.invoke(SetRawrAeSettings(it)) }
@@ -341,11 +370,26 @@ internal fun ExposureSettings(state: SettingsUiState, dispatch: SettingsDispatch
                 title = "Anti-flicker",
                 selected = state.values.antiFlicker,
                 values = AntiFlicker.entries,
-                label = { it.label },
+                // With rawr AE, Auto uses the mains frequency of where the phone is (its own detection is off).
+                label = { value ->
+                    val hz = if (value == AntiFlicker.Auto && ae.enabled) mainsHzForRegion(mainsRegion) else null
+                    if (hz != null) "${value.label} ($hz Hz)" else value.label
+                },
                 supportingText = "Keeps shutter speeds in step with mains lighting so it doesn't band. " +
                     "Applies to both auto exposures; no effect in Manual. Auto follows the phone's flicker " +
-                    "sensor when it has one."
+                    "sensor when it has one; otherwise, with rawr AE, it assumes the mains frequency of the " +
+                    "country the phone is in. Pick 50 or 60 Hz if that is wrong."
             ) { dispatch.invoke(SetAntiFlicker(it)) }
+            SettingDivider()
+            // Rawr 17U fork (asked for by iG0Lka): third stops, half stops or the dense list.
+            DropdownChoiceRow(
+                title = "ISO and Shutter Steps",
+                selected = state.values.exposureStep,
+                values = ExposureStep.entries,
+                label = { it.label },
+                supportingText = "How far one step goes when you set ISO or the shutter speed on the capture screen: standard third stops (100, 125, 160, 200) or half stops (100, 140, 200). Fine: 24 small steps to a stop. The video shutter keeps its own list.",
+                testTag = SettingsTestTags.row("Exposure", "exposure_step")
+            ) { dispatch.invoke(SetExposureStep(it)) }
         }
         // Device AE only: rawr AE has its own Digital Gain and runs S/I itself.
         if (!ae.enabled) {
@@ -399,6 +443,7 @@ internal fun JpegSettings(state: SettingsUiState, dispatch: SettingsDispatch) {
             SettingDivider()
             SettingsSwitchRow(
                 title = "Ultra HDR",
+                supportingText = "Adds a brightness map to the JPEG: HDR screens show its highlights brighter, other screens show the normal picture.",
                 checked = state.values.ultraHdrEnabled,
                 onCheckedChange = { dispatch.invoke(SetUltraHdrEnabled(it)) }
             )
@@ -410,6 +455,7 @@ internal fun JpegSettings(state: SettingsUiState, dispatch: SettingsDispatch) {
             val frame = androidx.compose.runtime.remember(frameRevision) { com.rawr.camera.frame.FrameStore.load(frameContext) }
             SettingsRow(
                 title = "Photo frame",
+                supportingText = "A frame drawn around the finished photo: designs, logo and your own text.",
                 value = if (frame.enabled) frame.style.label else "Off",
                 onClick = { frameContext.startActivity(com.rawr.camera.frame.FrameActivity.openIntent(frameContext)) }
             )

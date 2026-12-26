@@ -23,7 +23,14 @@ object TeleOpticalZoom {
 
     /** The optical zoom position a lens asks for, read from its optical group (":z4.30"); null on other lenses. */
     fun lensCode(lens: LensCapability?): Double? =
-        lens?.group?.let { Regex(":z([0-9.]+)").find(it)?.groupValues?.get(1)?.toDoubleOrNull() }
+        lens?.group?.let { group -> codeCache.getOrPut(group) { ZOOM_KEY.find(group)?.groupValues?.get(1)?.toDoubleOrNull() ?: NO_CODE } }
+            ?.takeIf { !it.isNaN() }
+
+    // Compiled once: lensCode runs for every pair of lenses each time the lens bar is composed (visibleLenses ->
+    // twinOf), and a Regex built per call kept the main thread busy compiling patterns while the viewfinder was idle.
+    private val ZOOM_KEY = Regex(":z([0-9.]+)")
+    private const val NO_CODE = Double.NaN
+    private val codeCache = java.util.concurrent.ConcurrentHashMap<String, Double>()
 
     /** The lens can move the tele's optics (the 4.3x lenses of the 17 Ultra profile). */
     fun supports(lens: LensCapability?): Boolean = lensCode(lens) != null
@@ -73,11 +80,24 @@ object TeleOpticalZoom {
      * Settings > Photo > Capture > LOFIC Lens is on, and the comparison lenses (1x 50>25, Tele 200>50 and 200>25)
      * unless Comparison Lenses (test) is on.
      */
-    fun visibleLenses(lenses: List<LensCapability>): List<LensCapability> = lenses.filter {
-        twinOf(it, lenses) == null &&
-            (com.rawr.camera.lofic.LoficLensSwitch.enabled || !com.rawr.camera.lofic.LoficLensSwitch.isLoficLens(it.id)) &&
-            (ComparisonLensSwitch.enabled || !ComparisonLensSwitch.isComparisonLens(it.id))
+    fun visibleLenses(lenses: List<LensCapability>): List<LensCapability> {
+        val lofic = com.rawr.camera.lofic.LoficLensSwitch.enabled
+        val comparison = ComparisonLensSwitch.enabled
+        visibleCache?.let { if (it.lenses === lenses && it.lofic == lofic && it.comparison == comparison) return it.visible }
+        val visible = lenses.filter {
+            twinOf(it, lenses) == null &&
+                (lofic || !com.rawr.camera.lofic.LoficLensSwitch.isLoficLens(it.id)) &&
+                (comparison || !ComparisonLensSwitch.isComparisonLens(it.id))
+        }
+        visibleCache = VisibleLenses(lenses, lofic, comparison, visible)
+        return visible
     }
+
+    // The lens bar asks for the same list on every recomposition: keep the last answer for the same lens list.
+    private class VisibleLenses(
+        val lenses: List<LensCapability>, val lofic: Boolean, val comparison: Boolean, val visible: List<LensCapability>,
+    )
+    @Volatile private var visibleCache: VisibleLenses? = null
 
     /**
      * Rawr 17U fork: the lens's zoom against the 1x (23 mm), as the stock camera counts it: the name's first word

@@ -331,8 +331,8 @@ int main(int argc, char** argv) {
             DehazeProcessor dhz({b.c.pd, b.c.dev, b.c.qf}, 1);
             DehazeView view{};
             LlfConfig cfg{};
-            cfg.halfPyramid = base != "full32";
-            cfg.baseLevel = base == "half" ? 1u : base == "quarter" ? 2u : 0u;
+            cfg.halfPyramid = base != "full32" && base != "quarter32";
+            cfg.baseLevel = base == "half" ? 1u : (base == "quarter" || base == "quarter32") ? 2u : 0u;
             LocalLaplacianProcessor proc({b.c.pd, b.c.dev, b.c.qf}, cfg, 1);
             for (int r = 0; r <= reps; ++r) {
                 upload();

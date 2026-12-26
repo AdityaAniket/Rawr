@@ -53,6 +53,9 @@ object NightSettings {
     /** The viewfinder's AE at its limit: within 1/3 stop of the highest ISO, at 1/20 s or longer. */
     fun meterAtLimit(shutterS: Double, iso: Int, maxIso: Int?): Boolean =
         maxIso != null && maxIso > 0 && iso >= maxIso * 0.79 && shutterS >= 0.05
+    /** Rawr 17U fork: the ISO is the user's own in these modes (NightPlanner.plan's handIso). */
+    fun isoByHand(mode: com.rawr.camera.model.ExposureMode): Boolean =
+        mode == com.rawr.camera.model.ExposureMode.Manual || mode == com.rawr.camera.model.ExposureMode.IsoPriority
     private val planFlow = MutableStateFlow(NightPlan.Auto)
     private val timeFlow = MutableStateFlow(0)
     val plan: StateFlow<NightPlan> = planFlow.asStateFlow()

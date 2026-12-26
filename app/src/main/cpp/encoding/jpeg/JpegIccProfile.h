@@ -209,11 +209,6 @@ inline const std::vector<std::uint8_t>& iccApp2Segment(bool displayP3) {
         icc_detail::wrapApp2(icc_detail::buildProfile(false)), icc_detail::wrapApp2(icc_detail::buildProfile(true))};
     return segments[displayP3 ? 1 : 0];
 }
-inline const std::vector<std::uint8_t>& iccProfileBytes(bool displayP3) {
-    static const std::vector<std::uint8_t> profiles[2] = {
-        icc_detail::buildProfile(false), icc_detail::buildProfile(true)};
-    return profiles[displayP3 ? 1 : 0];
-}
 inline const std::vector<std::uint8_t>& srgbIccApp2Segment() { return iccApp2Segment(false); }
 
 }  // namespace rawrcam::encoding::jpeg

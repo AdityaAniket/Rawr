@@ -1,5 +1,6 @@
 package com.rawr.camera.integration
 
+import com.rawr.camera.model.ExposureStops
 import com.rawr.camera.model.*
 import kotlin.math.abs
 import kotlin.math.log2
@@ -198,14 +199,26 @@ internal object NativeCapabilityProjection {
             val value = if (k % 8 == 0) nominalIso(k / 8) else (100.0 * 2.0.pow(k / 24.0)).roundToInt()
             if (value in min..max) values += value
         }
+        // Rawr 17U fork: the standard half stops (140, 280, 560, 1100...) replace the grid steps right next to them.
+        for (iso in ExposureStops.isoHalves) {
+            if (iso !in min..max || iso in ExposureStops.isoThirds) continue
+            values.removeAll { it != min && it != max && it !in ExposureStops.isoThirds &&
+                abs(log2(it.toDouble() / iso)) < NOMINAL_SNAP_EV }
+            values += iso
+        }
         return values.sorted()
     }
 
     private val isoThirdsPerDecade = intArrayOf(100, 125, 160, 200, 250, 320, 400, 500, 640, 800)
 
-    // Standard ISO number of the third stop `third` thirds above ISO 100 (10 thirds ~ one decade).
-    private fun nominalIso(third: Int): Int =
-        (isoThirdsPerDecade[Math.floorMod(third, 10)] * 10.0.pow(Math.floorDiv(third, 10))).roundToInt()
+    // Standard ISO number of the third stop `third` thirds above ISO 100 (10 thirds ~ one decade; the full stops past
+    // 6400 are 12800, 25600 and 51200, not 12500, 25000 and 50000).
+    private fun nominalIso(third: Int): Int = when (third) {
+        21 -> 12800
+        24 -> 25600
+        27 -> 51200
+        else -> (isoThirdsPerDecade[Math.floorMod(third, 10)] * 10.0.pow(Math.floorDiv(third, 10))).roundToInt()
+    }
 
     private fun isoThird(iso: Int): Int = (log2(iso / 100.0) * 3.0).roundToInt()
 
@@ -219,20 +232,19 @@ internal object NativeCapabilityProjection {
         // the marked speeds replace the grid steps right next to them, so the flicker-safe 1/50 and 1/100 can be dialled.
         for (ns in NOMINAL_SHUTTER_NS) {
             if (ns !in min..max) continue
-            values.removeAll { it != min && it != max && abs(log2(it.toDouble() / ns)) < NOMINAL_SNAP_EV }
+            values.removeAll { it != min && it != max && it !in NOMINAL_SHUTTER_NS && abs(log2(it.toDouble() / ns)) < NOMINAL_SNAP_EV }
             values += ns
         }
         return values.sorted()
     }
 
-    // Rawr 17U fork: the marked third-stop speeds (1/8000 .. 1/3) plus 1/120 (60 Hz lighting).
-    private val NOMINAL_SHUTTER_NS: List<Long> =
-        listOf(8000, 6400, 5000, 4000, 3200, 2500, 2000, 1600, 1250, 1000, 800, 640, 500, 400, 320, 250, 200, 160, 125,
-            120, 100, 80, 60, 50, 40, 30, 25, 20, 15, 13, 10, 8, 6, 5, 4, 3)
-            .map { 1_000_000_000L / it }
+    // Rawr 17U fork: the standard speeds in third and half stops, plus 1/120 (60 Hz lighting).
+    private val NOMINAL_SHUTTER_NS: Set<Long> =
+        (ExposureStops.shutterThirds + ExposureStops.shutterHalves + ExposureStops.shutterMains).toSet()
+    private val MARKED_SHUTTER_NS: Set<Long> = (ExposureStops.shutterThirds + ExposureStops.shutterMains).toSet()
     private const val NOMINAL_SNAP_EV = 0.03
 
-    private fun isNominalShutter(ns: Long): Boolean = ns in NOMINAL_SHUTTER_NS
+    private fun isNominalShutter(ns: Long): Boolean = ns in MARKED_SHUTTER_NS
 
     private fun isWholeEv(ev: Double): Boolean = abs(ev - ev.roundToInt()) < 0.02
 

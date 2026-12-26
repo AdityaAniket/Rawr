@@ -234,6 +234,9 @@ class JavaCameraSession internal constructor(
     @Volatile internal var error = ""
     @Volatile private var session: CameraCaptureSession? = null
     @Volatile private var abandoned = false
+    // From Steve's Galaxy patch (v7.5): set once onClosed arrived. Native frees the session's context there, and Camera2
+    // can still deliver capture callbacks (a lost buffer) after it. All of these run on the owner's handler thread.
+    @Volatile private var released = false
 
     @Keep fun error(): String = error
 
@@ -255,7 +258,10 @@ class JavaCameraSession internal constructor(
 
         override fun onClosed(s: CameraCaptureSession) {
             // Only a session native code accepted has a context to release.
-            if (configured && !abandoned && !owner.closed) JavaCameraBackend.nativeOnSessionClosed(handle)
+            if (configured && !abandoned && !owner.closed && !released) {
+                released = true
+                JavaCameraBackend.nativeOnSessionClosed(handle)
+            }
         }
     }
 
@@ -266,18 +272,18 @@ class JavaCameraSession internal constructor(
 
     private val callback = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureStarted(s: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
-            if (!owner.closed) JavaCameraBackend.nativeOnCaptureStarted(handle, idOf(request), timestamp)
+            if (!owner.closed && !released) JavaCameraBackend.nativeOnCaptureStarted(handle, idOf(request), timestamp)
         }
 
         override fun onCaptureCompleted(s: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-            if (owner.closed) return
+            if (owner.closed || released) return
             // A RAW stream from a physical camera pairs with that camera's own result.
             val chosen = physicalId?.let { result.physicalCameraTotalResults[it] } ?: result
             JavaCameraBackend.nativeOnCaptureCompleted(handle, idOf(request), chosen)
         }
 
         override fun onCaptureFailed(s: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
-            if (!owner.closed) {
+            if (!owner.closed && !released) {
                 JavaCameraBackend.nativeOnCaptureFailed(
                     handle, idOf(request), failure.frameNumber, failure.reason, failure.sequenceId, false, -1,
                 )
@@ -285,18 +291,18 @@ class JavaCameraSession internal constructor(
         }
 
         override fun onCaptureBufferLost(s: CameraCaptureSession, request: CaptureRequest, target: Surface, frameNumber: Long) {
-            if (!owner.closed) {
+            if (!owner.closed && !released) {
                 // The index into the session's outputs (same order as the native labels).
                 JavaCameraBackend.nativeOnCaptureFailed(handle, idOf(request), frameNumber, 0, -1, true, surfaces.indexOf(target))
             }
         }
 
         override fun onCaptureSequenceCompleted(s: CameraCaptureSession, sequenceId: Int, frameNumber: Long) {
-            if (!owner.closed) JavaCameraBackend.nativeOnSequenceEnded(handle, sequenceId, false)
+            if (!owner.closed && !released) JavaCameraBackend.nativeOnSequenceEnded(handle, sequenceId, false)
         }
 
         override fun onCaptureSequenceAborted(s: CameraCaptureSession, sequenceId: Int) {
-            if (!owner.closed) JavaCameraBackend.nativeOnSequenceEnded(handle, sequenceId, true)
+            if (!owner.closed && !released) JavaCameraBackend.nativeOnSequenceEnded(handle, sequenceId, true)
         }
     }
 

@@ -44,7 +44,10 @@ internal object ExposureFormat {
 
     fun formatShutterNs(ns: Long): String {
         val seconds = ns / 1_000_000_000.0
-        return if (seconds < 0.5) {
+        // Rawr 17U fork: the third stop between 1/2 and 1/3 is written 1/2.5, as on a camera.
+        return if (seconds in 0.38..0.42) {
+            "1/2.5"
+        } else if (seconds < 0.5) {
             "1/${(1.0 / seconds).roundToInt().coerceAtLeast(1)}"
         } else if (seconds < 10.0) {
             "%.1fs".format(seconds).replace(".0s", "s")

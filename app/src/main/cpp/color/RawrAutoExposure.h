@@ -209,6 +209,47 @@ struct MeterPolicy {
     float dayEv100 = 7.0f;
     float nightEv100 = 0.0f;
     float nightKeyEv = -1.7f;
+    // Rawr 17U fork, bright scenes (Paulo, Dec 23: a sunny beach came out grey): in daylight the key target rises by up
+    // to brightLiftEv, only as far as the highlight percentile still fits under its margin, so nothing new clips. A
+    // scene with full highlights (backlight, a window) has no room and stays as it is. The light is judged by scene
+    // EV100, easing in from brightEv100Low to brightEv100High. Only the RAWR 17U LUMA look sets it; 0: off.
+    float brightLiftEv = 0.0f;
+    // The other half, for a scene the highlight guard darkened (against the sun, a glittering sea): this share of the
+    // guard's darkening is given back to what is shown, with the same light. The sensor still runs as low as the guard
+    // asked (Controller adds it to the headroom), and the look holds the highlights down (LookSpec.h). 0: off.
+    float guardRecoverShare = 0.0f;
+    // Both together at least this much where the highlights leave no room for it (white clouds over a beach, Paulo Dec 24:
+    // the look added 0.08 EV and the shade stayed dark), with the same light. The rest of it is only shown, not captured
+    // (Controller adds it to the headroom), and the look's Range holds the sky (LookSpec.h). 0: off.
+    float brightFullEv = 0.0f;
+    // What a bright view seen from the shade (viewHighlightsCut) takes off it, and that view's base range (0 = unknown).
+    float brightViewLessEv = 0.0f;
+    float viewBaseRange = 0.0f;
+    // This half and the look's shadows ease in earlier: against the sun most of the frame is shade, so the scene meters
+    // well under the light there is (EV100 11.7 at 17:15 with the sun on the sea, where a quarter of it was too little).
+    float backlitEv100Low = 9.0f;
+    float backlitEv100High = 11.0f;
+    // Or judged by the brightest part (scene EV100 plus how far the highlights stand over the key's white), whichever
+    // says more: framed tight, the tele sees mostly shade and its mean says dusk (EV100 8.4 with the sun in the frame,
+    // 11.3 by this one). The rooms of Dec 23 reach 8.8 by it; lamps at night are still to be measured.
+    float backlitHighEv100Low = 10.0f;
+    float backlitHighEv100High = 11.5f;
+    float brightEv100Low = 11.0f;
+    float brightEv100High = 13.0f;
+    // Rawr 17U fork, dim scenes (Paulo, Dec 23: a hotel room and a beach at dusk came out too dark): up to dimLiftEv of
+    // the night look's darkening (nightKeyOffsetEv) is given back, never more than it took, so night stays night. Where
+    // the highlights have no room (a lit bathroom behind a dark bedroom) it is dimLiftFullEv, and what does not fit under
+    // them is only shown, not captured (Controller adds it to the headroom), with the look holding them down. 0: off.
+    float dimLiftEv = 0.0f;
+    float dimLiftFullEv = 0.0f;
+    // In the dark both shrink to dimDarkScale of themselves, from scene EV100 dimDarkEv100High down to dimDarkEv100Low
+    // (Paulo on a garden at EV100 -3.2, shown at 1: "it is night after all").
+    float dimDarkScale = 1.0f;
+    float dimDarkEv100Low = -2.0f;
+    float dimDarkEv100High = 1.0f;
+    // Rawr 17U fork: a second, higher highlight percentile (lamps and the walls right beside them), only for
+    // Settings::dimHeadroomEv; it never moves what is shown. 0: not read.
+    float peakPercentile = 0.0f;
     // Key (relative to white) a metered EV100 scene puts at mid gray.
     float midGray = 0.18f;
 };
@@ -264,7 +305,76 @@ struct Metered {
     float sceneEv100 = 0.0f;
     float nightOffsetEv = 0.0f;
     float guardEv = 0.0f;  // <= 0
+    float brightLiftEv = 0.0f;  // >= 0, Rawr 17U fork
+    float guardRecoverEv = 0.0f;  // >= 0, Rawr 17U fork: MeterPolicy::guardRecoverShare of guardEv
+    float brightOverEv = 0.0f;  // >= 0, Rawr 17U fork: what brightFullEv adds to the two above
+    float dimLiftEv = 0.0f;  // >= 0, Rawr 17U fork
+    float dimOverEv = 0.0f;  // the part of dimLiftEv the highlights have no room for
+    float dimScale = 1.0f;   // MeterPolicy::dimDarkScale as eased by the light
+    // As highlightNeedEv, for MeterPolicy::peakPercentile and with dimLiftEv counted in.
+    float peakNeedEv = 0.0f;
+    // Rawr 17U fork: how far over mid-grey the scene's brightest tenth is shown (the user's EV left out). About 1.6 on a
+    // sunny beach, 2.6 where the exposure is for a shaded terrace and the view behind it comes out pale.
+    float brightTenthEv = 0.0f;
+    // Rawr 17U fork: the darkest tenth's upper edge, the same way: about -1.3 to -1.6 in an ordinary view from the shade.
+    float darkTenthEv = 0.0f;
 };
+
+// Rawr 17U fork: how much of the daylight adjustments the light allows, 0..1.
+inline float lightWeight(float ev100, float low, float high) noexcept {
+    if (!std::isfinite(ev100)) return 0.0f;
+    const float x = high > low ? std::clamp((ev100 - low) / (high - low), 0.0f, 1.0f) : 0.0f;
+    return x * x * (3.0f - 2.0f * x);
+}
+inline float brightSceneWeight(float ev100, const MeterPolicy& p) noexcept {
+    return lightWeight(ev100, p.brightEv100Low, p.brightEv100High);
+}
+inline float backlitSceneWeight(float ev100, double highlightNeedEv, const MeterPolicy& p) noexcept {
+    return std::max(lightWeight(ev100, p.backlitEv100Low, p.backlitEv100High),
+                    lightWeight(ev100 + float(std::max(0.0, highlightNeedEv)), p.backlitHighEv100Low, p.backlitHighEv100High));
+}
+
+// Rawr 17U fork: Local tone's Highlights cut (slider units) for a bright view seen from the shade. It needs both a large
+// part of the frame far over mid-grey (Metered::brightTenthEv) and a scene of moderate base range (stops, 0 = unknown):
+// Local tone already pulls the view down in a wide one, where a cut turned sand grey and the low sun dull. From Paulo's
+// photos of Dec 24: pool 2.9 EV and 6.8 stops, terrace 2.4 and 6.5, came out pale; bar 2.5 and 10.2, sunset 1.8 and 9.8, not.
+constexpr float kViewHighlightsMost = 50.0f;
+inline float viewHighlightsCut(float brightTenthEv, float baseRange) noexcept {
+    constexpr float kMost = kViewHighlightsMost, kUnknownRange = 20.0f;
+    constexpr float kLowEv = 1.8f, kHighEv = 2.6f, kFullRange = 7.8f, kNoneRange = 9.0f;
+    const float most = baseRange > 0.0f ? kMost * (1.0f - lightWeight(baseRange, kFullRange, kNoneRange)) : kUnknownRange;
+    return most * lightWeight(brightTenthEv, kLowEv, kHighEv);
+}
+
+// Rawr 17U fork: how much help the shade of a bright view needs, 0..1, by how dark its darkest tenth is. From photos' DNGs
+// (Paulo, Dec 25): three views from under a parasol at -1.3 to -1.6 looked right without it, people under palms at -2.7 and
+// the pool of Dec 24 at -2.5 were too dark.
+inline float deepShadeWeight(float darkTenthEv) noexcept { return lightWeight(-darkTenthEv, 1.8f, 2.4f); }
+
+// Rawr 17U fork: how much of the look's deeper blue a scene takes, 0 at night (blue lamps stay as they are) to 1 by day.
+inline float dayBlueWeight(float ev100) noexcept { return lightWeight(ev100, 8.0f, 10.0f); }
+// It is shown in quarters, each one a new look table: the next one only once the weight is well past the middle.
+inline float dayBlueStep(float shown, float weight) noexcept {
+    const float nearest = std::round(std::clamp(weight, 0.0f, 1.0f) * 4.0f) / 4.0f;
+    return std::abs(weight - shown) > 0.17f ? nearest : shown;
+}
+
+// Rawr 17U fork: how far a daylight scene's key may rise; roomEv is what its highlights leave free.
+inline double brightSceneLiftEv(double roomEv, float ev100, const MeterPolicy& p) noexcept {
+    if (!(p.brightLiftEv > 0.0f) || !(roomEv > 0.0)) return 0.0;
+    return std::min(roomEv, double(p.brightLiftEv)) * double(brightSceneWeight(ev100, p));
+}
+
+// Rawr 17U fork: how far a dim scene's key rises (MeterPolicy::dimLiftEv).
+inline float dimSceneScale(float ev100, const MeterPolicy& p) noexcept {
+    return p.dimDarkScale + (1.0f - p.dimDarkScale) * lightWeight(ev100, p.dimDarkEv100Low, p.dimDarkEv100High);
+}
+inline double dimSceneLiftEv(double roomEv, float nightOffsetEv, float scale, const MeterPolicy& p) noexcept {
+    if (!(p.dimLiftEv > 0.0f)) return 0.0;
+    const double room = std::clamp(roomEv / double(p.dimLiftEv), 0.0, 1.0);
+    const double most = double(p.dimLiftFullEv) + (double(p.dimLiftEv) - double(p.dimLiftFullEv)) * room;
+    return std::clamp(-double(nightOffsetEv), 0.0, std::max(0.0, most * double(scale)));
+}
 
 // Exposure the scene wants, independent of the frame's own exposure.
 // Weighted mean of linear luma over the scene histogram (log2). Top-bin
@@ -301,11 +411,12 @@ inline bool binsPopulated(const std::uint32_t* bins) noexcept {
     return false;
 }
 
-inline std::optional<HighlightReading> readHighlight(const FrameObservation& f, const MeterPolicy& p) noexcept {
+inline std::optional<HighlightReading> readHighlight(const FrameObservation& f, const MeterPolicy& p,
+                                                     float percentile) noexcept {
     const bool channel = binsPopulated(f.channelBins);
     const std::uint32_t* bins = channel ? f.channelBins : f.weightedBins;
     const float clipEv = channel ? std::log2(kChannelClip) : f.clipLumaEv;
-    const auto high = scenePercentileEv(bins, p.highlightPercentile);
+    const auto high = scenePercentileEv(bins, percentile);
     if (!high) return std::nullopt;
     HighlightReading h;
     h.clipped = *high >= clipEv - 0.05f;
@@ -368,7 +479,7 @@ inline std::optional<Metered> meter(const FrameObservation& f, NightLook look, f
         if (const auto focusKey = sceneKeyEv(f.focusBins))
             key = *key + std::clamp(f.focusShare, 0.0f, 1.0f) * (*focusKey - *key);
     }
-    const auto high = readHighlight(f, p);
+    const auto high = readHighlight(f, p, p.highlightPercentile);
     if (!key || !high) return std::nullopt;
     Metered m;
     const float nightKey = f.frameLogMeanEv && std::isfinite(*f.frameLogMeanEv) ? *f.frameLogMeanEv : *key;
@@ -385,11 +496,40 @@ inline std::optional<Metered> meter(const FrameObservation& f, NightLook look, f
     m.highlightNeedEv = byKey - byHighlight + double(p.sensorHeadroomEv);
     double darkening = guardDarkeningEv(byKey - byHighlight, p);
     if (high->clipped) darkening = std::min(darkening, clippedGuardCapEv(m.sceneEv100, p));
+    if (!p.highlightPriority && !p.linearMean && !high->clipped)
+        m.brightLiftEv = float(brightSceneLiftEv(-m.highlightNeedEv, m.sceneEv100, p));
     const double guarded = p.highlightPriority
                                ? std::clamp(byHighlight, byKey - double(p.maxGuardEv), byKey + double(p.highlightLiftEv))
                                : byKey - darkening;
     m.guardEv = float(guarded - byKey);
-    m.desiredLogExposure = guarded + double(userEv);
+    if (!p.highlightPriority && !p.linearMean)
+        m.guardRecoverEv = std::max(0.0f, -m.guardEv) * std::clamp(p.guardRecoverShare, 0.0f, 1.0f) *
+                           backlitSceneWeight(m.sceneEv100, m.highlightNeedEv, p);
+    if (!p.highlightPriority && !p.linearMean && p.brightFullEv > 0.0f)
+        m.brightOverEv = std::max(0.0f, p.brightFullEv * backlitSceneWeight(m.sceneEv100, m.highlightNeedEv, p) -
+                                            m.brightLiftEv - m.guardRecoverEv);
+    if (!p.highlightPriority && !p.linearMean) {
+        const double room = high->clipped ? 0.0 : std::max(0.0, -m.highlightNeedEv);
+        m.dimScale = dimSceneScale(m.sceneEv100, p);
+        const double lift = dimSceneLiftEv(room, m.nightOffsetEv, m.dimScale, p);
+        m.dimLiftEv = float(lift);
+        m.dimOverEv = float(std::max(0.0, lift - room));
+        if (p.peakPercentile > 0.0f)
+            if (const auto peak = readHighlight(f, p, p.peakPercentile))
+                m.peakNeedEv = float(byKey + lift - (peak->targetEv - peak->sceneEv));
+    }
+    if (const auto tenth = scenePercentileEv(f.weightedBins, 0.9f))
+        m.brightTenthEv = float(double(*tenth) - f.logExposure + guarded + double(m.brightLiftEv) + double(m.guardRecoverEv) +
+                                double(m.brightOverEv) + double(m.dimLiftEv) - std::log2(double(p.midGray)));
+    if (const auto tenth = scenePercentileEv(f.weightedBins, 0.1f))
+        m.darkTenthEv = float(double(*tenth) - f.logExposure + guarded + double(m.brightLiftEv) + double(m.guardRecoverEv) +
+                              double(m.brightOverEv) + double(m.dimLiftEv) - std::log2(double(p.midGray)));
+    // After brightTenthEv, which decides it: the view is judged as before, so the cut does not follow its own effect.
+    if (p.brightViewLessEv > 0.0f)
+        m.brightOverEv = std::max(0.0f, m.brightOverEv - p.brightViewLessEv *
+                                            viewHighlightsCut(m.brightTenthEv, p.viewBaseRange) / kViewHighlightsMost);
+    m.desiredLogExposure =
+        guarded + double(m.brightLiftEv) + double(m.guardRecoverEv) + double(m.brightOverEv) + double(m.dimLiftEv) + double(userEv);
     return m;
 }
 
@@ -471,6 +611,8 @@ class ExposureFilter {
     }
     [[nodiscard]] bool primed() const noexcept { return primed_; }
     [[nodiscard]] double value() const noexcept { return x_; }
+    // Rate of change of value() (log exposure per second) at the last update.
+    [[nodiscard]] double velocity() const noexcept { return v_; }
     [[nodiscard]] bool settled() const noexcept { return primed_ && !moving_; }
     void reset() noexcept { *this = ExposureFilter{}; }
     // The measurement (short EMA of the desired exposure), before the eased approach.
@@ -501,10 +643,31 @@ struct Settings {
     // render rolls those highlights off. No highlights, no headroom (no
     // noise for nothing). Past it the guard darkens what is shown.
     float headroomEv = 1.0f;
+    // Rawr 17U fork (Paulo, Dec 23: from a restaurant to the beach the sky clipped and came back peach-coloured): in
+    // daylight, what the highlights still need past headroomEv and the guard, up to this much, also comes off the
+    // sensor. The shown exposure does not change; only the RAW keeps the sky. 0: off.
+    float extraHeadroomEv = 0.0f;
+    // Rawr 17U fork, dim rooms: what MeterPolicy::peakPercentile still needs comes off the sensor too, up to this much and
+    // only where there is light to spare (dimHeadroomWeight). As extraHeadroomEv, the shown exposure does not change. 0: off.
+    float dimHeadroomEv = 0.0f;
     // Headroom rises at once (a highlight must not clip on the way) and
     // falls with this time constant.
     float headroomFallTauSec = 0.3f;
 };
+
+// Rawr 17U fork: how much of Settings::extraHeadroomEv the light allows. Eases in with scene EV100 7 to 9, so rooms and
+// night keep Ed's 1 EV (less noise in the shadows).
+inline float daylightExtraHeadroomEv(float ev100, float maxEv) noexcept {
+    if (!std::isfinite(ev100) || !(maxEv > 0.0f)) return 0.0f;
+    const float x = std::clamp((ev100 - 7.0f) / 2.0f, 0.0f, 1.0f);
+    return maxEv * x * x * (3.0f - 2.0f * x);
+}
+
+// Rawr 17U fork: from scene EV100 1.5 to 3.5 (darker, the ISO is already high and every EV counts), out again from 7 to 9,
+// where extraHeadroomEv takes over.
+inline float dimHeadroomWeight(float ev100) noexcept {
+    return lightWeight(ev100, 1.5f, 3.5f) * (1.0f - lightWeight(ev100, 7.0f, 9.0f));
+}
 
 struct Step {
     Solution request;           // what to put on the repeating request
@@ -535,12 +698,28 @@ class Controller {
             const double dt = std::min(double(f.timestampNs - headroomNs_) * 1e-9, 0.2);
             headroom_ += (wanted - headroom_) * (1.0 - std::exp(-dt / std::max(1e-3f, s.headroomFallTauSec)));
         }
-        headroomNs_ = std::max(headroomNs_, f.timestampNs);
-        const float headroom = float(headroom_);
+        const float shownHeadroom = float(headroom_);
         MeterPolicy policy = mp;
-        policy.sensorHeadroomEv = headroom;
-        const auto m = headroom > 0.0f ? meter(f, s.night, userEv, policy) : plain;
+        policy.sensorHeadroomEv = shownHeadroom;
+        const auto m = shownHeadroom > 0.0f ? meter(f, s.night, userEv, policy) : plain;
         if (!m) return std::nullopt;
+        // Rawr 17U fork: the extra headroom (Settings::extraHeadroomEv); rises at once and falls smoothly, as above.
+        const double extraWanted =
+            mp.highlightPriority || mp.linearMean
+                ? 0.0
+                : std::clamp(m->highlightNeedEv + double(m->guardEv) - double(shownHeadroom), 0.0,
+                             double(daylightExtraHeadroomEv(m->sceneEv100, s.extraHeadroomEv))) +
+                      double(m->guardRecoverEv) + double(m->brightOverEv) + double(m->dimOverEv) +  // shown brighter, captured the same
+                      std::clamp(double(m->peakNeedEv) + double(m->guardEv) - double(shownHeadroom) - double(m->dimOverEv), 0.0,
+                                 double(s.dimHeadroomEv * dimHeadroomWeight(m->sceneEv100)));
+        if (extraWanted >= extraHeadroom_ || headroomNs_ == 0) {
+            extraHeadroom_ = extraWanted;
+        } else if (f.timestampNs > headroomNs_) {
+            const double dt = std::min(double(f.timestampNs - headroomNs_) * 1e-9, 0.2);
+            extraHeadroom_ += (extraWanted - extraHeadroom_) * (1.0 - std::exp(-dt / std::max(1e-3f, s.headroomFallTauSec)));
+        }
+        headroomNs_ = std::max(headroomNs_, f.timestampNs);
+        const float headroom = shownHeadroom + float(extraHeadroom_);
         // Clamp the desire to what the sensor (+ digital cap) can deliver, so
         // the viewfinder never has to show an exposure the photo cannot get.
         const auto reachable = solve(requestFor(m->desiredLogExposure - headroom, s)).logExposure() + headroom;
@@ -558,10 +737,18 @@ class Controller {
         if (f.timestampNs != 0) {
             // The sensor part of the request (shutter x ISO), as the still-gain check compares it.
             targets_[nextTarget_] = {f.timestampNs, target,
-                                     std::log2(double(step.request.shutterNs) * double(step.request.iso))};
+                                     std::log2(double(step.request.shutterNs) * double(step.request.iso)),
+                                     filter_.velocity()};
             nextTarget_ = (nextTarget_ + 1) % targets_.size();
         }
         return step;
+    }
+    // Rawr 17U fork (Dec 25): a lens that comes back starts over from its next metered frame, not from the exposure it
+    // left with (camera/logical/FirstFrameMeter.h). What was shown before stays known, for a still finishing late.
+    void restartMeter() noexcept {
+        filter_.reset();
+        headroom_ = extraHeadroom_ = 0.0;
+        headroomNs_ = 0;
     }
     // Viewfinder/still gain (EV) bringing a frame of realized logExposure to
     // the target in effect at the frame's timestamp (the latest metered frame
@@ -573,7 +760,7 @@ class Controller {
     std::optional<float> residualEvFor(std::uint64_t timestampNs, double logExposure) noexcept {
         if (const auto cached = cachedResidualEv(timestampNs)) return cached;
         if (!filter_.primed() || !std::isfinite(logExposure)) return std::nullopt;
-        const double target = targetAt(timestampNs).value_or(filter_.value());
+        const double target = smoothTargetAt(timestampNs).value_or(filter_.value());
         const float residual = std::clamp(float(target - logExposure), kMinResidualEv, kMaxResidualEv);
         if (timestampNs != 0) {
             ring_[next_] = {timestampNs, residual};
@@ -594,6 +781,30 @@ class Controller {
         const auto* e = entryAt(timestampNs);
         return e ? std::optional<double>(e->target) : std::nullopt;
     }
+    // The target a frame is shown at: the eased path kTargetLagNs before the frame, interpolated between the metered
+    // frames around that time. Frames are shown before their meter readings come back - one, and under GPU load two,
+    // frames after the frame was taken - so the latest reading at the frame's own time (targetAt) handed two
+    // consecutive frames the same value, then the next one two steps at once: a fade moved at half the frame rate
+    // (Rawr 17U fork, mikebilly, Dec 14: 4K60 recording dimmed in a stutter, hold / jump / hold). Looking a little
+    // back, both neighbours are usually in, and the shown exposure moves every frame, one way. Past the newest
+    // reading it carries that reading forward along its slope (at most kTargetLeadSec).
+    [[nodiscard]] std::optional<double> smoothTargetAt(std::uint64_t timestampNs) const noexcept {
+        if (timestampNs <= kTargetLagNs) return targetAt(timestampNs);
+        const std::uint64_t q = timestampNs - kTargetLagNs;
+        const auto* before = entryAt(q);
+        // One from before the lens was away (restartMeter) is not a neighbour of this frame.
+        if (!before || q - before->timestampNs > kTargetGapNs) return targetAt(timestampNs);
+        const TargetEntry* after = nullptr;
+        for (const auto& e : targets_)
+            if (e.timestampNs > q && e.timestampNs <= timestampNs && (!after || e.timestampNs < after->timestampNs))
+                after = &e;
+        if (after) {
+            const double t = double(q - before->timestampNs) / double(after->timestampNs - before->timestampNs);
+            return before->target + (after->target - before->target) * t;
+        }
+        const double dt = std::min(double(q - before->timestampNs) * 1e-9, kTargetLeadSec);
+        return before->target + before->velocity * dt;
+    }
     [[nodiscard]] std::optional<double> requestLogExposureAt(std::uint64_t timestampNs) const noexcept {
         const auto* e = entryAt(timestampNs);
         return e ? std::optional<double>(e->requestLogExposure) : std::nullopt;
@@ -604,6 +815,9 @@ class Controller {
 
     static constexpr float kMinResidualEv = -2.0f, kMaxResidualEv = 4.0f;
     static constexpr double kRequestDeadbandEv = 1.0 / 48.0;
+    static constexpr std::uint64_t kTargetLagNs = 34'000'000;  // smoothTargetAt: two frames at 60 fps
+    static constexpr double kTargetLeadSec = 0.05;
+    static constexpr std::uint64_t kTargetGapNs = 500'000'000;  // longer than any viewfinder frame
 
    private:
     static SolveRequest requestFor(double logExposure, const Settings& s) noexcept {
@@ -628,6 +842,7 @@ class Controller {
         std::uint64_t timestampNs = 0;
         double target = 0.0;
         double requestLogExposure = 0.0;
+        double velocity = 0.0;  // the target's slope (log exposure per second) at this frame
     };
     [[nodiscard]] const TargetEntry* entryAt(std::uint64_t timestampNs) const noexcept {
         if (timestampNs == 0) return nullptr;
@@ -641,6 +856,7 @@ class Controller {
     std::size_t nextTarget_ = 0;
     std::optional<Step> last_;
     double headroom_ = 0.0;
+    double extraHeadroom_ = 0.0;  // Rawr 17U fork
     std::uint64_t headroomNs_ = 0;
 };
 

@@ -1,4 +1,6 @@
 #pragma once
+
+#include <algorithm>
 #include <tonemap/look/LookBake.h>
 #include <tonemap/look/LookTonemap.h>
 
@@ -103,8 +105,10 @@ inline constexpr std::size_t kProfileShadows = kProfileExposure + 1;    // shado
 inline constexpr std::size_t kCurveMaxPoints = 16;
 inline constexpr std::size_t kCurveStride = 1 + 2 * kCurveMaxPoints;
 inline constexpr std::size_t kGradingCurves = kProfileShadows + 1;
-inline constexpr std::size_t kCount = kGradingCurves + 4 * kCurveStride;
-static_assert(kCount == 274, "the look format only grows: append, never reorder");
+// Rawr 17U fork: EV Local tone takes off the darkest tones (RAWR 17U LUMA: a scene's, never a slider).
+inline constexpr std::size_t kDrBlacks = kGradingCurves + 4 * kCurveStride;
+inline constexpr std::size_t kCount = kDrBlacks + 1;
+static_assert(kCount == 275, "the look format only grows: append, never reorder");
 // Defaults of a look that has no Dynamic Range values (older looks): Medium, no dehaze. *Ours*: Medium is the
 // look engine's default level (Kotlin LookSettings carries the same default).
 inline constexpr float kDefaultDrTarget = 7.0f;
@@ -128,17 +132,54 @@ inline bool operator!=(const LookSpec& a, const LookSpec& b) { return !(a == b);
 struct LookDynamicRange {
     float target = look_controls::kDefaultDrTarget;
     float shadows = 0.0f, highlights = 0.0f, detail = 0.0f;
+    float blacks = 0.0f;  // Rawr 17U fork: EV off the darkest tones
     float dehazeStrength = 0.0f, dehazeDistance = look_controls::kDefaultDehazeDistance;
-    bool localLaplacian() const noexcept { return target > 0.0f || shadows != 0.0f || highlights != 0.0f || detail != 0.0f; }
+    bool localLaplacian() const noexcept { return target > 0.0f || shadows != 0.0f || highlights != 0.0f || detail != 0.0f || blacks > 0.0f; }
     bool dehaze() const noexcept { return dehazeStrength > 0.0f; }
     bool active() const noexcept { return localLaplacian() || dehaze(); }
     bool operator==(const LookDynamicRange& o) const noexcept {
-        return target == o.target && shadows == o.shadows && highlights == o.highlights && detail == o.detail &&
+        return target == o.target && shadows == o.shadows && highlights == o.highlights && detail == o.detail && blacks == o.blacks &&
                dehazeStrength == o.dehazeStrength && dehazeDistance == o.dehazeDistance;
     }
     bool operator!=(const LookDynamicRange& o) const noexcept { return !(*this == o); }
 };
 LookDynamicRange decodeDynamicRange(const LookSpec& spec);
+
+// Rawr 17U fork: the look's Local tone Shadows with what a bright scene adds (the RAWR 17U LUMA look, 0..45). The
+// more the look already lifts them the less is added, none from 70 up; a look that darkens them keeps its difference.
+inline float withSceneShadows(float look, float scene) noexcept {
+    if (!(scene > 0.0f)) return look;
+    return look + scene * std::clamp(1.0f - std::max(look, 0.0f) / 70.0f, 0.0f, 1.0f);
+}
+// Rawr 17U fork: the blacks held down while the scene lifts the rest (Paulo, Dec 24, a party at night: black cloth came
+// out grey-blue, the darkest 5% up to 23 of 255 where RAWR NTRL has 11, and people called the photos soft). blacksEv is
+// what the scene added to them (sceneBlacksEv), so they land on RAWR NTRL's; less when the look lifts its own shadows.
+inline float withSceneBlacks(float look, float lookShadows, float blacksEv) noexcept {
+    if (!(blacksEv > 0.0f)) return look;
+    return std::min(2.0f, look + blacksEv * std::clamp(1.0f - std::max(lookShadows, 0.0f) / 70.0f, 0.0f, 1.0f));
+}
+// The exposure the scene added, and what its Shadows do to the darkest tones (0.3 EV at full weight, 0..1). Checked on
+// seven photos' DNGs. Off by the Shadows alone, a scene with little room for exposure (sun, 09:07, +0.16 EV) came out
+// darker than RAWR NTRL in the shade.
+inline float sceneBlacksEv(float liftEv, float shadowsWeight) noexcept {
+    return std::clamp(std::max(0.0f, liftEv) + 0.3f * shadowsWeight, 0.0f, 2.0f);
+}
+// Rawr 17U fork: the look's Range with cutStops taken off, for a scene shown brighter than its highlights allow (against
+// the sun): the bright side comes down by about what the exposure went up. Not below 4.5 stops; 0 (automatic off) stays.
+inline float withSceneRangeCut(float target, float cutStops) noexcept {
+    if (!(target > 0.0f) || !(cutStops > 0.0f)) return target;
+    return std::min(target, std::max(4.5f, target - cutStops));
+}
+// Rawr 17U fork: the look's Local tone Highlights, further down by `cut` (lamps in a dim room).
+inline float withSceneHighlightsCut(float look, float cut) noexcept {
+    return cut > 0.0f ? std::max(-100.0f, look - cut) : look;
+}
+// All on a capture's own look, so the photo and its later re-developments render as the viewfinder showed.
+void addSceneTone(LookSpec& spec, float shadows, float rangeCut, float highlightsCut = 0.0f, float blacksEv = 0.0f);
+
+// Rawr 17U fork: a deeper blue by day (RAWR 17U LUMA; Paulo, Dec 25: "the blue I am seeing, not whitish"): the colour
+// equalizer's blues and some colour for the bright tones, on top of the look's own. weight 0..1.
+void addSceneBlue(LookSpec& spec, float weight);
 
 // The controls decoded to engine settings. Invalid tonemap settings fall back to that tonemap's defaults.
 struct DecodedLook {

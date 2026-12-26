@@ -22,7 +22,8 @@ void main() {
     vec2 c01 = C[uint(p1.y) * s.w + uint(p0.x)], c11 = C[uint(p1.y) * s.w + uint(p1.x)];
     vec2 ab = mix(mix(c00, c10, t.x), mix(c01, c11, t.x), t.y);
     uint i = uint(q.y) * pc.width + uint(q.x);
-    float gain = exp2(ab.x * G[i] + ab.y);
+    float dev = ab.x * G[i] + ab.y;
+    float gain = exp2(dev + llfToe(G[i] + dev));
     vec4 px = imageLoad(target, q);
     float tr;
     imageStore(target, q, vec4(llfPixelT(px.rgb, q, tr) * gain, px.a));

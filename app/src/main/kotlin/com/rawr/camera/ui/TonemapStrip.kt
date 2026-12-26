@@ -215,7 +215,7 @@ private fun TonemapFixedRow(
             Column(
                 Modifier
                     .width(gridWidth)
-                    .flatSheet(RoundedCornerShape(14.dp))
+                    .flatSheet(RoundedCornerShape(14.dp), nested = true)
                     .padding(gap),
                 verticalArrangement = Arrangement.spacedBy(gap)
             ) {
@@ -587,7 +587,7 @@ internal fun LookSheetPanel(
                 BoxWithConstraints(
                     Modifier
                         .fillMaxWidth()
-                        .flatSheet(RoundedCornerShape(14.dp))
+                        .flatSheet(RoundedCornerShape(14.dp), nested = true)
                         .padding(gap)
                 ) {
                     val widths = paramsCellWidths(maxWidth)
@@ -668,7 +668,7 @@ internal fun LookSheetPanel(
         Column(
             Modifier
                 .fillMaxWidth()
-                .flatSheet(RoundedCornerShape(14.dp))
+                .flatSheet(RoundedCornerShape(14.dp), nested = true)
                 .padding(vertical = 6.dp)
                 .testTag(CaptureTestTags.TONEMAP_STRIP),
             verticalArrangement = Arrangement.spacedBy(6.dp)

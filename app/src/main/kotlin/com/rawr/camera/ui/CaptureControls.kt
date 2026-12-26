@@ -1,5 +1,9 @@
 package com.rawr.camera.ui
 
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.layout
 
@@ -108,7 +112,12 @@ internal fun CaptureControls(
     /** Lens and mode selectors fade out while recording (17U clean recording view). */
     selectorsAlpha: Float = 1f,
     /** Rawr 17U fork, U6: video whose picture ends at the panel (Open Gate): the panel holds the recording clock. */
-    openGatePanel: Boolean = false
+    openGatePanel: Boolean = false,
+    /**
+     * Rawr 17U fork (Paulo, Dec 25): where a 16:9 picture ends, from this column's top. The shutter row hung over that
+     * edge; it goes up by what it needs to sit inside, at most [SHUTTER_LIFT_MAX].
+     */
+    pictureFoot: Dp = Dp.Unspecified
 ) {
     val isVideo = state.captureMode == CaptureMode.Video
     // Lens switching and mode switching are disabled while a video recording
@@ -118,7 +127,10 @@ internal fun CaptureControls(
     // in HEVC/APV. Not in RAW video; in Open Gate only to lenses whose RAW fills the frame (checked on the tap).
     val lensSwitchWhileRecording = isVideo && videoControls.recording && !videoControls.busy &&
         com.rawr.camera.video.VideoCodecSettings.codec != com.rawr.camera.video.VideoCodecSettings.Codec.Raw
-    val lensLock = recordingLock && !lensSwitchWhileRecording
+    // Rawr 17U fork: a NIGHT / LONG run on: its figures take the Fn / LOOK keys' place, a ring runs round the shutter, and
+    // over the picture the lenses and the backing go, so the whole picture shows (NightRunReadout.kt).
+    val nightRun = !isVideo && nightRunAtShutter(state.captureLayout)
+    val lensLock = (recordingLock && !lensSwitchWhileRecording) || nightRun
     // Rawr 17U fork: the front lens in use as the main camera leaves no front camera for the box (FrontPip).
     val frontMainLens = state.capabilities.lenses.firstOrNull { it.id == state.selectedLensId }?.isFrontLens() == true
     if (isVideo || DockLayout.effectiveLayout(state.captureLayout) == CaptureControlLayout.Compact) {
@@ -132,7 +144,7 @@ internal fun CaptureControls(
                 // (gone with the controls in a clean recording).
                 .background(
                     if (!overlay) CaptureColors.Surface
-                    else if (DockLayout.rowActive) Color.Black.copy(alpha = DockLayout.backingAlpha(.55f) * selectorsAlpha)
+                    else if (DockLayout.rowActive) Color.Black.copy(alpha = if (nightRun) 0f else DockLayout.backingAlpha(.55f) * selectorsAlpha)
                     else Color.Transparent
                 )
                 // U6: the panel beside the picture is narrow; its rows keep 4 dp from its sides.
@@ -153,6 +165,7 @@ internal fun CaptureControls(
             val tape = ((tight && SliderBar.spec != null) || teleTape) && !panelOpen && !DockLayout.active
             Box(
                 Modifier.fillMaxWidth()
+                    .goneIf(nightRun && overlay)
                     .onGloballyPositioned { if (tight) PanelPlace.lensRowPx = it.size.height }
                     .padding(top = if (tight) 4.dp else 10.dp),
                 contentAlignment = Alignment.Center
@@ -165,7 +178,11 @@ internal fun CaptureControls(
                     dispatch = dispatch,
                     onOpenLensSettings = onOpenLensSettings,
                     enabled = !lensLock && !tape && !panelOpen,
-                    modifier = Modifier.graphicsLayer { alpha = if (tape || panelOpen) 0f else selectorsAlpha }
+                    // Stays on screen while a recording that can change lens runs (the user's pick, Dec 15): the dial
+                    // works straight away, with no tap first to bring the controls back.
+                    modifier = Modifier.graphicsLayer {
+                        alpha = if (tape || panelOpen) 0f else if (lensSwitchWhileRecording) 1f else selectorsAlpha
+                    }
                 )
                 if (tape) {
                     Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { } }) {
@@ -217,10 +234,12 @@ internal fun CaptureControls(
                             onClick = onToggleVideoRecording, countingDown = state.selfTimerRemainingMs != null)
                     } else {
                         Shutter(dispatch = dispatch, modifier = Modifier, countingDown = state.selfTimerRemainingMs != null,
-                            longExposure = state.longExposure)
+                            longExposure = state.longExposure, nightRing = nightRun)
                     }
                     // Dock: Fn as a disc (small beside the shutter, so a press meant for the shutter does not land on it).
-                    if (DockLayout.on) DockFnButton(Modifier.graphicsLayer { alpha = selectorsAlpha })
+                    if (nightRun) Box(Modifier.width(60.dp), contentAlignment = Alignment.Center) {
+                        NightRunFigures(state.longExposure, narrow = true, over = overlay)
+                    } else if (DockLayout.on) DockFnButton(Modifier.graphicsLayer { alpha = selectorsAlpha })
                     else if (isVideo) LookSheetButton(Modifier.graphicsLayer { alpha = selectorsAlpha })
                     else Spacer(Modifier.size(52.dp))
                     // Rawr 17U fork: the front camera in the video (Settings > Video > Front camera).
@@ -238,8 +257,17 @@ internal fun CaptureControls(
                     modifier = Modifier.padding(bottom = 2.dp).graphicsLayer { alpha = selectorsAlpha }
                 )
             } else {
+            val footPx = with(LocalDensity.current) { if (pictureFoot == Dp.Unspecified) -1f else pictureFoot.toPx() }
+            var rowEndPx by remember { mutableFloatStateOf(0f) }
             Row(
-                Modifier.fillMaxWidth().padding(top = if (tight) 6.dp else 12.dp, bottom = if (tight) 4.dp else 8.dp),
+                Modifier.fillMaxWidth()
+                    // Where the row would end; the shift below does not move this reading.
+                    .onGloballyPositioned { rowEndPx = it.positionInParent().y + it.size.height }
+                    .offset {
+                        val over = if (footPx < 0f) 0f else rowEndPx - (if (tight) 4.dp else 8.dp).toPx() + 5.dp.toPx() - footPx
+                        androidx.compose.ui.unit.IntOffset(0, -over.coerceIn(0f, SHUTTER_LIFT_MAX.toPx()).toInt())
+                    }
+                    .padding(top = if (tight) 6.dp else 12.dp, bottom = if (tight) 4.dp else 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
@@ -277,11 +305,14 @@ internal fun CaptureControls(
                         dispatch = dispatch,
                         modifier = Modifier,
                         countingDown = state.selfTimerRemainingMs != null,
-                        longExposure = state.longExposure
+                        longExposure = state.longExposure,
+                        nightRing = nightRun
                     )
                 }
                 Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    if (DockLayout.rowActive) {
+                    if (nightRun) {
+                        NightRunFigures(state.longExposure, narrow = PanelPlace.keptLandscape, over = overlay)
+                    } else if (DockLayout.rowActive) {
                         // Dock layout: multiframe, FILM and FRONT are cells; Fn opens the rest of the options.
                         DockFnButton(Modifier.graphicsLayer { alpha = selectorsAlpha })
                     } else if (!isVideo) {
@@ -372,6 +403,21 @@ private fun PhotoLookToggles(
             onLongClickLabel = "Multiframe settings",
             modifier = Modifier
         )
+        CompactSidePill(
+            icon = Icons.Outlined.MovieFilter,
+            label = "FILM",
+            active = state.filmSimEnabled,
+            testTag = CaptureTestTags.COMPACT_FILMSIM,
+            contentDescription = if (state.filmSimEnabled) {
+                "Film simulation on. Tap to turn off. Long press for settings."
+            } else {
+                "Film simulation off. Tap to turn on. Long press for settings."
+            },
+            onClick = { dispatch(ToggleFilmSim) },
+            onLongClick = onOpenFilmSimSettings,
+            onLongClickLabel = "Film simulation settings",
+            modifier = Modifier
+        )
     }
 }
 
@@ -386,9 +432,14 @@ internal fun LensSelector(
     buttons: Boolean = false
 ) {
     val haptics = LocalCaptureHaptics.current
+    // Rawr 17U fork: a sideways drag on the lenses opens the zoom dial (ZoomDial.kt); a tap still picks a lens.
+    // A row too long for the screen scrolls instead.
+    ZoomDialPopup()
+    val rowScroll = androidx.compose.foundation.rememberScrollState()
     // Scrolls sideways when a long lens list exceeds the screen width.
     Row(
-        modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()),
+        modifier.zoomDialDrag(rowScroll.maxValue == 0 || ZoomDialState.dragging) { haptics.detent() }
+            .horizontalScroll(rowScroll),
         horizontalArrangement = Arrangement.spacedBy(if (buttons) 6.dp else 3.dp)
     ) {
         // Rawr 17U fork: one tele button (TeleOpticalZoom.visibleLenses).
@@ -613,12 +664,17 @@ internal fun ModeSelectorStrip(
     }
 }
 
+/** The most the shutter row goes up to sit inside a 16:9 picture: past this it would reach the lenses. */
+private val SHUTTER_LIFT_MAX = 16.dp
+
 @Composable
 internal fun Shutter(
     dispatch: CaptureDispatch,
     modifier: Modifier,
     countingDown: Boolean = false,
-    longExposure: LongExposureUiState = LongExposureUiState()
+    longExposure: LongExposureUiState = LongExposureUiState(),
+    /** Rawr 17U fork: a NIGHT / LONG run shows its time as a ring here, in place of the exposure's own. */
+    nightRing: Boolean = false
 ) {
     val haptics = LocalCaptureHaptics.current
     // Rawr 17U fork, NIGHT (from apos-fandango's rawr-xiaomi14u): the shutter plans and takes the Night shot; during a
@@ -633,7 +689,7 @@ internal fun Shutter(
     // The ring runs from the press over queue + exposure + readout: the HAL
     // can report capture start a full exposure late, so waiting for it would
     // show a spinner through the whole exposure and flash the ring.
-    val exposing = longExposure.active
+    val exposing = longExposure.active && !nightRing
     var exposureProgress by remember(longExposure.startMs, longExposure.activeNs) {
         mutableStateOf(longExposure.progressAt(android.os.SystemClock.uptimeMillis()))
     }
@@ -707,6 +763,7 @@ internal fun Shutter(
                     ) else Modifier.background(Color(0xFFF5F5F5).copy(alpha = if (exposing) .35f else 1f), CircleShape)
                 )
         )
+        if (nightRing) NightRunRing(longExposure, Modifier.matchParentSize())
         if (exposing) {
             // Pending sensor start and very short waits (full-size switch at the
             // viewfinder exposure) use an indeterminate arc; real deferred
@@ -1017,6 +1074,7 @@ internal fun DockFnButton(modifier: Modifier = Modifier) {
         // Relief: a capsule - a disc in the tone and the look in use beside it (the disc alone when the phone is
         // turned with the bottom layout kept: the capsule would not fit across the row).
         val wide = !PanelPlace.keptLandscape && !PanelPlace.sideways
+        val keys = LocalKeysAlpha.current
         Row(
             modifier
                 .height(46.dp)
@@ -1024,13 +1082,13 @@ internal fun DockFnButton(modifier: Modifier = Modifier) {
                     val r = androidx.compose.ui.geometry.CornerRadius(size.height / 2f, size.height / 2f)
                     drawRoundRect(Color(0xFF050505), androidx.compose.ui.geometry.Offset(-3.dp.toPx(), -3.dp.toPx()),
                         androidx.compose.ui.geometry.Size(size.width + 6.dp.toPx(), size.height + 6.dp.toPx()),
-                        androidx.compose.ui.geometry.CornerRadius(size.height / 2f + 3.dp.toPx(), size.height / 2f + 3.dp.toPx()))
+                        androidx.compose.ui.geometry.CornerRadius(size.height / 2f + 3.dp.toPx(), size.height / 2f + 3.dp.toPx()), alpha = keys)
                     drawRoundRect(
                         androidx.compose.ui.graphics.Brush.verticalGradient(
                             if (open) listOf(Color(0xFF111113), Color(0xFF1B1B1E)) else listOf(Color(0xFF28292D), Color(0xFF1A1A1D))
-                        ), cornerRadius = r
+                        ), cornerRadius = r, alpha = keys
                     )
-                    drawRoundRect(Color.White.copy(alpha = .09f), cornerRadius = r,
+                    drawRoundRect(Color.White.copy(alpha = .09f * keys), cornerRadius = r,
                         style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()))
                 }
                 .padding(horizontal = 3.5.dp),
@@ -1057,7 +1115,7 @@ internal fun DockFnButton(modifier: Modifier = Modifier) {
                     .padding(start = 5.dp, end = 8.dp, top = 4.dp, bottom = 4.dp)
                     .widthIn(max = 62.dp)
             ) {
-                Text("LOOK", color = if (LookSheetState.open) DockLayout.AccentText else DockLayout.Label, fontFamily = CaptureMono,
+                Text("LOOK", color = if (LookSheetState.open) DockLayout.AccentText else overPicture(DockLayout.Label), fontFamily = CaptureMono,
                     fontWeight = FontWeight.SemiBold, fontSize = 7.5.sp, lineHeight = 9.sp, letterSpacing = .8.sp, maxLines = 1)
                 val look = LookSheetState.label.uppercase()
                 Text(look, color = Color(0xFFD5D7DB), fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold,
@@ -1165,21 +1223,22 @@ private fun FnGroove(upright: Boolean, modifier: Modifier = Modifier) {
 private fun shortLookName(): String = LookSheetState.label.uppercase().removePrefix("RAWR ").trim()
 
 /** The relief capsule's look (as the upright Fn + LOOK key): a dark rim, a soft gradient, a hairline edge. */
-private fun Modifier.reliefCapsule(open: Boolean): Modifier = drawBehind {
+@Composable
+private fun Modifier.reliefCapsule(open: Boolean): Modifier = LocalKeysAlpha.current.let { keys -> drawBehind {
     val rad = minOf(size.width, size.height) / 2f
     val r = androidx.compose.ui.geometry.CornerRadius(rad, rad)
     val rim = 3.dp.toPx()
     drawRoundRect(Color(0xFF050505), androidx.compose.ui.geometry.Offset(-rim, -rim),
         androidx.compose.ui.geometry.Size(size.width + 2 * rim, size.height + 2 * rim),
-        androidx.compose.ui.geometry.CornerRadius(rad + rim, rad + rim))
+        androidx.compose.ui.geometry.CornerRadius(rad + rim, rad + rim), alpha = keys)
     drawRoundRect(
         androidx.compose.ui.graphics.Brush.verticalGradient(
             if (open) listOf(Color(0xFF111113), Color(0xFF1B1B1E)) else listOf(Color(0xFF28292D), Color(0xFF1A1A1D))
-        ), cornerRadius = r
+        ), cornerRadius = r, alpha = keys
     )
-    drawRoundRect(Color.White.copy(alpha = .09f), cornerRadius = r,
+    drawRoundRect(Color.White.copy(alpha = .09f * keys), cornerRadius = r,
         style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()))
-}
+} }
 
 /**
  * Rawr 17U fork (Paulo, Dec 8, option A): relief keys with the phone turned. The wide capsule would not fit, so the
@@ -1197,7 +1256,7 @@ private fun TurnedFnWithLook(modifier: Modifier, open: Boolean, tap: () -> Unit)
     }
     val name: @Composable () -> Unit = {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("LOOK", color = if (LookSheetState.open) DockLayout.AccentText else DockLayout.Label,
+            Text("LOOK", color = if (LookSheetState.open) DockLayout.AccentText else overPicture(DockLayout.Label),
                 fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold, fontSize = 7.5.sp, lineHeight = 9.sp,
                 letterSpacing = .8.sp, maxLines = 1)
             val look = shortLookName()

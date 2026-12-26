@@ -1080,15 +1080,24 @@ Result stack(const Config& cfg, std::uint32_t frameCount, const ReadRows& read, 
                     for (int p = 0; p < 4; ++p) gain.g[p] = &cfg.lookGain[std::size_t(p)];
                 }
             }
+            GainGrid falloff;
+            if (cfg.lookFalloffCols >= 2 && cfg.lookFalloffRows >= 2 &&
+                cfg.lookFalloff.size() == std::size_t(cfg.lookFalloffCols) * cfg.lookFalloffRows) {
+                falloff.cols = cfg.lookFalloffCols;
+                falloff.rows = cfg.lookFalloffRows;
+                falloff.width = W;
+                falloff.height = H;
+                for (auto& g : falloff.g) g = &cfg.lookFalloff;
+            }
             const auto d = skyDarken(result.lookCfa, W, H, blackOut, mask, cfg.lookSkyLevel, starsPlane, cfg.wbGains,
-                                     cfg.lookSkyColor, gain);
+                                     cfg.lookSkyColor, gain, falloff);
             result.lookBoxes = d.boxes;
             result.lookDegree = d.applied ? 0 : -1;
             result.lookApplied = d.applied ? 1.0f : 0.0f;
             if (!d.applied) std::vector<std::uint16_t>().swap(result.lookCfa);
-            say(fmt("ASTRO_LOOK mode=global boxes=%u skyGreen=%.1f skyLevel=%.2f skyColor=%.2f flat=%d applied=%d",
+            say(fmt("ASTRO_LOOK mode=global boxes=%u skyGreen=%.1f skyLevel=%.2f skyColor=%.2f flat=%d applied=%d shape=%d",
                     d.boxes, double(d.levelGreen), double(cfg.lookSkyLevel), double(cfg.lookSkyColor),
-                    gain.empty() ? 0 : 1, d.applied ? 1 : 0));
+                    gain.empty() ? 0 : 1, d.applied ? 1 : 0, d.flattened ? 1 : 0));
         } else {
         const auto look = skyLook(result.lookCfa, W, H, blackOut, cfg.wbGains, mask, cfg.lookSkyLevel, starsPlane);
         result.lookBoxes = look.boxes;

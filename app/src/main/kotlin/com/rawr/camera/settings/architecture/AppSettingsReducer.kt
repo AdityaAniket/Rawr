@@ -43,6 +43,10 @@ internal fun reduceAppSettings(
         state.withValues(state.values.copy(aePriorityDisabled = action.disabled))
     }
 
+    is SetFaceDetectionEnabled -> {
+        state.withValues(state.values.copy(faceDetectionEnabled = action.enabled))
+    }
+
     is SetRawrAeSettings -> {
         state.withValues(state.values.copy(rawrAe = action.value))
     }

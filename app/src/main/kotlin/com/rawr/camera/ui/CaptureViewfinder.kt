@@ -130,7 +130,7 @@ internal fun CaptureViewfinder(
         }
         val popupOpen = focusOnly || modalOpen
         // Rawr 17U fork: digital zoom, GCam style (settings/model/DigitalZoomSettings.kt): a pinch crops the lens in
-        // use, 1x to 16x. Taps for focus, spot AE and the WB pick map back through the crop.
+        // use, 1x to 28x. Taps for focus, spot AE and the WB pick map back through the crop.
         val pinchOn by com.rawr.camera.settings.model.DigitalZoomSettings.enabled.collectAsState()
         val zooms by com.rawr.camera.settings.model.DigitalZoomSettings.zooms.collectAsState()
         // Video too (HEVC / APV), not RAW video; set before recording and fixed while it records (the recording reads
@@ -276,6 +276,10 @@ internal fun CaptureViewfinder(
         val scopeTopInset =
             if (quickPanelOpen && !popupOpen && state.orientation != Orientation.Landscape && sheetHeightPx > 0 && !DockLayout.rowActive)
                 with(density) { sheetHeightPx.toDp() } + 6.dp
+            // Rawr 17U fork: Minimal's row pulled down over the picture's top covered the scope (their texts mixed).
+            else if (DockLayout.minimal && DockLayout.topOpen && !DockLayout.editing &&
+                state.orientation != Orientation.Landscape && !PanelPlace.cleanRecording && !nightRunAtShutter(state.captureLayout))
+                CaptureDimens.TopBarHeight
             else 0.dp
         // Landscape: the compact scope slides up its edge to stay above the bottom controls and an open sheet.
         val scopeBottomInset = with(density) {
@@ -310,10 +314,10 @@ internal fun CaptureViewfinder(
                 (if (SliderBar.spec != null) 60.dp else 0.dp) + (if (DockTray.spec != null) DockTray.Height else 0.dp)
             Box(Modifier.align(Alignment.TopCenter).then(if (slotFrame != null) Modifier.size(slotFrame) else Modifier.matchParentSize())) {
                 Box(Modifier.fillMaxSize().turnedPanel()) {
-                    NightPanel(state.copy(orientation = Orientation.Portrait), dispatch,
-                        Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp + sideLift))
-                    BurstPanel(state.copy(orientation = Orientation.Portrait),
-                        Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp + sideLift), dispatch = dispatch)
+                    KeysOverPicture(true) { NightPanel(state.copy(orientation = Orientation.Portrait), dispatch,
+                        Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp + sideLift)) }
+                    KeysOverPicture(true) { BurstPanel(state.copy(orientation = Orientation.Portrait),
+                        Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp + sideLift), dispatch = dispatch) }
                 }
             }
         } else {
@@ -321,10 +325,10 @@ internal fun CaptureViewfinder(
             // 10 dp) and spans its width (Paulo, Dec 13).
             val rowLift = if (PanelPlace.below && !PanelPlace.cleanRecording) 4.dp else 0.dp
             val rowFill = state.orientation != Orientation.Landscape
-            NightPanel(state, dispatch, Modifier.align(Alignment.BottomCenter)
-                .padding(bottom = (scopeBottomInset + dockSheetLift - rowLift).coerceAtLeast(0.dp)), fill = rowFill)
-            BurstPanel(state, Modifier.align(Alignment.BottomCenter)
-                .padding(bottom = (scopeBottomInset + dockSheetLift - rowLift).coerceAtLeast(0.dp)), fill = rowFill, dispatch = dispatch)
+            KeysOverPicture(true) { NightPanel(state, dispatch, Modifier.align(Alignment.BottomCenter)
+                .padding(bottom = (scopeBottomInset + dockSheetLift - rowLift).coerceAtLeast(0.dp)), fill = rowFill) }
+            KeysOverPicture(true) { BurstPanel(state, Modifier.align(Alignment.BottomCenter)
+                .padding(bottom = (scopeBottomInset + dockSheetLift - rowLift).coerceAtLeast(0.dp)), fill = rowFill, dispatch = dispatch) }
         }
         // Rawr 17U fork: PANO's aiming overlay over the picture, its strip and the merge's progress at the foot.
         PanoLayer(state, dispatch, Modifier.matchParentSize(), bottomInset = scopeBottomInset + dockSheetLift)
@@ -467,9 +471,9 @@ internal fun CaptureViewfinder(
                         paletteModifier.verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        MonitorPanel(state, dispatch, Modifier)
+                        KeysOverPicture(true) { MonitorPanel(state, dispatch, Modifier) }
                         if (quick.eyeControls) {
-                            VfControlsPanel(quick, state.orientation, onQuickEvent)
+                            KeysOverPicture(true) { VfControlsPanel(quick, state.orientation, onQuickEvent) }
                         }
                     }
                 }
@@ -480,7 +484,7 @@ internal fun CaptureViewfinder(
                         WhiteBalancePanel(state, dispatch, paletteModifier)
                     } else {
                         // Rawr 17U fork: portrait WB as a strip just above the exposure row (WhiteBalanceSheet.kt).
-                        WhiteBalanceSheet(
+                        KeysOverPicture(true) { WhiteBalanceSheet(
                             state,
                             dispatch,
                             Modifier
@@ -498,7 +502,7 @@ internal fun CaptureViewfinder(
                                         CaptureDimens.ControlGap
                                     }
                                 )
-                        )
+                        ) }
                     }
                 }
             }
@@ -559,7 +563,7 @@ internal fun CaptureViewfinder(
                     ((slotFrame?.height ?: with(density) { viewfinderSize.height.toDp() }) - 12.dp).coerceAtLeast(320.dp)
                 else if (state.orientation == Orientation.Landscape) 320.dp
                 else (frameWidth - 12.dp).coerceAtLeast(200.dp)
-                ViewfinderQuickPanel(
+                KeysOverPicture(true) { ViewfinderQuickPanel(
                     quick = quick,
                     spotActive = state.spotAe.active,
                     onEvent = onQuickEvent,
@@ -576,7 +580,7 @@ internal fun CaptureViewfinder(
                         // as held and runs past that width (centred, it spilled over the options column).
                         .then(if (DockLayout.side && state.orientation == Orientation.Landscape) Modifier.wrapContentWidth(Alignment.Start, unbounded = true).width(sheetWidth)
                             else Modifier.width(sheetWidth))
-                )
+                ) }
             }
             if (quick.lightMeterEnabled && !(quickPanelOpen && !popupOpen)) {
                 // While a video records, the REC/DROP readout takes the top line: sit below it.
@@ -622,9 +626,11 @@ internal fun CaptureViewfinder(
             // One status pill for every capture wait, in one place: moving it
             // while it fades out left an empty pill behind.
             ScrubReadoutOverlay(Modifier.align(Alignment.TopCenter).padding(top = 12.dp))
+            // Rawr 17U fork: a NIGHT / LONG run counts at the shutter only (two clocks that disagreed before).
+            val nightRun = nightRunAtShutter(state.captureLayout)
             CaptureStatusNotice(
-                longExposure = state.longExposure,
-                holdActive = state.bracketHoldActive,
+                longExposure = if (nightRun) com.rawr.camera.model.LongExposureUiState() else state.longExposure,
+                holdActive = state.bracketHoldActive && !nightRun,
                 restoringPreview = state.restoringPreview,
                 stacked = state.experimentalMultiframeEnabled && state.captureMode == CaptureMode.Photo,
                 orientation = state.orientation,

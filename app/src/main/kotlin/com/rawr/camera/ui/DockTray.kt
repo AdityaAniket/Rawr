@@ -73,12 +73,12 @@ internal fun DockTrayView(modifier: Modifier = Modifier) {
         modifier
             .fillMaxWidth()
             .padding(horizontal = 6.dp, vertical = 4.dp)
-            .background(Color(0xEB0E0E10), RoundedCornerShape(14.dp))
+            .background(Color(0xFF0E0E10).copy(alpha = sheetAlpha(.92f, LocalKeysAlpha.current)), RoundedCornerShape(14.dp))
             .pointerInput(Unit) { detectTapGestures(onTap = {}) }
             .testTag("dock_tray")
             .padding(6.dp)
     ) {
-        Text(tr(spec.title), color = DockLayout.Label, fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold,
+        Text(tr(spec.title), color = overPicture(DockLayout.Label), fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold,
             fontSize = 8.5.sp, lineHeight = 10.sp, letterSpacing = .8.sp, maxLines = 1,
             modifier = Modifier.padding(start = 5.dp, bottom = 5.dp))
         val scrolls = spec.items.size > 7
@@ -97,11 +97,11 @@ internal fun DockTrayView(modifier: Modifier = Modifier) {
                     contentAlignment = Alignment.Center
                 ) {
                     Column(Modifier.uprightWhenKept(), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(tr(item.value), color = if (item.selected) DockLayout.AccentText else DockLayout.Idle,
+                        Text(tr(item.value), color = if (item.selected) DockLayout.AccentText else overPicture(DockLayout.Idle),
                             fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold,
                             fontSize = if (item.value.length > 5) 11.sp else 13.sp, lineHeight = 15.sp,
                             maxLines = 1, softWrap = false)
-                        if (item.label.isNotEmpty()) Text(tr(item.label), color = DockLayout.Label, fontFamily = CaptureMono,
+                        if (item.label.isNotEmpty()) Text(tr(item.label), color = overPicture(DockLayout.Label), fontFamily = CaptureMono,
                             fontWeight = FontWeight.SemiBold, fontSize = 8.5.sp, lineHeight = 10.sp, letterSpacing = .5.sp,
                             maxLines = 1, softWrap = false)
                     }
@@ -109,6 +109,17 @@ internal fun DockTrayView(modifier: Modifier = Modifier) {
             }
         }
     }
+}
+
+/**
+ * Rawr 17U fork (asked for by iG0Lka, Dec 25): Rawr AE's metering for the METER key in the row above the picture; it was
+ * in the VIEW sheet and in Settings only. The capture layout keeps [current] and [select].
+ */
+internal object DockMeter {
+    var current by mutableStateOf(com.rawr.camera.settings.model.RawrMetering.Matrix)
+    /** Rawr AE runs: the metering applies. With the device's own AE the key shows "-". */
+    var applies by mutableStateOf(true)
+    var select: (com.rawr.camera.settings.model.RawrMetering) -> Unit = {}
 }
 
 /**

@@ -211,15 +211,15 @@ internal fun MemTrayView(
         modifier
             .fillMaxWidth()
             .padding(horizontal = 6.dp, vertical = 4.dp)
-            .background(Color(0xF00E0E10), RoundedCornerShape(14.dp))
+            .background(Color(0xFF0E0E10).copy(alpha = sheetAlpha(.94f, LocalKeysAlpha.current)), RoundedCornerShape(14.dp))
             .pointerInput(Unit) { detectTapGestures(onTap = {}) }
             .testTag("mem_tray")
             .padding(6.dp)
     ) {
         Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, bottom = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(tr("MEM"), color = DockLayout.Label, fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold,
+            Text(tr("MEM"), color = overPicture(DockLayout.Label), fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold,
                 fontSize = 8.5.sp, letterSpacing = .8.sp, maxLines = 1)
-            Text(tr("TAP APPLIES · HOLD SAVES"), color = DockLayout.Label, fontFamily = CaptureMono, fontSize = 8.sp,
+            Text(tr("TAP APPLIES · HOLD SAVES"), color = overPicture(DockLayout.Label), fontFamily = CaptureMono, fontSize = 8.sp,
                 letterSpacing = .5.sp, maxLines = 1)
         }
         Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -272,7 +272,7 @@ internal fun MemTrayView(
                     .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val numberColor = if (current) DockLayout.AccentText else DockLayout.Idle
+                val numberColor = if (current) DockLayout.AccentText else overPicture(DockLayout.Idle)
                 Text(tr((i + 1).toString() + (slot?.name?.takeIf { it.isNotBlank() }?.let { " $it" } ?: "")),
                     color = numberColor, fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
                     maxLines = 1, softWrap = false, modifier = Modifier.width(if (slot?.name.isNullOrBlank()) 22.dp else 92.dp))
@@ -281,12 +281,12 @@ internal fun MemTrayView(
                     if (slot == null) {
                         Text(tr("EMPTY"), color = Color(0xFF666666), fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold,
                             fontSize = 11.sp, maxLines = 1)
-                        Text(tr("HOLD TO SAVE"), color = DockLayout.Label, fontFamily = CaptureMono, fontSize = 9.sp, maxLines = 1)
+                        Text(tr("HOLD TO SAVE"), color = overPicture(DockLayout.Label), fontFamily = CaptureMono, fontSize = 9.sp, maxLines = 1)
                     } else {
-                        Text(tr(MemSlots.exposureLine(slot, state)), color = if (current) DockLayout.AccentText else DockLayout.Idle,
+                        Text(tr(MemSlots.exposureLine(slot, state)), color = if (current) DockLayout.AccentText else overPicture(DockLayout.Idle),
                             fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, maxLines = 1,
                             modifier = Modifier.marqueeIfLong())
-                        Text(tr(MemSlots.restLine(slot, profiles)), color = DockLayout.Label, fontFamily = CaptureMono, fontSize = 9.sp, maxLines = 1,
+                        Text(tr(MemSlots.restLine(slot, profiles)), color = overPicture(DockLayout.Label), fontFamily = CaptureMono, fontSize = 9.sp, maxLines = 1,
                             modifier = Modifier.marqueeIfLong())
                     }
                 }
@@ -341,14 +341,14 @@ internal fun MemTrayView(
 private fun MemAction(title: String, detail: String, tag: String, modifier: Modifier, onClick: () -> Unit) {
     Column(
         modifier
-            .background(Color(0xFF1D1D20), RoundedCornerShape(8.dp))
+            .background(Color(0xFF1D1D20).copy(alpha = LocalKeysAlpha.current), RoundedCornerShape(8.dp))
             .testTag(tag)
             .captureCombinedClickable(shape = RoundedCornerShape(8.dp), onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 6.dp)
     ) {
-        Text(tr(title), color = DockLayout.Idle, fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold, fontSize = 11.sp,
+        Text(tr(title), color = overPicture(DockLayout.Idle), fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold, fontSize = 11.sp,
             maxLines = 1)
-        Text(tr(detail), color = DockLayout.Label, fontFamily = CaptureMono, fontSize = 9.sp, maxLines = 1,
+        Text(tr(detail), color = overPicture(DockLayout.Label), fontFamily = CaptureMono, fontSize = 9.sp, maxLines = 1,
             modifier = Modifier.marqueeIfLong())
     }
 }

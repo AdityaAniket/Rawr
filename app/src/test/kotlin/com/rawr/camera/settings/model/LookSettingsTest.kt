@@ -12,7 +12,7 @@ class LookSettingsTest {
     @Test fun controlsFollowTheNativeLayout() {
         val c = LookSettings(tonemap = LookTonemap.Filmic, vibrance = 20f, filmicWhite = 5f, lookLutStrength = 0.4f)
             .toControls()
-        assertEquals(274, c.size)  // tonemap/LookSpec.h look_controls::kCount
+        assertEquals(275, c.size)  // tonemap/LookSpec.h look_controls::kCount
         assertEquals(2f, c[0])
         assertEquals(20f, c[2])
         assertEquals(5f, c[7])
@@ -122,7 +122,8 @@ class LookSettingsTest {
 
     @Test fun appendedControlsFollowTheNativeLayout() {
         // Indices are contiguous after Dynamic Range and end where the grading curves start (native kGradingCurves = 142).
-        assertEquals((LookSettings.DR_TARGET + 6 until LookSettings.CURVES).toList(), LookControl.entries.map { it.index })
+        assertEquals((LookSettings.DR_TARGET + 6 until LookSettings.CURVES).toList() + 274,  // 274: this fork's kDrBlacks, after the curves
+            LookControl.entries.map { it.index })
         assertEquals(142, LookSettings.CURVES)
         // Defaults: darktable's, so a default look sends the values the native decode falls back to.
         val c = LookSettings().toControls()
@@ -157,6 +158,16 @@ class LookSettingsTest {
         assertEquals(LookSettings(), look.copy(tonemap = LookTonemap.Ntrl, chroma = 0f).let { l ->
             LookControl.entries.fold(l) { acc, c -> acc.with(c, c.default) }
         })
+    }
+
+    @Test fun aPhotosBlacksAreKeptWhenItIsDevelopedAgain() {
+        val shot = LookSettings(localToneShadows = 25f).with(LookControl.LocalToneBlacks, 0.9f)
+        val c = shot.toControls()
+        assertEquals(0.9f, c[274])
+        assertEquals(shot, LookSettings.fromRecipe(c.joinToString(","), null, ColorRenderProfile.RawrBase, null))
+        assertEquals(0f, shot.copy(localToneOn = false).toControls()[274])
+        // A photo from before it (274 values).
+        assertEquals(0f, LookSettings.fromRecipe(c.take(274).joinToString(","), null, ColorRenderProfile.RawrBase, null)[LookControl.LocalToneBlacks])
     }
 
     @Test fun olderLooksGetTheAppendedDefaults() {

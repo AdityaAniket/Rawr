@@ -10,6 +10,7 @@
 #include <string>
 
 #include "color/FrameColorTransform.h"
+#include "image_scopes/types.h"
 #include "metadata/FrameMetadataSnapshot.h"
 
 namespace spektrafilm_native {
@@ -60,6 +61,11 @@ class FrameDiagnosticsPort {
     virtual std::optional<SceneKeyFeedback> updateSceneKey(std::uint32_t slotIndex,
                                                            const rawrcam::metadata::FrameMetadataSnapshot& metadata,
                                                            std::uint64_t timestampNs, bool recording) = 0;
+    // Rawr 17U fork (Dec 25): whether this frame is a lens's first since a switch, to be metered before it is shown
+    // (camera/logical/FirstFrameMeter.h), and its reading.
+    virtual bool wantsFirstFrameMeter(const rawrcam::metadata::FrameMetadataSnapshot&) { return false; }
+    virtual void firstFrameMetered(const image_scopes::SceneExposureStatsData&, float /*clipLuma*/,
+                                   const rawrcam::metadata::FrameMetadataSnapshot&, std::uint64_t /*timestampNs*/) {}
     virtual bool overlayNeedsRawState() = 0;
     virtual void recordAuditFrame(const rawrcam::metadata::FrameMetadataSnapshot& metadata,
                                   const rawrcam::color::FrameColorTransform& colorState) = 0;

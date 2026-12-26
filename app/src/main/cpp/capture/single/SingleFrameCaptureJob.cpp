@@ -29,12 +29,6 @@ uint64_t SingleFrameCaptureJob::requestRawStillCapture(encoding::dng::DngCapture
         return 0;
     }
     const bool jpegRequested = jpeg.output.outputFd.valid();
-    if (dng.compression == encoding::dng::DngCompression::Linear16 && !jpegRequested) {
-        linearDngDevelopSpec_ = jpeg;
-    } else {
-        linearDngDevelopSpec_.reset();
-    }
-    pendingLinearDngFrame_.reset();
     journal_.freeze(dng, jpegRequested ? &jpeg : nullptr);
     outputs_.accept(std::move(dng), std::move(jpeg), jpegRequested);
     requestId_ = id;
@@ -54,7 +48,6 @@ bool SingleFrameCaptureJob::deferSubmittedFrame(const metadata::FrameMetadataSna
                                                 const tonemap::TonemapParams& tone, float gain, bool film,
                                                 const spektrafilm_native::FilmLook& look) {
     const bool claimed = acquisition_.deferSubmittedFrame(metadata, color, tone, gain, film, look);
-    if (acquisition_.metadataTimedOut()) failLensShadingTimeout();
     return claimed;
 }
 bool SingleFrameCaptureJob::beginDeferredSnapshot(AImage* image, AHardwareBuffer* ahb, uint64_t timestamp, int fence) {
@@ -65,7 +58,6 @@ SingleMatchedFrameResult SingleFrameCaptureJob::processMatchedFrame(AImage* imag
                                                                     const color::FrameColorTransform& color,
                                                                     const tonemap::TonemapParams& tone, float gain) {
     auto result = acquisition_.processMatchedFrame(image, ahb, fence, metadata, color, tone, gain);
-    if (acquisition_.metadataTimedOut()) failLensShadingTimeout();
     return result;
 }
 void SingleFrameCaptureJob::consumeAcquisition() {
@@ -94,12 +86,7 @@ void SingleFrameCaptureJob::startCapturedOutputs(SingleFrameSnapshot snapshot) {
     if (!frame) return;
     outputs_.resolveOutputGamut(snapshot.tonemapParams, snapshot.filmEnabled);
     outputs_.prepare(*frame, snapshot.tonemapParams, snapshot.aePostGain, snapshot.filmEnabled);
-    const bool wantLinearDng = outputs_.wantsLinearDng();
-    const JpegCaptureRequest* devSpec = outputs_.jpegRequest();
-    if (!devSpec && wantLinearDng && linearDngDevelopSpec_) {
-        devSpec = &*linearDngDevelopSpec_;
-    }
-    if (devSpec) {
+    if (const auto* jpeg = outputs_.jpegRequest()) {
         // 200 MP: the JPEG develops from a 50 MP binned copy; the DNG below keeps the full frame.
         auto developFrame = frame;
         if (frame->jpegBayer) {
@@ -119,13 +106,9 @@ void SingleFrameCaptureJob::startCapturedOutputs(SingleFrameSnapshot snapshot) {
                  " ms=" + std::to_string(ms));
         }
         develop_.start(developFrame, snapshot.tonemapParams, snapshot.aePostGain, snapshot.filmEnabled,
-                       snapshot.filmLook, *devSpec, wantLinearDng, wantLinearDng && !outputs_.jpegRequest());
+                       snapshot.filmLook, *jpeg);
     }
-    if (wantLinearDng && devSpec) {
-        pendingLinearDngFrame_ = frame;
-    } else {
-        if (!outputs_.startDng(frame, journal_.resolvedRecipe())) acquisition_.releaseFrame();
-    }
+    if (!outputs_.startDng(frame, journal_.resolvedRecipe())) acquisition_.releaseFrame();
 }
 void SingleFrameCaptureJob::advanceDng() {
     consumeAcquisition();
@@ -134,32 +117,11 @@ void SingleFrameCaptureJob::advanceDng() {
 void SingleFrameCaptureJob::advanceHq() {
     if (outputs_.advanceJpeg()) develop_.releasePixels();
     if (auto result = develop_.pollCompletion()) {
-        if (pendingLinearDngFrame_) {
-            auto linFrame = std::move(pendingLinearDngFrame_);
-            pendingLinearDngFrame_.reset();
-            linearDngDevelopSpec_.reset();
-            bool started = false;
-            if (result->completion.success && result->linearRgba16f && !result->linearRgba16f->empty()) {
-                const auto wb = result->context ? result->context->whiteBalanceRgb
-                                                : std::array<float, 3>{1.0f, 1.0f, 1.0f};
-                started = outputs_.startLinearDng(linFrame, journal_.resolvedRecipe(),
-                                                  std::move(result->linearRgba16f), result->completion.width,
-                                                  result->completion.height, wb);
-            } else {
-                emit("LINEAR_DNG_FALLBACK_CFA requestId=" + std::to_string(result->completion.requestId));
-                started = outputs_.startDngFallbackCfa(linFrame, journal_.resolvedRecipe());
-            }
-            if (!started) acquisition_.releaseFrame();
-        }
-        if (outputs_.jpegRequest()) {
-            if (result->completion.filmFallbackMemory) {
-                journal_.markFilmFallback();
-                outputs_.failJpeg(result->completion.requestId, "film_memory_saved_as_dng", true);
-                develop_.releasePixels();
-            } else if (!outputs_.startJpeg(*result)) {
-                develop_.releasePixels();
-            }
-        } else {
+        if (result->completion.filmFallbackMemory && outputs_.jpegRequest()) {
+            journal_.markFilmFallback();
+            outputs_.failJpeg(result->completion.requestId, "film_memory_saved_as_dng", true);
+            develop_.releasePixels();
+        } else if (!outputs_.startJpeg(*result)) {
             develop_.releasePixels();
         }
     }

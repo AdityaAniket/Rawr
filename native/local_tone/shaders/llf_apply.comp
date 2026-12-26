@@ -16,7 +16,7 @@ void main() {
     float u = G[i];
     float acc = (pc.flags & LLF_BASE_STORE) != 0u ? 0.0 : A[a.a + i];
     float out0 = acc + llfBaseTerm(u, pc.anchor0, c, pc.r1, q) + llfUpOut(c, q);
-    float gain = exp2(out0 - u);
+    float gain = exp2(out0 + llfToe(out0) - u);
     vec4 px = imageLoad(target, q);
     float tr;
     imageStore(target, q, vec4(llfPixelT(px.rgb, q, tr) * gain, px.a));

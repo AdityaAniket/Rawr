@@ -27,7 +27,6 @@ class SingleFrameCaptureAcquisition final {
     bool busy() const noexcept;
     // The copy worker runs, so the camera's image may still be held (released when the CPU read ends).
     bool copyingCameraImage() const noexcept;
-    bool metadataTimedOut() const noexcept { return waitFrames_ >= 8; }
     bool expectsTimestamp(uint64_t timestamp) const;
     bool deferSubmittedFrame(const metadata::FrameMetadataSnapshot&, const color::FrameColorTransform&,
                              const tonemap::TonemapParams&, float, bool, const spektrafilm_native::FilmLook&);
@@ -61,6 +60,9 @@ class SingleFrameCaptureAcquisition final {
     std::optional<SingleFrameSnapshot> pending_, ready_;
     std::optional<std::string> failure_;
     bool workerRunning_ = false;
+    // Frames to wait for the lens-shading map before the still is taken without it.
+    static constexpr uint32_t kShadingWaitFrames = 8;
     uint32_t waitFrames_ = 0;
+    bool waitForLensShading(const metadata::FrameMetadataSnapshot&);
 };
 }  // namespace rawrcam::capture

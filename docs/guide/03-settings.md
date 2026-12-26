@@ -27,10 +27,14 @@ the Xiaomi 17 Ultra.
 - **Multi-lens Camera (test)** *(17 Ultra)*: 0.6x, 1x and 3.2x at once, one DNG from each per press.
 - **Comparison Lenses (test)** *(17 Ultra)*: adds the lenses the Q lenses replaced (1x 50>25, Tele 200>50 and
   200>25), for side-by-side tests. Off by default.
+- **Lens switch** *(17 Ultra, in testing)*: **Seamless** (the default) keeps 0.6x, 1x and Tele (Normal) in one camera, so the
+  viewfinder and a recording go on through a switch; **Classic** closes one lens and opens the next (about 0.6 s).
 - **S/I Toggle:** one tap between ISO priority (still scenes) and shutter priority (motion), each with its own
   value (**ISO Priority Value**, **Shutter Priority Value**). Picked from a list: Off, **Top bar** (a button next to
   the timer; a long press goes back to Auto) or **Exposure cell** (an S or I tab on the exposure cell). Photo mode
   only.
+- **Face Detection:** boxes on faces, and focus that goes to the face or the eye. Off, only the camera's own
+  autofocus is left.
 - **Location Tagging:** writes where the photo was taken (GPS, with the lens's heading) into the photo.
 
 #### Multiframe
@@ -79,9 +83,9 @@ the Xiaomi 17 Ultra.
     At the shutter, Matrix, Centre, Average and Highlight use both Long and Short. Highlight protection can
     shorten the shutter by up to 2 EV in Matrix, Centre and Average or 5 EV in Highlight. Auto and I use the
     same **Slowest Shutter** limit as 1x DCG. The gyro helps select the steadiest frame without changing
-    the shutter time. S holds shutter, I holds ISO and Spot uses the viewfinder exposure. After opening the
-    camera or switching to this lens, wait a few seconds or tap to focus: until the exposure settles, a photo
-    without a tap can focus short of a bright subject.
+    the shutter time. S holds shutter, I holds ISO and Spot uses the viewfinder exposure. Known
+    defect: just after the camera opens or this lens is picked, a photo without a tap can focus short of a bright
+    subject. A tap to focus avoids it until it is fixed.
   - **Night Look:** how dim scenes are shown: **Natural** (they stay dark, as they look), **Bright** (only
     slightly darker than day) or **Off** (every scene at day brightness).
   - **Slowest Shutter:** in dim light the shutter never goes slower than this; ISO makes up the rest. Auto is
@@ -92,7 +96,10 @@ the Xiaomi 17 Ultra.
     BaselineExposure). Maximum has no limit and gets noisy in the dark.
   - **Adaptation Speed:** how fast the exposure follows the scene.
 - **Anti-flicker:** keeps shutter speeds in step with mains lighting so it does not band. Both auto exposures;
-  no effect in Manual. Auto follows the phone's flicker sensor when it has one.
+  no effect in Manual. Auto follows the phone's flicker sensor when it has one; without one, with Rawr AE, it
+  assumes the mains frequency of the country the phone is in. Pick 50 or 60 Hz if that is wrong.
+- **ISO and Shutter Steps:** how far one step goes when you set ISO or the shutter speed: **1/3 EV** (the default),
+  **1/2 EV**, or **Fine** (24 small steps to a stop). The video shutter keeps its own list.
 - **Brightness Boost:** digital gain the camera adds in low light, evenly over the whole image. **Boost Limit**
   caps it, and **Above the Limit** sets how far highlights may go past that limit: **Soft** (up to 2 EV more,
   brightest, most clipping), **Normal** (1 EV) or **Hard** (0.5 EV, safest highlights).
@@ -124,6 +131,15 @@ Rextone. Built-in looks can be duplicated, not edited. **Add**, **Import** and *
 look's LUTs). Rextone builds the look in tabs, left to right: **Spatial** (Local tone, Dehaze), **Colour**,
 **Curves**, **Tonemap**, **Look LUT** (a LUT made for the screen; one that expects log goes in Tonemap as a
 **Technical LUT**) and **Film**. **⋮ > Save** keeps the changes.
+
+**RAWR 17U LUMA** *(17 Ultra)* is RAWR NTRL that follows the light. In strong daylight, photos get up to 0.8 EV more
+exposure when the highlights have room, and at least 0.7 EV more against the sun or bright clouds (0.5 EV for a bright
+view seen from the shade), with the clouds held down. Shadows are lifted, more in open sun, while the blacks stay down;
+blues and clouds by day get a little more colour; on the main camera, up to 0.75 EV more is kept in the RAW for a bright
+sky (with Multiframe). At night and in dim rooms (with Multiframe) photos get up to 0.8 EV more (0.6 EV when lamps or a
+bright sky leave no room, and about half in the dark, so night stays night), and lamps and lit walls are held down. It
+needs Rawr AE with Matrix metering; in video, with a spot and on the LOFIC lens it is the same as RAWR NTRL. A photo's
+details say what it did.
 
 ### Tone & Color
 
@@ -300,7 +316,7 @@ The page itself is titled **Display & Control**.
   use steps through its variants (1x DCG, 50MP, ISZ, 10x...) instead of opening the list.
 - **Tap focus holds for:** in continuous AF, how long a tapped focus point holds before AF goes back to the
   whole frame (or until another tap, a focus mode or a lens change).
-- **Pinch to zoom:** digital zoom up to 16x on the lens in use, for the viewfinder, JPEG and HEVC / APV video.
+- **Pinch to zoom:** digital zoom up to 28x on the lens in use, for the viewfinder, JPEG and HEVC / APV video.
   The DNG and RAW video keep the whole frame. **Pinch while recording:** recordings follow the zoom (no gyro
   stabilisation then).
 - **Full screen:** hides the status bar on the capture screen; a swipe down from the top shows it for a moment.
@@ -332,6 +348,9 @@ The page itself is titled **Display & Control**.
   what is in use sinks).
 - **Controls over the picture / Backing:** how dark the backing is where the picture runs under the controls
   (16:9 video, 3:2 and 16:9 photos).
+- **Controls over the picture / Buttons:** how solid the Relief keys themselves are over the picture, the option rows
+  that open on it too: 100% as before, 0% only their text, with a shadow. The sheets and trays (TIMER, DRIVE,
+  LOOK, FILM, MEM...) follow it, but keep at least 35% of their backing.
 - Classic: **Controls** (sliders in the viewfinder, or Compact buttons by the shutter), **Material**, **Button
   shape** (SQUARE or PILL) and **Surfaces**.
 - **Value backgrounds:** boxes behind ISO, SS, EV, WB, LOOK and the lens buttons (off: text with a shadow).
@@ -350,13 +369,17 @@ The lenses on the capture screen, in order: drag to reorder, untick to hide, tap
 Each lens's setup is for advanced use: the camera and sensor mode, streams, vendor keys, levels, the DCP
 profile, long exposure up to 120 s.
 
+**Colour matrix** (in a lens's setup) picks what turns the camera's colours into the photo's: **HAL** is the camera's
+own for each frame, **DNG Spec** the sensor's standard calibration, and **Auto** chooses for the phone (on the
+17 Ultra's 1x and tele, HAL). It is not used with a DCP profile.
+
 ## System
 *Storage, language, experimental, debug, backup*
 
 - **Storage / Save Location:** where photos and videos are saved (DCIM/Camera by default, or any folder you
   pick; Rawr keeps access after a restart).
-- **Language:** English and ten more (Bengali, French, German, Italian, Polish, Portuguese, Russian, Spanish,
-  Turkish, Ukrainian). The translations are machine-made: **Export language file**, fix or fill the texts, and
+- **Language:** English and eleven more (Bengali, French, German, Italian, Polish, Portuguese, Russian,
+  Simplified Chinese, Spanish, Turkish, Ukrainian). The translations are machine-made: **Export language file**, fix or fill the texts, and
   **Import language file**; empty texts stay in English.
 - **Experimental:**
   - **Rextone Engine:** Ed's new look engine. Each look becomes one recipe (tonemap, colour, curves, LUT,

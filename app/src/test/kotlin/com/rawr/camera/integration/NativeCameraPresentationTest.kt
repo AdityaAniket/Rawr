@@ -400,6 +400,15 @@ class NativeCameraPresentationTest {
         assertFalse(next.capabilities.manualWhiteBalanceSupported)
         assertTrue(WhiteBalanceMode.Daylight in next.capabilities.supportedWhiteBalanceModes)
         assertEquals(6400, presenter.exposureProjection!!.isoValues.values.max())
+        // Rawr 17U fork: the camera's dense list holds every standard value the dial steps through.
+        with(ExposureStops) {
+            val low = next.capabilities.iso.candidates.first().displayLabel.toInt()
+            assertEquals((isoThirds.filter { it in low..6400 } + low).distinct().sorted(),
+                next.capabilities.iso.dial(com.rawr.camera.settings.model.ExposureStep.Third).candidates.map { it.displayLabel.toInt() })
+            val ss = next.capabilities.shutter
+            val ns = ss.candidates.map { it.id.substringAfter(':').toLong() }
+            assertTrue((shutterThirds + shutterHalves).filter { it in ns.first()..ns.last() }.all { it in ns })
+        }
     }
 
     private fun snapshot() = NativeCameraUiSnapshot(

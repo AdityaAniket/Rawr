@@ -7,6 +7,9 @@
 
 #include <atomic>
 #include <mutex>
+#include <utility>
+#include <vector>
+#include <memory>
 #include <optional>
 #include "image_scopes/types.h"
 #include "pipeline/FrameCapturePort.h"
@@ -23,6 +26,12 @@ class SessionFrameCallbacks final : public pipeline::FrameLifecyclePort,
     // Night Astro's probe (Dec 9): the latest viewfinder frame's exposure and scene brightness, as JSON
     // {"valid","ageMs","shutterNs","iso","keyEv","p90Ev","clipEv"} (log2 luma, relative to the frame's clip luma).
     std::string nightProbe() const;
+    // Rawr 17U fork: what the RAWR 17U LUMA look does to the scene now (0, 0 when it does not apply).
+    struct Daylight17u {
+        float liftEv = 0.0f, shadows = 0.0f, rangeCut = 0.0f, highlightsCut = 0.0f, blacksEv = 0.0f;
+        float blue = 0.0f;  // the share of the deeper daylight blue, as the viewfinder shows it
+    };
+    Daylight17u daylight17u() const;
     // While on, the scene meter runs on every viewfinder frame even with rawr AE off (Night's manual exposure).
     void setNightProbeActive(bool on) {
         nightProbeActive_.store(on, std::memory_order_relaxed);
@@ -66,6 +75,10 @@ class SessionFrameCallbacks final : public pipeline::FrameLifecyclePort,
     std::optional<SceneKeyFeedback> updateSceneKey(std::uint32_t slotIndex,
                                                    const rawrcam::metadata::FrameMetadataSnapshot& metadata,
                                                    std::uint64_t timestampNs, bool recording) override;
+    bool wantsFirstFrameMeter(const rawrcam::metadata::FrameMetadataSnapshot& metadata) override;
+    void firstFrameMetered(const image_scopes::SceneExposureStatsData& stats, float clipLuma,
+                           const rawrcam::metadata::FrameMetadataSnapshot& metadata,
+                           std::uint64_t timestampNs) override;
     bool overlayNeedsRawState() override;
     void recordAuditFrame(const rawrcam::metadata::FrameMetadataSnapshot& metadata,
                           const rawrcam::color::FrameColorTransform& colorState) override;
@@ -111,12 +124,28 @@ class SessionFrameCallbacks final : public pipeline::FrameLifecyclePort,
     mutable std::mutex probeMutex_;
     NightProbe probe_;
     std::atomic<bool> nightProbeActive_{false};
-    rawrcam::color::rawr_ae::Controller rawrAe_;
+    // Rawr 17U fork (Dec 15): one controller per lens (camera generation). A lens switch keeps the one it leaves (the
+    // lens stays parked at that controller's last request) and takes back the one of the lens it returns to, so
+    // fast dialing never starts a lens's exposure over; the in-flight frames of the lens left meter their own.
+    std::unique_ptr<rawrcam::color::rawr_ae::Controller> rawrAe_ = std::make_unique<rawrcam::color::rawr_ae::Controller>();
     rawrcam::imaging::lofic_ae::LiveController loficAe_;
     rawrcam::imaging::lofic_ae::PreviewIso loficPreviewIso_;
     rawrcam::color::rawr_ae::ExposureFilter loficNormal_;
     std::uint32_t loficAeLogCounter_ = 0;
+    std::uint32_t rawrAeLogCounter_ = 0;
     std::uint64_t rawrAeCameraGeneration_ = 0;
+    std::uint64_t firstFrameGeneration_ = 0;  // the lens whose first frame since the last switch was seen (rawrAeMutex_)
+    // Rawr 17U fork: what the scene does to the look's Local tone now (rawrAeMutex_).
+    float dayBlue_ = 0.0f, dayBlueShown_ = 0.0f;
+    void setDayBlue(float weight, bool ease, double dtSec);
+    float sceneShadows_ = 0.0f, sceneRangeCut_ = 0.0f, sceneHighlightsCut_ = 0.0f, sceneBlacks_ = 0.0f;
+    std::uint64_t sceneToneNs_ = 0;
+    void setSceneTone(float shadows, float rangeCut, float highlightsCut, float blacksEv, std::uint64_t timestampNs);
+    std::vector<std::pair<std::uint64_t, std::unique_ptr<rawrcam::color::rawr_ae::Controller>>> rawrAeStash_;
+    // Makes `generation`'s controller current (guarded by rawrAeMutex_); returns false when it starts fresh.
+    bool selectRawrAeLocked(std::uint64_t generation);
+    std::optional<float> lastShownResidualEv_;  // guarded by rawrAeMutex_; the viewfinder's last Rawr AE lift
+    std::uint64_t lastShownResidualNs_ = 0;     // its frame's sensor timestamp
     bool rawrAeEngaged() const;
     // WB sampler: turns the measured sample into a Manual WB request. Rawr 17U fork.
     void updateWbPick(const image_scopes::SceneExposureStatsData* stats);

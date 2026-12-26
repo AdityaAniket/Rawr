@@ -424,7 +424,7 @@ internal object RendererRecipe {
                 enabled = j.optBoolean("denoiseEnabled", false),
                 waveletStrength = j.optDouble("denoiseStrength", 1.0).toFloat(),
                 waveletDetail = j.optDouble("denoiseDetail", 1.0).toFloat(),
-                waveletLuma = j.optDouble("denoiseLuma", 0.35).toFloat(),
+                waveletLuma = j.optDouble("denoiseLuma", 0.25).toFloat(),
                 waveletScales = j.optInt("denoiseScales", 7)
             ))
         // The recipe stores film as plain fields; with the look engine on the editor reads it from the look.

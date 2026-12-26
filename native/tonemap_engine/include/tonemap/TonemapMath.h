@@ -36,6 +36,23 @@ struct LocalToneParams {
     float shadowDetail = 0.75f;  // Rawr 17U fork: fine detail kept in flat dark areas (FusionParams::shadowDetail), 0..1
 };
 
+// Rawr 17U fork: how the shot was metered, for the photo's details only (ProcessingParameters.h); no render reads it.
+struct ExposureNote {
+    int mode = -1;        // -1 unknown (not printed), 0 Rawr AE auto, 1 shutter priority, 2 ISO priority, 3 manual, 4 device AE
+    int metering = 0;     // 0 Matrix, 1 Centre, 2 Average, 3 Highlight, 4 a spot
+    int focusArea = 0;    // 1: Matrix leaned to a tapped or face focus area
+    float userEv = 0.0f;  // the user's exposure compensation
+    // The RAWR 17U LUMA look (appended; journals accept the note without them): on, and what its daylight adjustments did.
+    int tuned17u = 0;
+    float brightLiftEv = 0.0f;   // exposure raised, EV
+    float sceneShadows = 0.0f;   // Local tone Shadows added to the look's, slider units
+    // Appended after it (journals accept the note without these too), all >= 0:
+    float sceneRangeCut = 0.0f;       // stops taken off Local tone's Range
+    float sceneHighlightsCut = 0.0f;  // taken off its Highlights, slider units
+    float sceneBlacksEv = 0.0f;       // EV taken off the darkest tones
+    float sceneBlue = 0.0f;           // share of the deeper daylight blue, 0..1
+};
+
 struct TonemapParams {
     float exposureEV;
     // Photographic tone controls are conventional -100..+100 values.
@@ -70,6 +87,7 @@ struct TonemapParams {
     AgxParams agx{};
     // Appended (capture journals accept the shorter layout).
     LocalToneParams localTone{};
+    ExposureNote exposureNote{};
 };
 
 // Renderer configuration. These values describe the current validated rendering

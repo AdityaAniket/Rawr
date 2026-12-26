@@ -43,6 +43,7 @@ internal fun MultiframeSettings(state: SettingsUiState, dispatch: SettingsDispat
         SettingsGroup {
             SettingsSwitchRow(
                 title = "Save Base DNG",
+                supportingText = "Also saves the single base frame as a DNG, beside the merged one.",
                 checked = state.values.saveBaseDng,
                 enabled = enabled && state.values.dngEnabled
             ) { dispatch.invoke(SetSaveBaseDng(it)) }

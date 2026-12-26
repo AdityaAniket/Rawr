@@ -8,7 +8,7 @@
 namespace rawrcam::develop::rendered {
 class RenderCommandSession final {
    public:
-    static constexpr uint32_t timingQueryCount = 18;
+    static constexpr uint32_t timingQueryCount = 20;
     ~RenderCommandSession() { reset(); }
     RenderCommandSession() = default;
     RenderCommandSession(const RenderCommandSession&) = delete;

@@ -68,6 +68,8 @@ struct RawrAeConfig {
     float maxDigitalGainEv = 2.0f;
     int speed = 1;  // 0 slow, 1 normal, 2 fast
     int metering = 0;  // rawr_ae::Metering id
+    // Rawr 17U fork: the look in use is RAWR 17U LUMA, daylight adjustments on (SessionFrameCallbacks.cpp).
+    bool tuned17u = false;
 };
 
 struct CameraProfileLens {
@@ -315,6 +317,8 @@ struct CameraControlState {
     uint8_t requestedAntibandingMode = 3;
     float requestedManualFocusNormalized = 1.0f;
     bool oisEnabled = true;
+    // The face-detection setting: off = no face statistics, no face boxes, no face-steered AF.
+    bool faceDetectionEnabled = true;
     // Auto-AE FPS floor for all Auto modes (5..30, default 15).
     // 30 == no override (template default). <30 writes
     // AE_TARGET_FPS_RANGE [floor, max] so the HAL can prefer longer

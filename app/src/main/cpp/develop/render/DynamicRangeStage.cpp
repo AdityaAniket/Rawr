@@ -2,15 +2,24 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <exception>
 
 namespace rawrcam::develop::rendered {
 namespace lt = rawr::local_tone;
 
-lt::LlfConfig dynamicRangeConfig() noexcept {
+lt::LlfConfig dynamicRangeConfig(bool halfPyramid) noexcept {
     lt::LlfConfig config{};
     config.baseLevel = 2;
+    config.halfPyramid = halfPyramid;
     return config;
+}
+
+bool stillHalfPyramid(std::uint32_t vendorId, const char* deviceName) noexcept {
+    if (vendorId != 0x5143u || !deviceName) return true;  // not Qualcomm
+    const char* p = deviceName;
+    while (*p && (*p < '0' || *p > '9')) ++p;  // "Adreno (TM) 750"
+    return std::atoi(p) >= 800;
 }
 
 lt::LlfParams llfParams(const tonemap_integration::LookDynamicRange& dr) noexcept {
@@ -20,6 +29,7 @@ lt::LlfParams llfParams(const tonemap_integration::LookDynamicRange& dr) noexcep
     p.shadows = dr.shadows;
     p.highlights = dr.highlights;
     p.detail = dr.detail;
+    p.toe = dr.blacks;
     return p;
 }
 
@@ -42,8 +52,9 @@ std::array<float, 3> dynamicRangeLuma(const std::array<float, 9>& m, float rende
     return out;
 }
 
-DynamicRangeStage::DynamicRangeStage(const rawr::vk::GpuContext& gpu, std::uint32_t slots, Diagnostic diagnostic)
+DynamicRangeStage::DynamicRangeStage(const rawr::vk::GpuContext& gpu, std::uint32_t slots, Diagnostic diagnostic, bool halfPyramid)
     : gpu_(gpu),
+      halfPyramid_(halfPyramid),
       slotCount_(std::clamp<std::uint32_t>(slots, 1u, lt::LocalLaplacianProcessor::kMaxSlots)),
       diagnostic_(std::move(diagnostic)),
       slots_(slotCount_) {}
@@ -54,7 +65,7 @@ bool DynamicRangeStage::ensure() {
     if (llf_ && dehaze_) return true;
     if (unavailable_) return false;
     try {
-        llf_ = std::make_unique<lt::LocalLaplacianProcessor>(gpu_, dynamicRangeConfig(), slotCount_);
+        llf_ = std::make_unique<lt::LocalLaplacianProcessor>(gpu_, dynamicRangeConfig(halfPyramid_), slotCount_);
         dehaze_ = std::make_unique<lt::DehazeProcessor>(gpu_, slotCount_);
         return true;
     } catch (const std::exception& e) {

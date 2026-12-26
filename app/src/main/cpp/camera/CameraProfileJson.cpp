@@ -725,6 +725,7 @@ std::string serializeCameraProfile(const CameraProfile& profile) {
             image.raw("distortion", distortion.substr(distortion.find(':') + 1));
         }
         if (r.mirror) image.text("mirror", mirrorName(r.mirror));
+        if (r.colourMatrix != "auto") image.text("colourMatrix", r.colourMatrix);
         if (!r.dcpPath.empty()) {
             ObjectWriter dcp;
             dcp.text("path", r.dcpPath);
@@ -1012,7 +1013,7 @@ std::optional<LensRoute> readLens(const Json& l, std::string* error) {
         if (!readBufferCount(&object(p, "buffers"), "photo", r.photoBufferCount, error, r.lensId))
             return std::nullopt;
         r.photoIncludePreview = p->flag("includePreview", true);
-        r.mergeFrameLimit = uint32_t(std::clamp(p->num("mergeFrameLimit"), 0.0, 90.0));
+        r.mergeFrameLimit = uint32_t(std::clamp(p->num("mergeFrameLimit"), 0.0, 100.0));
         r.photoKeepsCorner = p->flag("keepCorner", false);
         r.mergeFramesOneByOne = p->flag("mergeFramesOneByOne", false);
         r.photoStream = photo;
@@ -1249,6 +1250,14 @@ std::optional<LensRoute> readLens(const Json& l, std::string* error) {
     }
     if (!readMirror(image.str("mirror"), r.mirror)) {
         if (error) *error = "invalid mirror for lens " + r.lensId;
+        return std::nullopt;
+    }
+    if (const std::string matrix = image.str("colourMatrix"); matrix.empty() || matrix == "auto") {
+        r.colourMatrix = "auto";
+    } else if (matrix == "hal" || matrix == "dng") {
+        r.colourMatrix = matrix;
+    } else {
+        if (error) *error = "invalid colourMatrix for lens " + r.lensId;
         return std::nullopt;
     }
     readDcp(image.get("dcp"), r);

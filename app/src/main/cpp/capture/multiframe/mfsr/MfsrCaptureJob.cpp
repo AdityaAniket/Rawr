@@ -23,6 +23,10 @@
 #include <utility>
 
 #include <rawr/astro_stack/AstroStack.h>
+
+#include <sys/system_properties.h>
+
+#include "AstroLensFalloff17u.h"
 #include "capture/multiframe/BracketExposure.h"
 #include "capture/multiframe/MergeArenaEstimate.h"
 #include "capture/multiframe/MergedEdgeCrop.h"
@@ -52,7 +56,6 @@
 #include "develop/render/StillImageRenderer.h"
 #include "diagnostics/logging/RuntimeTraceRecorder.h"
 #include "encoding/dng/DngCaptureWriter.h"
-#include "encoding/dng/DngPixelPayload.h"
 #include "encoding/SoftwareName.h"
 #include "encoding/jpeg/JpegPublicDescription.h"
 #include "encoding/jpeg/JpegCaptureWriter.h"
@@ -242,17 +245,13 @@ void MfsrCaptureJob::runStages(Published& published) {
                             : std::vector<StripWindow>{};
     const bool stripMode = strips.size() > 1;
     const bool jpegRequested = work->jpegRequested && !stripMode && !stacker;
-    const bool wantLinearMergedDng =
-        mergedDng.outputFd.valid() && !stripMode && !stacker &&
-        mergedDng.compression == encoding::dng::DngCompression::Linear16;
-    const bool runDevelopPipeline = jpegRequested || wantLinearMergedDng;
     // A frame split only to fit memory (<= 56 MP) still gets its JPEG: the stitched CFA is on the CPU at full size and
     // develops like a single still once the arena is released. Larger frames (vivo 200 MP) stay DNG-only.
     const bool stripJpeg =
         (stripMode || stacker) && work->jpegRequested && std::uint64_t(ctx.rawWidth) * ctx.rawHeight <= kStripMergePixels;
     bool stripJpegPublished = !stripJpeg;
     // Rexture JPEG from its own RGB (setting "JPEG demosaic: Rexture native"); the DNG is the mosaic either way.
-    const bool nativeRgb = work->tuning.mergeAlgorithm == kMergeAlgorithmRexture && runDevelopPipeline &&
+    const bool nativeRgb = work->tuning.mergeAlgorithm == kMergeAlgorithmRexture && jpegRequested &&
                            mergedJpeg.develop.multiframeNativeRgb;
     const bool dumpRzslRequested = work->dumpRzslRequested;
     {
@@ -631,6 +630,8 @@ void MfsrCaptureJob::runStages(Published& published) {
     // merge's sub-code precision: on a 10-bit sensor the denoised shadows collapse onto black and one-code steps
     // (flat black patches and single-colour speckle once the render lifts them).
     std::shared_ptr<rawrcam::imaging::RawSnapshot> stripJpegFrame;
+    // Rawr 17U fork, ASTRO: the JPEG's own CFA (the stacker's look: sky darkened, stars kept); the DNG stays linear.
+    std::optional<rawr::raw_multiframe_output::PackedRaw16> astroJpegCfa;
     auto stripWideCodes = [&](const rawr::raw_multiframe_output::PackedRaw16& full) {
         auto captured = makeCaptured(full);
         const float codeScale =
@@ -663,6 +664,8 @@ void MfsrCaptureJob::runStages(Published& published) {
         jpegContext.output.appliedFccSteps = jpegContext.develop.fccSteps;
         // The develop's stage timings: without them the TIMINGS Image Processing block reads all zeros.
         rawrcam::capture::applySingleFrameDevelopTimings(jpegContext.output, *result);
+        // From Ed's #236: use the range fitted on the GPU by the same develop instead of re-fitting the map on the CPU.
+        jpegContext.output.fittedGainMap = completed.fittedGainMap;
         outputInfo.demosaicLabel = stacker ? "single-frame demosaic on the long-exposure stack"
                                            : "single-frame demosaic on the stitched merge";
         outputInfo.jpegInput = !stacker             ? "stitched strip merge CFA"
@@ -692,9 +695,7 @@ void MfsrCaptureJob::runStages(Published& published) {
         }
         JpegCaptureWriter writer;
         const auto& px = result->pixels;
-        const bool isPngOut = jpegContext.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444 ||
-                              jpegContext.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16;
-        const bool ultraHdr = !isPngOut && jpegContext.output.ultraHdr.enabled && px.gainmapPixels && px.gainmapBytes > 0;
+        const bool ultraHdr = jpegContext.output.ultraHdr.enabled && px.gainmapPixels && px.gainmapBytes > 0;
         const bool accepted =
             ultraHdr ? writer.startUltraHdr(requestId, px.pixels, px.bytes, completed.width, completed.height,
                                             px.gainmapPixels, px.gainmapBytes, px.gainmapWidth, px.gainmapHeight,
@@ -861,8 +862,10 @@ void MfsrCaptureJob::runStages(Published& published) {
             stitched = std::move(packed);
             LOGI("MULTIFRAME_STRIPS count=%zu totalMs=%.1f", strips.size(), wallMs(stripsBegin));
         } else if (stacker) {
-            // Rawr 17U fork: LONG mode, from apos-fandango's rawr-xiaomi14u (MfsrCaptureJob's stacker branch, Motion
-            // only: no stars, no look, no flat).
+            // Rawr 17U fork: LONG mode, from apos-fandango's rawr-xiaomi14u (MfsrCaptureJob's stacker branch, Motion).
+            // Dec 25: ASTRO too (combine 0: stars, lens and his global look; no flat). Rexture lined the frames up on the
+            // ground, so a 60 s run drew the stars as 9 px streaks.
+            const bool astro = work->tuning.mergeAlgorithm == kMergeAlgorithmAstro;
             diagnostics::CaptureStageTimer stackTiming("long_stack", requestId);
             rawr::astro_stack::Config cfg;
             cfg.width = ctx.rawWidth;
@@ -876,8 +879,34 @@ void MfsrCaptureJob::runStages(Published& published) {
             const auto frameCount = static_cast<std::uint32_t>(job->frames.size());
             cfg.reference = frameCount / 2;  // handheld: the frames are aligned to the middle one
             cfg.combine = motionCombine;
-            cfg.look = false;
-            cfg.clipSoft = true;  // Smooth: no hard-edged white shapes where moving water clips in some frames
+            cfg.look = astro;
+            // ASTRO always takes the 1x; its falloff was measured on the 17 Ultra only.
+            char device[PROP_VALUE_MAX] = {};
+            __system_property_get("ro.product.device", device);
+            if (astro && std::strcmp(device, "nezha") == 0 && ctx.rawWidth == 4096 && ctx.rawHeight == 3072) {
+                cfg.lookFalloff.assign(kAstroFalloff17u.begin(), kAstroFalloff17u.end());
+                cfg.lookFalloffCols = kAstroFalloff17uCols;
+                cfg.lookFalloffRows = kAstroFalloff17uRows;
+            }
+            if (astro) {
+                const auto wb = rawrcam::geometry::reorderRggbByCode(job->referenceColor.baselineWbRggb, ctx.cfa);
+                for (int i = 0; i < 4; ++i) cfg.wbGains[i] = wb[std::size_t(i)];
+                // The JPEG's lens shading, so the sky is measured as it will look evened out.
+                const auto& md = job->referenceMetadata;
+                const std::uint32_t cols = md.lensShadingMapWidth, rows = md.lensShadingMapHeight;
+                if (mergedJpeg.develop.lensShadingCorrectionEnabled && cols >= 2 && rows >= 2 &&
+                    md.lensShadingMap.size() == std::size_t(cols) * rows * 4) {
+                    const auto channel = rawrcam::geometry::reorderRggbByCode({0.f, 1.f, 2.f, 3.f}, ctx.cfa);
+                    for (std::size_t p = 0; p < 4; ++p) {
+                        auto& g = cfg.lookGain[p];
+                        g.resize(std::size_t(cols) * rows);
+                        for (std::size_t c = 0; c < g.size(); ++c) g[c] = md.lensShadingMap[c * 4 + std::size_t(channel[p])];
+                    }
+                    cfg.lookGainCols = cols;
+                    cfg.lookGainRows = rows;
+                }
+            }
+            cfg.clipSoft = !astro;  // Smooth: no hard-edged white shapes where moving water clips in some frames
             auto stacked = rawr::astro_stack::stack(
                 cfg, frameCount,
                 [&](std::uint32_t i, std::uint32_t y0, std::uint32_t rows, std::uint16_t* dst) {
@@ -890,6 +919,14 @@ void MfsrCaptureJob::runStages(Published& published) {
             packed.rowStrideBytes = ctx.rawWidth * sizeof(std::uint16_t);
             packed.pixels.resize(std::size_t(packed.rowStrideBytes) * ctx.rawHeight);
             std::memcpy(packed.pixels.data(), stacked.cfa.data(), packed.pixels.size());
+            if (stacked.lookCfa.size() == stacked.cfa.size()) {
+                auto& look = astroJpegCfa.emplace();
+                look.width = packed.width;
+                look.height = packed.height;
+                look.rowStrideBytes = packed.rowStrideBytes;
+                look.pixels.resize(packed.pixels.size());
+                std::memcpy(look.pixels.data(), stacked.lookCfa.data(), look.pixels.size());
+            }
             stitched = std::move(packed);
             rawr::raw_gpu_pipeline::BurstRunResult r{};
             r.referenceIndex = cfg.reference;
@@ -897,11 +934,13 @@ void MfsrCaptureJob::runStages(Published& published) {
             r.outputExtent = {ctx.rawWidth, ctx.rawHeight};
             r.timings.totalMs = stacked.totalMs;
             mergeResult = std::move(r);
-            LOGI("LONG_STACK requestId=%llu combine=%d frames=%u aligned=%u hot=%u clippedOut=%u readMB=%.0f totalMs=%.0f",
+            LOGI("LONG_STACK requestId=%llu combine=%d frames=%u aligned=%u hot=%u clippedOut=%u readMB=%.0f totalMs=%.0f "
+                 "skyMotionPx=%.1f skyShare=%.2f look=%d",
                  static_cast<unsigned long long>(requestId), motionCombine, frameCount, stacked.alignedFrames,
-                 stacked.hotPixels, stacked.clippedOut, double(stacked.bytesRead) / 1048576.0, stacked.totalMs);
+                 stacked.hotPixels, stacked.clippedOut, double(stacked.bytesRead) / 1048576.0, stacked.totalMs,
+                 double(stacked.skyMotionPx), double(stacked.skyFraction), astroJpegCfa ? 1 : 0);
         } else {
-            if (runDevelopPipeline && !nativeRgb && multiframePrewarmDemosaic() && job->referenceMetadata.cameraContext)
+            if (jpegRequested && !nativeRgb && multiframePrewarmDemosaic() && job->referenceMetadata.cameraContext)
                 try {
                     const auto& camera = *job->referenceMetadata.cameraContext;
                     const auto geometry = develop::StillDemosaicGeometry::SensorNative;
@@ -965,7 +1004,7 @@ void MfsrCaptureJob::runStages(Published& published) {
         if (work->awaitDurable) work->awaitDurable();  // outputs follow: the journal must be durable first
         if (startBaseDng) std::exchange(startBaseDng, {})();
         if (stripJpeg && stitched) try {
-                stripJpegFrame = stripWideCodes(*stitched);  // before the merged DNG consumes the stitched CFA
+                stripJpegFrame = stripWideCodes(astroJpegCfa ? *astroJpegCfa : *stitched);  // before the merged DNG consumes the stitched CFA
                 outputAdapter.releaseDngResources();  // per-strip projection buffers: nothing reads them any more
             } catch (const std::exception& e) {
                 mergedJpeg.output.outputFd.reset();
@@ -1118,14 +1157,12 @@ void MfsrCaptureJob::runStages(Published& published) {
                                    rawrcam::encoding::jpeg::formatMs1(wallMs(work->acceptedAt)) + " ms\n"
                              : "");
                 }
-                rawrcam::capture::persistence::attachFrameRecipes(mergedDng, *mergedFrame);
-                if (!wantLinearMergedDng) {
-                    auto context = std::move(mergedDng);
-                    mergedStarted = mergedWriter.start(mergedFrame, std::move(context));
-                    if (!mergedStarted) {
-                        failDng(mergedDisplayName, "merged_dng_start_rejected");
-                        mergedPublished = true;
-                    }
+                auto context = std::move(mergedDng);
+                rawrcam::capture::persistence::attachFrameRecipes(context, *mergedFrame);
+                mergedStarted = mergedWriter.start(mergedFrame, std::move(context));
+                if (!mergedStarted) {
+                    failDng(mergedDisplayName, "merged_dng_start_rejected");
+                    mergedPublished = true;
                 }
             } catch (const std::exception& e) {
                 mergedDng.outputFd.reset();
@@ -1148,7 +1185,7 @@ void MfsrCaptureJob::runStages(Published& published) {
         // outer catch (which would mark the DNG as merge_failed).
         bool rgbPrepareFailed = false;
         bool sensorClipOrApplied = false;
-        if (runDevelopPipeline && outputAdapterReady) {
+        if (jpegRequested && outputAdapterReady) {
             try {
                 const auto lsc = rawrcam::develop::highlight::LensShadingMapSnapshot::fromMetadata(
                     job->referenceMetadata, mergedJpeg.develop.lensShadingCorrectionEnabled);
@@ -1263,7 +1300,7 @@ void MfsrCaptureJob::runStages(Published& published) {
             if (!retainArena || stripJpeg) coordinator.releaseScratch();
         }
 
-        if (runDevelopPipeline) {
+        if (jpegRequested) {
             // Declared outside try so the catch below can release mapped
             // pixels after a worker exception (persistent-engine poison).
             develop::rendered::StillImageRenderer localRendered(ctx.filesDir);
@@ -1480,6 +1517,16 @@ void MfsrCaptureJob::runStages(Published& published) {
                         renderedContext.denoiseStrength = 1.0f;
                         renderedContext.denoiseDetail = 1.0f;
                         renderedContext.denoiseForceY = 0.0f;
+    const bool isMergedPng = mergedJpeg.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444 ||
+                             mergedJpeg.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16;
+    renderedContext.png16 = !renderedContext.filmEnabled &&
+                            mergedJpeg.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16 &&
+                            mergedJpeg.output.digitalZoom <= 1.001f;
+    if (renderedContext.png16 &&
+        mergedJpeg.develop.colorRenderProfile == tonemap_integration::ColorRenderProfile::AgX) {
+        mergedJpeg.output.outputGamut = encoding::jpeg::OutputGamut::DisplayP3;
+    }
+    if (isMergedPng) mergedJpeg.output.ultraHdr.enabled = false;
                         // 5 wavelet scales (about 1 to 32 px), not 7: the 64 and 128 px scales cost about half the denoise
                         // (12 MP on the Mac: 142 -> 69 ms) and change nothing visible on 2-4 frame ISO 700-1300 bursts (large
                         // flat areas 2-5 % more colour variation, chart noise within 3 %, colour kept and edges slightly better).
@@ -1524,30 +1571,21 @@ void MfsrCaptureJob::runStages(Published& published) {
                     renderedContext.distortionCorrectionEnabled)
                     LOGI("DISTORTION_CORRECTION_APPLY model=rational source=profile merged=%ux%u",
                          renderedContext.width, renderedContext.height);
-                const bool isPngOut = mergedJpeg.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444 ||
-                                      mergedJpeg.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16;
-                renderedContext.ultraHdrEnabled = !isPngOut && mergedJpeg.output.ultraHdr.enabled;
-                renderedContext.png16 = !renderedContext.filmEnabled &&
-                                        mergedJpeg.output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16 &&
-                                        mergedJpeg.output.digitalZoom <= 1.001f;
-                if (renderedContext.png16 &&
-                    renderedContext.colorRenderProfile == tonemap_integration::ColorRenderProfile::AgX) {
-                    renderedContext.tonemapParams.outputSpace = {tonemap::color::Gamut::DisplayP3,
-                                                                 tonemap::color::TransferFunction::SRgb};
-                    mergedJpeg.output.outputGamut = encoding::jpeg::OutputGamut::DisplayP3;
-                }
-                renderedContext.linearDngReadback = wantLinearMergedDng;
-                renderedContext.linearDngOnly = wantLinearMergedDng && !jpegRequested;
+                renderedContext.ultraHdrEnabled = mergedJpeg.output.ultraHdr.enabled;
                 const auto& uh = mergedJpeg.output.ultraHdr;
                 renderedContext.gainmapParams = uh.toGainmapParams();
                 const auto& crop = job->referenceMetadata.cameraContext;
                 // Fit the same pixels the JPEG writer will encode. Diagnostics sample the original wide map.
+                // Not tied to the merge algorithm: both Rexture and HDR+ Quality share this render path.
+                // Aspect-cropped shots keep the CPU path too: the writer crops base and map after fit,
+                // while the CPU fit runs on the cropped map.
                 const bool cropEdges = crop && (crop->cropLeft || crop->cropRight || crop->cropTop || crop->cropBottom);
+                const bool aspectCrop = mergedJpeg.output.aspectNum && mergedJpeg.output.aspectDen;
                 const uint64_t pixels = uint64_t(renderedContext.width) * renderedContext.height;
-                if (tuning.mergeAlgorithm == kMergeAlgorithmRexture && uh.enabled && uh.fullResMap &&
-                    uh.gamma == 1.f && uh.gainMapMinLog2 == 0.f && uh.gainMapMaxLog2 > 0.f &&
-                    uh.offsetSdr > 0.f && uh.offsetHdr > 0.f &&
-                    !cropEdges && !renderedContext.diagnosticsEnabled && pixels <= 13'000'000)
+                if (uh.enabled && uh.fullResMap && uh.gamma == 1.f && uh.gainMapMinLog2 == 0.f &&
+                    uh.gainMapMaxLog2 > 0.f && uh.offsetSdr > 0.f && uh.offsetHdr > 0.f &&
+                    !cropEdges && !aspectCrop && !renderedContext.diagnosticsEnabled &&
+                    pixels <= color::kGainMapFitMaxPixels)
                     renderedContext.gainMapFitParams = uh;
                 // HDR gainmap input is camera RGB: same calibrated matrix the
                 // tonemap/film path uses (never the AP1->sRGB default).
@@ -1595,29 +1633,7 @@ void MfsrCaptureJob::runStages(Published& published) {
                         std::this_thread::sleep_for(std::chrono::milliseconds(5));
                     }
                 }
-                if (wantLinearMergedDng && !mergedStarted && !mergedPublished && mergedFrame) {
-                    if (renderedDone->success && rendered.linearDngPixelData() &&
-                        rendered.linearDngPixelBytes() >= size_t(renderedDone->width) * renderedDone->height * 8u) {
-                        mergedDng.linearRgb16 = rawrcam::encoding::dng::convertRgba16fToLinearRgb16(
-                            rendered.linearDngPixelData(), renderedDone->width, renderedDone->height, whiteBalanceRgb);
-                        mergedDng.linearWidth = renderedDone->width;
-                        mergedDng.linearHeight = renderedDone->height;
-                        mergedDng.linearWhiteBalanceRgb = whiteBalanceRgb;
-                    } else {
-                        LOGI("MULTIFRAME_LINEAR_DNG_FALLBACK_CFA requestId=%llu",
-                             static_cast<unsigned long long>(requestId));
-                        mergedDng.compression = encoding::dng::DngCompression::LosslessJpeg;
-                    }
-                    auto context = std::move(mergedDng);
-                    mergedStarted = mergedWriter.start(mergedFrame, std::move(context));
-                    if (!mergedStarted) {
-                        failDng(mergedDisplayName, "merged_dng_start_rejected");
-                        mergedPublished = true;
-                    }
-                }
-                if (!jpegRequested) {
-                    rendered.releasePixels();
-                } else if (renderedDone->filmFallbackMemory) {
+                if (renderedDone->filmFallbackMemory) {
                     persistence::markFilmFallback(persistence::jobPath(ctx.filesDir, baseDisplayName));
                     mergedJpeg.output.outputFd.reset();
                     JpegWriteCompletion fallback{};
@@ -1639,6 +1655,7 @@ void MfsrCaptureJob::runStages(Published& published) {
                     mergedJpeg.output.lookStageMs = renderedDone->lookStageMs;
                     mergedJpeg.output.denoiseMs = renderedDone->denoiseMs;
                     mergedJpeg.output.gainmapMs = renderedDone->gainmapMs;
+                    mergedJpeg.output.gainmapFitMs = renderedDone->gainmapFitMs;
                     mergedJpeg.output.postTailMs = renderedDone->postTailMs;
                     mergedJpeg.output.captureSharpenMs = renderedDone->captureSharpenMs;
                     mergedJpeg.output.highlightStage = renderedDone->highlightStage;

@@ -89,6 +89,11 @@ class RawRemosaicker final {
         // (and must start on a multiple of 8 rows: its 4 x 4-block cells follow the frame's grid).
         bool disparity = false;
         float noiseSlope = 0.0f, noiseFloor = 0.0f;
+        // Rawr 17U fork: with `disparity`, place the samples where the on-chip lenses saw them instead (app
+        // imaging/QuadPlacement.h, shaders/raw_placement.comp): same passes, images and noise model, 31 rows of reach
+        // instead of 29. `whiteLevel` (0: unknown) stops it at clipping.
+        bool placement = false;
+        float whiteLevel = 0.0f;
         // Quad Detail only: the chroma stage on Detail's output ("Detail+", app imaging/QuadConvert.h,
         // shaders/raw_convert.comp + Detail's passes + pass 17): red and blue sites rebuilt from Detail's green and
         // the smooth colour ratio wherever the colour is smooth (less colour noise), and the colour dots of aliased

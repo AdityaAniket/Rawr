@@ -258,9 +258,16 @@ struct LensRoute {
     // Camera profile (.dcp) replacing the camera's colour calibration for the
     // DNG and the render: its file, and the profile read from it (null when
     // the file is missing or unusable; dcpError says why, the lens still opens).
+    // Which camera-to-sRGB matrix renders the lens: "auto" (the camera's own colour transform when the phone
+    // ships one calibration for both lights, else the DNG's), "hal" (the camera's colour transform of each
+    // frame) or "dng" (the DNG colour spec from the camera's calibration).
+    std::string colourMatrix = "auto";
     std::string dcpPath;
     color::DcpProfilePtr dcp;
     std::string dcpError;
+    // Rawr 17U fork (Dec 23): streamed through camera 0's session (runtime only, never in the profile JSON): its
+    // camera context then names the physical camera (hot pixel maps, DNG) instead of the logical one.
+    bool logicalGroup = false;
 };
 
 // High-resolution photo streams expose JPEG only when configured for a reduced

@@ -466,13 +466,13 @@ class SettingsModelTest {
     }
 
     @Test fun autoAntiFlickerFollowsTheFlickerSensor() {
-        assertEquals(1, antibandingModeFor(AntiFlicker.Auto, 100))
-        assertEquals(2, antibandingModeFor(AntiFlicker.Auto, 120))
-        assertEquals(3, antibandingModeFor(AntiFlicker.Auto, null))
+        assertEquals(1, antibandingModeFor(AntiFlicker.Auto, 100, rawrAeOn = false, region = ""))
+        assertEquals(2, antibandingModeFor(AntiFlicker.Auto, 120, rawrAeOn = false, region = ""))
+        assertEquals(3, antibandingModeFor(AntiFlicker.Auto, null, rawrAeOn = false, region = ""))
         // An explicit choice always wins over the sensor.
-        assertEquals(2, antibandingModeFor(AntiFlicker.Hz60, 100))
-        assertEquals(1, antibandingModeFor(AntiFlicker.Hz50, 120))
-        assertEquals(0, antibandingModeFor(AntiFlicker.Off, 100))
+        assertEquals(2, antibandingModeFor(AntiFlicker.Hz60, 100, rawrAeOn = false, region = ""))
+        assertEquals(1, antibandingModeFor(AntiFlicker.Hz50, 120, rawrAeOn = false, region = ""))
+        assertEquals(0, antibandingModeFor(AntiFlicker.Off, 100, rawrAeOn = false, region = ""))
     }
 
     @Test fun quickDenoiseFollowsTheCaptureModesOwnSwitch() {

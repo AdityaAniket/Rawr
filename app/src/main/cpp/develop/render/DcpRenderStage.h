@@ -24,5 +24,7 @@ class DcpRenderStage final {
     VkBuffer buffer_ = VK_NULL_HANDLE;
     color::DcpProfilePtr profile_;
     bool toneCurve_ = true;
+    std::array<float, 9> singularMatrix_{};
+    color::DcpProfilePtr singularProfile_;
 };
 }  // namespace rawrcam::develop::rendered

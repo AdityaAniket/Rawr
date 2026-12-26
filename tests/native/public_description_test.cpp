@@ -138,6 +138,26 @@ int main() {
     assert(contains(cached, "- Capture sharpening: 0.0 ms (cached result reused)\n"));
     timings.captureSharpenCached = false;
     assert(!contains(jpeg::appendProcessingTimes(timings, 5.0), "Capture sharpening"));
+    // Rawr 17U fork: how the shot was metered, ahead of the tone; nothing when unknown (a Renderer job, an old journal).
+    {
+        tonemap::TonemapParams shot{};
+        const auto lines = [&] {
+            return formatAdaptiveTone(jpeg::toneParametersFrom(shot, tonemap_integration::ColorRenderProfile::RawrBase));
+        };
+        assert(!contains(lines(), "Exposure:"));
+        shot.exposureNote = {0, 0, 1, -0.5f};
+        assert(lines().starts_with("Exposure:\n- Mode: Rawr AE, auto\n- Metering: Matrix, leaning to the focus area\n- EV: -0.50\n\n"));
+        shot.exposureNote = {0, 4, 1, 0.0f};
+        assert(contains(lines(), "- Metering: Spot\n- EV: +0.00\n"));
+        shot.exposureNote = {3, 0, 0, 0.0f};
+        assert(contains(lines(), "- Mode: manual\n\n"));
+        shot.exposureNote = {0, 0, 0, 0.0f, 1, 0.5f, 45.0f};
+        assert(contains(lines(), "- Mode: Rawr AE, auto\n- Metering: Matrix\n- EV: +0.00\n- RAWR 17U LUMA: exposure +0.50 EV, shadows +45\n"));
+        shot.exposureNote = {0, 0, 0, 0.0f, 1, 0.7f, 25.0f, 2.52f, 48.0f, 1.0f};
+        assert(contains(lines(), "- RAWR 17U LUMA: exposure +0.70 EV, shadows +25, range -2.5 stops, highlights -48, blacks -1.00 EV\n"));
+        shot.exposureNote = {0, 0, 0, 0.0f, 1, 0.5f, 25.0f, 1.8f, 50.0f, 0.8f, 1.0f};
+        assert(contains(lines(), "blacks -0.80 EV, blue +100%\n"));
+    }
     std::puts("public_description_test ok");
     return 0;
 }

@@ -66,6 +66,12 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
     fun setPhotoAspect(num: Int, den: Int) = native.setPhotoAspect(num, den)
     fun setTapFocusHold(holdMs: Int) = native.setTapFocusHold(holdMs)
     fun setDigitalZoom(zoom: Float) = native.setDigitalZoom(zoom)
+    fun snapDigitalZoom() = native.snapDigitalZoom()
+    /** Rawr 17U fork (Dec 23, audit 10): the zoom per lens (camera/DigitalZoom.h zoomPerLens); native decides. */
+    val zoomPerLens: Boolean by lazy { native.zoomPerLens() }
+    fun setDigitalZoomForLens(lensId: String, zoom: Float) = native.setDigitalZoomForLens(lensId, zoom)
+    fun snapDigitalZoomAllLenses() = native.snapDigitalZoomAllLenses()
+    fun digitalZoomLensDrawn(lensId: String): Boolean = native.digitalZoomLensDrawn(lensId)
     fun setVideoLiveZoom(on: Boolean) = native.setVideoLiveZoom(on)
 
     /** Rawr 17U fork: Open Gate's stabilisation crop (video/VideoStabCrop): the viewfinder and the prewarm follow it. */
@@ -298,8 +304,24 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
     fun setOisEnabled(enabled: Boolean) = postNative { native.setOisEnabled(nativeHandle, enabled) }
 
 
+    /** Freezes the zoom the lens on screen shows until the native switch lets go (camera/DigitalZoom.h). */
+    fun holdDigitalZoom() = native.holdDigitalZoom()
+
     /** Semantic UI lens ID only; camera-ID/geometry mapping is native-owned. */
-    fun selectLens(lensId: String) = postNative { native.selectLens(nativeHandle, lensId) }
+    fun selectLens(lensId: String) {
+        // Rawr 17U fork: the zoom is held by the caller (NativeCaptureScreenController.selectLensNow), once per tap,
+        // before the state names the new lens; the native switch lets go (camera/DigitalZoom.h).
+        // A fast dial crosses several lenses: only the newest one waiting is switched to (each switch runs in full).
+        pendingLens.set(lensId)
+        postNative { pendingLens.getAndSet(null)?.let { native.selectLens(nativeHandle, it) } }
+    }
+    private val pendingLens = java.util.concurrent.atomic.AtomicReference<String?>(null)
+
+    /** Rawr 17U fork: camera 0: builds this lens's recording stage before its first switch. */
+    fun prepareLens(lensId: String) = postNative {
+        if (pendingLens.get() == null) native.prepareLens(nativeHandle, lensId)  // a switch waiting goes first
+    }
+    fun setLensSwitchMode(mode: Int) = native.setLensSwitchMode(mode)
     /** Rawr 17U fork: a lens switch while recording needs a RAW that fills the recording (Open Gate: not the tele). */
     fun videoLensFits(lensId: String): Boolean =
         if (synchronized(this) { closed }) true else native.videoLensFits(nativeHandle, lensId)
@@ -343,7 +365,7 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
 
     /** Frames frozen; more than maxFrames when native folded the long frames into the burst. */
     fun prepareExperimentalMultiframe(maxFrames: Int, longFrames: Int = 0, rextureLongFrame: Boolean = false, quadMerge: Boolean = false): Int =
-        native.prepareExperimentalMultiframe(nativeHandle, maxFrames.coerceIn(2, 90), longFrames.coerceIn(0, 88), rextureLongFrame, quadMerge)
+        native.prepareExperimentalMultiframe(nativeHandle, maxFrames.coerceIn(2, 100), longFrames.coerceIn(0, 98), rextureLongFrame, quadMerge)
 
     fun cancelPreparedMultiframeCapture() = native.cancelPreparedMultiframeCapture(nativeHandle)
 
@@ -376,14 +398,15 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
     fun setLocalTone(shadowsEv: Float, tuning: com.rawr.camera.settings.model.LocalToneTuning) = postNative {
         native.setLocalTone(nativeHandle, shadowsEv, tuning.highlightsEv, tuning.sigma, tuning.coarsestMip, tuning.boostLocalContrast, tuning.shadowDetail)
     }
-    fun setExpectedMergeFrames(frames: Int) = postNative { native.setExpectedMergeFrames(nativeHandle, frames.coerceIn(1, 90)) }
+    fun setExpectedMergeFrames(frames: Int) = postNative { native.setExpectedMergeFrames(nativeHandle, frames.coerceIn(1, 100)) }
 
     fun setAutoMinFps(fps: Int) = postNative { native.setAutoMinFps(nativeHandle, fps) }
     fun setAePriorityDisabled(disabled: Boolean) = postNative { native.setAePriorityDisabled(nativeHandle, disabled) }
-    fun setRawrAutoExposure(s: com.rawr.camera.settings.model.RawrAeSettings) = postNative {
+    fun setFaceDetectionEnabled(enabled: Boolean) = postNative { native.setFaceDetectionEnabled(nativeHandle, enabled) }
+    fun setRawrAutoExposure(s: com.rawr.camera.settings.model.RawrAeSettings, daylight: Boolean) = postNative {
         native.setRawrAutoExposure(
             nativeHandle, s.enabled, s.nightLook.nativeId, 0, 0, 0L,
-            s.maxShutterNs, s.balance.ev, s.digitalGain.ev, s.speed.nativeId, s.metering.nativeId
+            s.maxShutterNs, s.balance.ev, s.digitalGain.ev, s.speed.nativeId, s.metering.nativeId, daylight
         )
     }
 
@@ -573,7 +596,6 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
 
     private fun dngCompressionCode(id: String): Int =
         when (id) {
-            "dng.linear16" -> 2
             "dng.uncompressed" -> 1
             else -> 0
         }
