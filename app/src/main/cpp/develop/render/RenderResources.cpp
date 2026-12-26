@@ -24,6 +24,7 @@
 #include <gainmap_tonemap.h>
 #include <gainmap_tonemap_plain.h>
 #include <tonemap.h>
+#include <tonemap_still_rgba16f.h>
 
 #include <algorithm>
 #include <chrono>
@@ -215,8 +216,8 @@ double RenderResources::prepareEngines(const RenderedStillContext& rendered) {
         tonemap::TonemapCreateInfo tci{};
         tci.context.physicalDevice = physicalDevice_;
         tci.context.device = device_;
-        tci.shaderSpirv = reinterpret_cast<const uint32_t*>(tonemap_spv);
-        tci.shaderSpirvBytes = tonemap_spv_size;
+        tci.shaderSpirv = reinterpret_cast<const uint32_t*>(rendered.png16 ? tonemap_still_rgba16f_spv : tonemap_spv);
+        tci.shaderSpirvBytes = rendered.png16 ? tonemap_still_rgba16f_spv_size : tonemap_spv_size;
         // tonemap.comp's default local size (no LOCAL_X/LOCAL_Y flags in the embed).
         tci.workgroupSizeX = 8;
         tci.workgroupSizeY = 16;
