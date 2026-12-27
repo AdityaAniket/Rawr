@@ -130,6 +130,15 @@ std::optional<GeometryMap> mapGeometry(const rawrcam::imaging::RawSnapshot& fram
         }
         return GeometryMap{ox, oy, a->top, a->left, a->bottom, a->right, "scaler_raw_crop_region"};
     }
+    // Rawr 17U fork: a RAW stream set to fewer rows than the pixel array (Xiaomi 15 tele HDR modes read 4096x2560 of
+    // 4096x3072, the size typed in the lens settings). The camera keeps describing the whole sensor and gives no crop
+    // region, so the frame is taken as the array's first rows, all of them image: what the raw edge crop makes of the
+    // same mode padded at the bottom (StillEdgeCrop.h).
+    if (frame.width == g.pixelArrayWidth && frame.height < g.pixelArrayHeight && frame.height * 2 >= g.pixelArrayHeight &&
+        (g.pixelArrayHeight - frame.height) % 2 == 0) {
+        if (auto a = makeIntersection(0, 0))
+            return GeometryMap{0, 0, a->top, a->left, a->bottom, a->right, "short_pixel_array"};
+    }
     if (error) {
         std::ostringstream s;
         s << "unresolved stored RAW geometry: raw=" << frame.width << "x" << frame.height

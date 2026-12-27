@@ -791,6 +791,22 @@ int main() {
         }
     }
     std::cout << "DNG_CAPTURE_REDUCED_SMALL_GEOMETRY_PASS\n";
+    // A stream set to fewer rows than the pixel array (Xiaomi 15 tele HDR: 4096x2560 of 4096x3072).
+    {
+        auto f = makeFrame(true);
+        auto c = std::make_shared<rawrcam::metadata::CameraContextMetadata>(*f.metadata.cameraContext);
+        c->geometry.pixelArrayHeight = 8;
+        c->geometry.preCorrectionActiveArray = {0, 0, 8, 8, true};
+        f.metadata.cameraContext = c;
+        error.clear();
+        auto params = rawrcam::encoding::dng::makeTinyDngWriteParams(f, capture, &error);
+        if (!params || params->raw.active_area[0] != 0 || params->raw.active_area[1] != 0 ||
+            params->raw.active_area[2] != 6 || params->raw.active_area[3] != 8) {
+            std::cerr << "short geometry: " << error << "\n";
+            return 14;
+        }
+        std::cout << "DNG_CAPTURE_SHORT_GEOMETRY_PASS\n";
+    }
     auto bad = makeFrame(false);
     error.clear();
     if (rawrcam::encoding::dng::makeTinyDngWriteParams(bad, capture, &error) ||
