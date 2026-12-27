@@ -58,8 +58,9 @@ the Xiaomi 17 Ultra.
 - **Rexturation:** recovers fine detail the merge softens, with slightly more grain. **Rexturation Grain:**
   **Even** keeps a fine, even grain (faint texture a little softer); **Full** is the full strength, more texture
   and more grain.
-- **Long Frames** (experimental): up to two longer exposures after the shutter for cleaner shadows, on lenses
-  that merge viewfinder frames. They count in the maximum frames.
+- **Bracket** (experimental, from Ed): with Rexture, takes up to nine shorter and longer exposures after the shutter, for
+  highlights the normal frames lose (up to 4 stops above white) and cleaner shadows. Needs Rawr AE, on lenses that
+  merge viewfinder frames. It replaces Long Frames. The file name ends in _BKT and the number of extra frames.
 - **Quad Merge** (experimental): on full-resolution quad lenses, merges the frames as the sensor gives them:
   more colour detail and faster, but moving parts can show colour speckle. Best with 12 or more frames.
 - **CPU Alignment:** **Auto** aligns on the processor only on phones whose graphics chip is slow at it (learned

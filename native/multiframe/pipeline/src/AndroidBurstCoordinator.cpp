@@ -565,6 +565,14 @@ BurstRunResult AndroidBurstCoordinator::run(const std::vector<BurstFrame>& frame
 // (Rexture since Dec 6, HDR+ and HDR+ Bracketed since Dec 10). Resident frames only.
 void AndroidBurstCoordinator::concealHotPixels(const std::vector<BurstFrame>& frames, std::uint32_t ref) {
     constexpr std::uint32_t kMaxHot = 65536u;
+    // With Ed's Bracket the defects are looked for in the normal frames only: its short and long frames, at the end of
+    // the list, are at other exposures (the darkest shows none). They are repaired in every frame.
+    std::size_t seen = frames.size();
+    if (algorithm_ == MergeAlgorithm::Rexture) {
+        if (rextureFirstLongFrame_) seen = std::min<std::size_t>(seen, *rextureFirstLongFrame_);
+        if (rextureFirstLadderFrame_) seen = std::min<std::size_t>(seen, *rextureFirstLadderFrame_);
+        if (seen < 2u || ref >= seen) seen = frames.size();
+    }
     ensureHostBuffer(hotList_, 16u + VkDeviceSize(kMaxHot) * 2u * sizeof(std::int32_t));
     std::memset(hotList_.mapped, 0, 16);
     struct DetectPc {
@@ -617,7 +625,7 @@ void AndroidBurstCoordinator::concealHotPixels(const std::vector<BurstFrame>& fr
     // dots left in Rexture). The frames as the sensor gave them are summed (not aligned: a defect stays on its site while
     // the scene moves with the hand) and the single-frame rule runs on their mean with a lower floor. Up to 25 MP (the
     // sum is 4 bytes a pixel, freed after). debug.rawr.hot.mean 0 turns it off (A/B).
-    bool meanPass = frames.size() >= 3u && std::uint64_t(width_) * height_ <= 25'000'000ull;
+    bool meanPass = seen >= 3u && std::uint64_t(width_) * height_ <= 25'000'000ull;
 #if defined(__ANDROID__)
     {
         char value[PROP_VALUE_MAX] = {0};
@@ -632,7 +640,7 @@ void AndroidBurstCoordinator::concealHotPixels(const std::vector<BurstFrame>& fr
         const auto meanBegin = std::chrono::steady_clock::now();
         executeChunk(9u, ref, 1u, [&] {
             dpc.single = 2;
-            for (std::uint32_t i = 0; i < frames.size(); ++i) {
+            for (std::uint32_t i = 0; i < seen; ++i) {
                 dpc.frames = std::int32_t(i);
                 executor_.record(command_, ShaderId::RxHotDetect,
                                  {{{0u, frames[i].raw.view, VK_IMAGE_LAYOUT_GENERAL},
@@ -642,7 +650,7 @@ void AndroidBurstCoordinator::concealHotPixels(const std::vector<BurstFrame>& fr
                 computeBarrier(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
             }
             dpc.single = 3;
-            dpc.frames = std::int32_t(frames.size());
+            dpc.frames = std::int32_t(seen);
             executor_.record(command_, ShaderId::RxHotDetect,
                              {{{0u, frames[ref].raw.view, VK_IMAGE_LAYOUT_GENERAL},
                                {1u, frames[ref].raw.view, VK_IMAGE_LAYOUT_GENERAL}},
@@ -666,11 +674,11 @@ void AndroidBurstCoordinator::concealHotPixels(const std::vector<BurstFrame>& fr
                               {BufferBinding{2u, hotList_.buffer}, BufferBinding{3u, hotSum_.buffer}}},
                              &dpc, sizeof(dpc), groups(width_, 16u), groups(height_, 16u));
         };
-        detect(frames.front(), frames.back());
-        if (frames.size() >= 3u) {
-            const auto& middle = frames[frames.size() / 2u];
+        detect(frames.front(), frames[seen - 1u]);
+        if (seen >= 3u) {
+            const auto& middle = frames[seen / 2u];
             detect(frames.front(), middle);
-            detect(middle, frames.back());
+            detect(middle, frames[seen - 1u]);
         }
         // Rawr 17U fork (hot12): and the reference alone with the single-frame rule, for defects lit only in it (they
         // pass straight into the merged picture: HDR+ B left 44 visible dots at 1x, 1/4 s, ISO 800).
