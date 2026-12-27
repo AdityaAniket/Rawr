@@ -150,7 +150,8 @@ internal fun ClassicCaptureLayout(
     LaunchedEffect(recordingNow) { if (!recordingNow) revealed = false }
     // Gyro stabilisation (Settings > Video Encoder > Stabilisation): the gyro runs in video mode so its smoothed path
     // is settled when recording starts; the recorder only applies it while recording.
-    StabilizerEffect(isVideo, state.videoResolution == com.rawr.camera.video.VideoResolutionMode.OPEN_GATE)
+    StabilizerEffect(isVideo, state.videoResolution == com.rawr.camera.video.VideoResolutionMode.OPEN_GATE,
+        state.capabilities.lenses.firstOrNull { it.id == state.selectedLensId })
     // Rawr 17U fork: what the flash runs (from apos-fandango's rawr-xiaomi14u): Photo the flash mode (0 off, 1 auto, 2 on,
     // 3 torch), Video the torch. Sent again on a lens or mode change; a lens without a flash ignores it.
     val flashContext = androidx.compose.ui.platform.LocalContext.current
@@ -655,8 +656,15 @@ private fun Modifier.viewfinderFrame(bleedRatio: Float?, photoWidth: Dp): Modifi
 }
 
 @Composable
-internal fun StabilizerEffect(isVideo: Boolean, openGate: Boolean = false) {
+internal fun StabilizerEffect(
+    isVideo: Boolean,
+    openGate: Boolean = false,
+    lens: com.rawr.camera.model.LensCapability? = null
+) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    androidx.compose.runtime.LaunchedEffect(lens?.cameraId, lens?.physicalCameraId) {
+        com.rawr.camera.video.StabilizerSensor.setLens(context, lens?.cameraId.orEmpty(), lens?.physicalCameraId.orEmpty())
+    }
     var mode by androidx.compose.runtime.remember {
         androidx.compose.runtime.mutableIntStateOf(com.rawr.camera.video.StabilizerSensor.mode(context))
     }
@@ -726,7 +734,8 @@ internal fun Modifier.occupies(key: String): Modifier = composed {
 @Composable
 internal fun ForkCaptureEffects(state: CaptureUiState, videoControls: VideoControlState, dispatch: CaptureDispatch) {
     val isVideo = state.captureMode == CaptureMode.Video
-    StabilizerEffect(isVideo, state.videoResolution == com.rawr.camera.video.VideoResolutionMode.OPEN_GATE)
+    StabilizerEffect(isVideo, state.videoResolution == com.rawr.camera.video.VideoResolutionMode.OPEN_GATE,
+        state.capabilities.lenses.firstOrNull { it.id == state.selectedLensId })
     androidx.compose.runtime.LaunchedEffect(Unit) { com.rawr.camera.night.NightSettings.setMode(false); com.rawr.camera.pano.PanoMode.setOn(false) }
     androidx.compose.runtime.LaunchedEffect(state.selectedLensId, state.captureMode) {
         dispatch(com.rawr.camera.architecture.SetFlashMode(0))

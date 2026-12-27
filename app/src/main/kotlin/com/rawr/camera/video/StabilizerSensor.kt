@@ -149,9 +149,31 @@ internal class StabilizerSensor(context: Context) : SensorEventListener {
             pushImageStab(context)
         }
 
+        /**
+         * Rawr 17U fork: a lens whose OIS keeps working when it is asked off and reported off. The gyro alone would then
+         * shake a picture OIS already steadied (Xiaomi 15 tele opened as camera 4: itzdfplayer's recordings, Dec 27,
+         * moved by 96-98% of the gyro's correction; steady with Optical + image, which he confirmed). Through camera 0
+         * (physical 4) that OIS is really off, so nothing changes there.
+         */
+        internal fun oisIgnoresOff(device: String, cameraId: String, physicalCameraId: String): Boolean =
+            device == "dada" && cameraId == "4" && physicalCameraId.isBlank()
+
+        @Volatile private var lensKeepsOis = false
+
+        /** The lens in use changed: such a lens gets Optical + image stabilisation whatever the switch says. */
+        fun setLens(context: Context, cameraId: String, physicalCameraId: String) {
+            val keeps = oisIgnoresOff(android.os.Build.DEVICE, cameraId, physicalCameraId)
+            if (keeps == lensKeepsOis) return
+            lensKeepsOis = keeps
+            pushImageStab(context)
+        }
+
+        private fun imageStabInUse(context: Context): Boolean =
+            (imageStab(context) || lensKeepsOis) && mode(context) > 0
+
         /** Native gets it only while Stabilisation is on (Off: no tracker, OIS as set). */
         fun pushImageStab(context: Context) {
-            val on = imageStab(context) && mode(context) > 0
+            val on = imageStabInUse(context)
             runCatching { NativeStabilizer.setImageStab(on) }
             StabilizerState.setImageStab(on)
             pushLight(context)
@@ -177,7 +199,7 @@ internal class StabilizerSensor(context: Context) : SensorEventListener {
 
         /** In use only with gyro stabilisation alone: Level horizon turns the frame and the image path warps it. */
         fun lightInUse(context: Context): Boolean =
-            light(context) && mode(context) > 0 && !imageStab(context) && !levelHorizon(context)
+            light(context) && mode(context) > 0 && !imageStabInUse(context) && !levelHorizon(context)
 
         fun pushLight(context: Context) {
             runCatching { NativeStabilizer.setLightSteps(lightInUse(context)) }
