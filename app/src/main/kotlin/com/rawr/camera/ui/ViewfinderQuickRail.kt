@@ -241,7 +241,7 @@ private fun RailChip(
                 haptics.selection()
                 if (choices == null) onClick()
                 else if (sheetList != null && DockLayout.active) sheetList.open = SheetList.Open(label, help, choices)
-                else if (openChoices(tag, label, choices())) choicesOpen = true
+                else if (openChoices(tag, label, choices(), help)) choicesOpen = true
             }.semantics { contentDescription = description },
         contentAlignment = Alignment.Center
     ) {

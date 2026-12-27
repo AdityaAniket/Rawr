@@ -289,18 +289,7 @@ internal fun ExposureSettings(state: SettingsUiState, dispatch: SettingsDispatch
                 RawrAeChoice(
                     "Metering", RawrMetering.entries, ae.metering, { it.label },
                     "Long-press the viewfinder to meter a spot. Matrix also leans toward the focus area",
-                    {
-                        when (it) {
-                            RawrMetering.Matrix ->
-                                "Whole frame, centre counts more. Darkens a little to save highlights; lets windows and very bright skies clip"
-                            RawrMetering.CenterWeighted ->
-                                "Average weighted to the centre. Bright areas pull it darker; no highlight protection"
-                            RawrMetering.Average ->
-                                "Whole-frame average. Bright areas pull it darker; no highlight protection"
-                            RawrMetering.Spot -> "Meters a small spot where you tap to focus (in A). Drag the AE circle to meter elsewhere"
-                            RawrMetering.Highlight -> "Keeps the brightest areas just below white; the rest may go dark"
-                        }
-                    }
+                    { it.help }
                 ) { setAe(ae.copy(metering = it)) }
                 RawrAeChoice(
                     "Night Look", RawrNightLook.entries, ae.nightLook, { it.label }, null,

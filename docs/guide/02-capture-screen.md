@@ -105,6 +105,9 @@ On these it does something instead:
 | **ISO**, **SHUTTER**, **WB**, **AF** | Locks the value in use |
 | The last photo | Opens the Renderer |
 
+A long press on a choice in the row a key opens (METER's MATRIX, DRIVE's BURST, a lens's ISZ...) explains that choice;
+a tap picks it.
+
 The same list is in **Settings > Display & Control > Long press on the keys**.
 
 ## 2.3 The exposure values

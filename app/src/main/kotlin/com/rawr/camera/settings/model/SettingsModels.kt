@@ -318,7 +318,17 @@ enum class RawrMetering(val label: String, val nativeId: Int) {
      * Rawr 17U fork, from apos-fandango's Rawr X14U (b061d563, Dec 19): meters a small spot where a tap focuses (the
      * AE circle follows each tap), in A; Matrix until the first tap, which starts at the focus point.
      */
-    Spot("Spot", 0)
+    Spot("Spot", 0);
+
+    /** What it does, for Settings and for a long press on METER's choices. */
+    val help: String
+        get() = when (this) {
+            Matrix -> "Whole frame, centre counts more. Darkens a little to save highlights; lets windows and very bright skies clip"
+            CenterWeighted -> "Average weighted to the centre. Bright areas pull it darker; no highlight protection"
+            Average -> "Whole-frame average. Bright areas pull it darker; no highlight protection"
+            Spot -> "Meters a small spot where you tap to focus (in A). Drag the AE circle to meter elsewhere"
+            Highlight -> "Keeps the brightest areas just below white; the rest may go dark"
+        }
 }
 
 /** rawr auto exposure: Auto/S/I solved in the app with Camera2 AE off. On by default. */

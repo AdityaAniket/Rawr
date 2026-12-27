@@ -36,7 +36,8 @@ import androidx.compose.ui.unit.sp
  */
 internal object DockTray {
     class Item(val value: String, val label: String, val selected: Boolean, val tag: String, val onPick: () -> Unit)
-    class Spec(val id: String, val title: String, val items: List<Item>)
+    /** [help]: what the key does, for a long press on a choice without a text of its own (KeyHelp.choice). */
+    class Spec(val id: String, val title: String, val items: List<Item>, val help: String? = null)
 
     var spec by mutableStateOf<Spec?>(null)
         private set
@@ -63,6 +64,7 @@ internal object DockTray {
 internal fun DockTrayView(modifier: Modifier = Modifier) {
     val spec = DockTray.spec ?: return
     val haptics = LocalCaptureHaptics.current
+    val showHelp = rememberControlHelp()
     LaunchedEffect(spec) {
         kotlinx.coroutines.delay(8_000)
         if (DockTray.spec === spec) DockTray.close()
@@ -84,12 +86,18 @@ internal fun DockTrayView(modifier: Modifier = Modifier) {
         val scrolls = spec.items.size > 7
         Row(if (scrolls) Modifier.horizontalScroll(rememberScrollState()) else Modifier.fillMaxWidth()) {
             spec.items.forEach { item ->
+                // A long press explains the choice, as in the VIEW sheet's lists (Paulo, Dec 27: METER's had none).
+                val help = KeyHelp.choice(spec, item)
                 Box(
                     (if (scrolls) Modifier.width(if (spec.items.any { it.label.length > 7 }) 64.dp else 54.dp) else Modifier.weight(1f))
                         .height(44.dp)
                         .dockCell(item.selected)
                         .testTag(item.tag)
-                        .captureClickable(shape = CaptureTextRippleShape) {
+                        .captureCombinedClickable(
+                            shape = CaptureTextRippleShape,
+                            onLongClickLabel = if (help == null) null else "Explain",
+                            onLongClick = help?.let { text -> { showHelp(text) } }
+                        ) {
                             haptics.selection()
                             DockTray.close()
                             item.onPick()

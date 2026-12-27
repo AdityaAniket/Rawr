@@ -540,7 +540,7 @@ private fun NightDimEffect(dim: Boolean) {
 }
 
 /** What a long press on a NIGHT / LONG / DRIVE chip says (English keys, translated in the i18n files). */
-private fun chipHelp(tag: String, label: String): String? = when (tag) {
+internal fun chipHelp(tag: String, label: String): String? = when (tag) {
     "night_plan" -> if (label == "EFFECT")
         "Effect: SMOOTH averages the frames, so moving water, clouds and crowds blur; TRAILS keeps the brightest of each frame, for light trails such as cars (needs the dark). For stars, NIGHT's STAR TRAILS. Tap to change."
         else "How NIGHT takes the shot, always on a tripod. AUTO picks LOW LT or ASTRO from how dark the scene is. LOW LT (low light): dark scenes without stars (a street, a room, a beach), several long frames merged. ASTRO: stars as points on a dark sky. TRAILS (star trails): the stars' arcs over a long run. Tap to change."

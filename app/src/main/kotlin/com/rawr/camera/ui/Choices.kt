@@ -44,9 +44,9 @@ internal class ChoiceItem(
 )
 
 /** Opens [items]: the Dock tray (returns false), or tells the key to show its [ChoiceMenu] (returns true). */
-internal fun openChoices(id: String, title: String, items: List<ChoiceItem>): Boolean {
+internal fun openChoices(id: String, title: String, items: List<ChoiceItem>, help: String? = null): Boolean {
     if (!DockLayout.active) return true
-    DockTray.toggle(DockTray.Spec(id, title, items.map { DockTray.Item(it.value, it.name, it.selected, it.tag, it.pick) }))
+    DockTray.toggle(DockTray.Spec(id, title, items.map { DockTray.Item(it.value, it.name, it.selected, it.tag, it.pick) }, help))
     return false
 }
 
