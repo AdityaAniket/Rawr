@@ -277,7 +277,8 @@ Encoder settings apply to the next recording.
   Gyroflow.
   - **Optical + image stabilisation:** keeps the lens OIS on and also measures the picture's own motion,
     looking 20 frames ahead. Steadier, but about 3 W more at 4K60, a softer viewfinder while recording, and the
-    first second can miss frames.
+    first second can miss frames. On the Xiaomi 15's tele Rawr uses it by itself whenever Stabilisation is on, even
+    with this switch off, because that lens's OIS does not turn off.
   - **Lighter stabilisation:** moves the frame in 2-pixel steps instead of resampling it: no zoom, about 1 W
     less at 4K60, a cooler phone in long takes. It does not steady the roll and leaves a fine jitter.
   - **Level horizon:** keeps the horizon level from the gravity sensor however the phone is held (zooms in 1.1x
