@@ -67,6 +67,19 @@ internal fun splitLensName(displayName: String): Pair<String, String> {
     return if (split > 0) name.substring(0, split) to name.substring(split + 1).trim() else name to ""
 }
 
+/** The lens bar's buttons, each with the lenses behind it. */
+internal fun lensRow(lenses: List<LensCapability>, flat: Boolean): List<Pair<String, List<LensCapability>>> =
+    lenses.groupBy { if (flat) "lens:" + it.id else it.barGroup }.toList()
+
+/** Each lens with a button of its own right after the group it left, unless EDIT gave it a place ([placed]). */
+internal fun ownBesideItsGroup(order: List<String>, lenses: List<LensCapability>, placed: (String) -> Boolean): List<String> {
+    val out = order.toMutableList()
+    lenses.filter { it.ownButton && it.group.isNotBlank() && !placed(it.barGroup) }.asReversed().forEach { own ->
+        if (own.group in out && out.remove(own.barGroup)) out.add(out.indexOf(own.group) + 1, own.barGroup)
+    }
+    return out
+}
+
 /** Lens button content: two lines, Leica red fill when selected; [outlined] = red outline instead of fill. */
 @Composable
 internal fun LensButtonFace(
@@ -76,7 +89,8 @@ internal fun LensButtonFace(
     state: CaptureUiState,
     modifier: Modifier = Modifier,
     outlined: Boolean = false,
-    moreVariants: Boolean = false
+    moreVariants: Boolean = false,
+    maxWidth: androidx.compose.ui.unit.Dp? = null
 ) {
     val shape = CapturePalette.shape()
     val filled = selected && !outlined
@@ -93,7 +107,7 @@ internal fun LensButtonFace(
     Box(
         modifier
             // One width for every lens (labels fit in 60 dp), so Rounded/Pill buttons are all the same capsule.
-            .widthIn(min = if (DockLayout.on && PanelPlace.sideways) 42.dp else (60.dp * scale))
+            .widthIn(min = if (DockLayout.on && PanelPlace.sideways) 42.dp else (60.dp * scale).let { w -> maxWidth?.coerceAtMost(w) ?: w })
             .height(44.dp * scale)
             .then(if (dock) Modifier.dockThumb(selected) else Modifier)
             .then(
@@ -113,7 +127,7 @@ internal fun LensButtonFace(
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(horizontal = if (tight) 1.dp else 8.dp).uprightInLandscape(state.orientation)
+            modifier = Modifier.padding(horizontal = if (tight || maxWidth != null && maxWidth < 60.dp * scale) 1.dp else 8.dp).uprightInLandscape(state.orientation)
         ) {
             Text(
                 tr(top),
@@ -227,10 +241,9 @@ internal fun LensGroupSelector(
         LensBarGrouping.Grouped -> false
         LensBarGrouping.Auto -> flatFits
     }
-    val groups: List<Pair<String, List<LensCapability>>> = remember(lenses, flat) {
-        if (flat) lenses.map { ("lens:" + it.id) to listOf(it) }
-        else lenses.groupBy { it.group.ifBlank { "lens:" + it.id } }.toList()
-    }
+    // Rawr 17U fork: grouped, with lenses that have a button of their own (Settings > Lenses > a lens).
+    val ownButtons = !flat && lenses.any { it.ownButton }
+    val groups: List<Pair<String, List<LensCapability>>> = remember(lenses, flat) { lensRow(lenses, flat) }
     // Remember the variant each group was last left on.
     val selectedGroup = groups.firstOrNull { (_, members) -> members.any { it.id == state.selectedLensId } }?.first
     LaunchedEffect(state.selectedLensId, selectedGroup) {
@@ -263,13 +276,21 @@ internal fun LensGroupSelector(
     val groupMap = groups.toMap()
     val multiOn = android.os.Build.DEVICE == "nezha" && state.captureMode == CaptureMode.Photo
     val entries = groups.map { it.first } + (if (multiOn) listOf("multi") else emptyList())
-    val visibleIds = (if (DockLayout.on) DockLayout.ordered(lensMode, "lens", entries) { it } else entries)
+    val inOrder = (if (DockLayout.on) DockLayout.ordered(lensMode, "lens", entries) { it } else entries).let { order ->
+        if (ownButtons) ownBesideItsGroup(order, lenses) { DockLayout.on && DockLayout.isPlaced(lensMode, "lens", it) } else order
+    }
+    val visibleIds = inOrder
         .filter { !DockLayout.on || DockLayout.editing || it == selectedGroup || !DockLayout.isHidden(lensMode, it) }
     // Rawr 17U fork: a sideways drag on the lenses opens the zoom dial (ZoomDial.kt); a tap still picks a lens. The
     // drag keeps going if the row gets disabled under the finger (the tele's bar opening as the dial reaches it). A row too long
     // for the screen scrolls instead.
     ZoomDialPopup()
     val rowScroll = rememberScrollState()
+    // With more buttons than fit, each gets narrower (down to 44 dp), so the row stays whole and the
+    // drag still opens the zoom dial.
+    val rowGaps = 6 * (visibleIds.size - 1).coerceAtLeast(0)
+    val fitWidth = if (ownButtons && visibleIds.isNotEmpty() && !PanelPlace.sideways)
+        ((maxWidthDp - rowGaps) / visibleIds.size - 1).coerceAtLeast(44).dp else null
     Row(
         // Scrolls sideways only when the groups don't fit (rare once variants are grouped).
         modifier.then(if (DockLayout.on) Modifier.dockTrack() else Modifier)
@@ -286,6 +307,7 @@ internal fun LensGroupSelector(
         if (android.os.Build.DEVICE == "nezha" && state.captureMode == CaptureMode.Photo) {
             LensButtonFace(
                 displayName = "Multi 3 lenses",  // written as the other lenses ("Front"), not in capitals
+                maxWidth = fitWidth,
                 selected = false,
                 enabled = enabled,
                 state = state,
@@ -316,6 +338,7 @@ internal fun LensGroupSelector(
                     enabled = enabled,
                     state = state,
                     moreVariants = members.size > 1,
+                    maxWidth = fitWidth,
                     modifier = Modifier
                         .testTag(CaptureTestTags.lens(shown.id))
                         .then(

@@ -327,7 +327,8 @@ The page itself is titled **Display & Control**.
 ### Controls
 
 - **Lens Bar:** **Auto** keeps every lens on one row while they fit, else one button per lens with its modes
-  above it; **Grouped** always does that; **All lenses** never does and scrolls sideways.
+  above it; **Grouped** always does that; **All lenses** never does and scrolls sideways. A lens can still have a
+  button of its own beside its group: Settings > Lenses > the lens > **Own button in the lens bar**.
 - **Lens Button Size:** scales the lens buttons and the area that answers a tap.
 - **Double tap for the next variant** / **Tap again for the next variant:** a tap or double tap on the lens in
   use steps through its variants (1x DCG, 50MP, ISZ, 10x...) instead of opening the list.

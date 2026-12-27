@@ -391,7 +391,7 @@ struct NativeCameraController::Impl final : CameraEventSink {
         control.capabilities.profileLenses.clear();
         for (const auto& lens : profile.lenses) {
             control.capabilities.profileLenses.push_back(
-                {lens.lensId, lens.lensId, lens.cameraId, lens.physicalCameraId, lensOpticalGroup(lens)});
+                {lens.lensId, lens.lensId, lens.cameraId, lens.physicalCameraId, lensOpticalGroup(lens), lens.ownButton});
         }
     }
 

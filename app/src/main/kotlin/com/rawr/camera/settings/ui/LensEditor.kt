@@ -228,6 +228,12 @@ internal fun LensEditorScreen(state: SettingsUiState, lensName: String?, dispatc
                 supportingText = "Shown on the capture screen"
             ) { draft = draft.copy(enabled = it) }
             SettingDivider()
+            SettingsSwitchRow(
+                title = "Own button in the lens bar",
+                checked = draft.ownButton,
+                supportingText = "When the bar groups the lenses, this one leaves its group and gets a button of its own beside it"
+            ) { draft = draft.copy(ownButton = it) }
+            SettingDivider()
             SettingsRow(
                 title = "Camera",
                 value = cameraLabel(draft.camera.id, draft.camera.physical),

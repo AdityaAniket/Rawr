@@ -25,6 +25,7 @@ A profile has `"schema": 2`, and each lens is grouped by what it configures:
   "session": {"cameraApi": "auto", "gate": {"name": "vivoFullSize"}, "workarounds": [...]},
   "request": {"defaults": "rawr"},
   "vendorKeys": [{"tag": "...", "type": "int32", "scope": "session", "values": [1], "enabled": true}],
+  "ownButton": false,
   "image":   {"levels": {...}, "sensorLayout": {...}, "distortion": {...}, "mirror": "none", "dcp": {...}, "exposure": {...}}
 }]}
 ```

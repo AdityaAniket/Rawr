@@ -24,6 +24,7 @@ import com.rawr.camera.settings.model.validateLensProfile
 import org.json.JSONObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import org.junit.Assert.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -89,6 +90,13 @@ class LensProfileCodecTest {
         assertFailsWith<IllegalArgumentException> {
             LensProfileCodec.decodeBackup("""{"schema":3,"lenses":[{"id":"T","camera":{"id":"0"}}]}""")
         }
+    }
+
+    @Test
+    fun ownButtonRoundTripsAndIsLeftOutWhenOff() {
+        val lens = LensProfile("118mm ISZ", "4")
+        roundTrips(lens, lens.copy(name = "59mm DSG", ownButton = true))
+        assertFalse(lensJson(LensProfileCodec.encode(listOf(lens))).has("ownButton"))
     }
 
     @Test

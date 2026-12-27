@@ -1,13 +1,20 @@
 package com.rawr.camera.model
 
-/** Rawr 17U fork: [group]: lenses on the same physical optics share it (blank: ungrouped). */
+/**
+ * Rawr 17U fork: [group]: lenses on the same physical optics share it (blank: ungrouped). [ownButton]: the lens leaves
+ * its group on the lens bar and gets a button of its own (its setting on the lens page).
+ */
 data class LensCapability(
     val id: String,
     val displayName: String,
     val cameraId: String = "",
     val physicalCameraId: String = "",
-    val group: String = ""
+    val group: String = "",
+    val ownButton: Boolean = false
 ) {
+    /** The lens bar button this lens sits behind when the bar is grouped. */
+    val barGroup: String get() = if (ownButton || group.isBlank()) "lens:$id" else group
+
     init {
         require(id.isNotBlank()) { "Lens id must not be blank" }
         require(displayName.isNotBlank()) { "Lens display name must not be blank" }

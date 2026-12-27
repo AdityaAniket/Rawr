@@ -79,6 +79,7 @@ struct CameraProfileLens {
     std::string physicalCameraId;
     // Rawr 17U fork: optical group (lenses on the same physical optics).
     std::string group;
+    bool ownButton = false;  // Rawr 17U fork: a button of its own on the lens bar (LensRoute::ownButton)
 };
 
 struct CameraControlCapabilities {

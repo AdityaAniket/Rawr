@@ -197,6 +197,8 @@ struct LensRoute {
     // drained dummy RAW, preview, video and JPEG outputs, then the Short RAW and the viewfinder RAW (the Long, packed
     // 14-bit in a RAW16 buffer) last, all on the RECORD template.
     bool lofic = false;
+    // Rawr 17U fork (itzdfplayer's idea): the lens bar gives this lens a button of its own, out of its optical group.
+    bool ownButton = false;
     // Extra JPEG output configured with the session but never targeted.
     std::optional<std::pair<uint32_t, uint32_t>> auxJpegSize;
     std::optional<uint64_t> auxJpegBufferUsage;  // absent: the reader default

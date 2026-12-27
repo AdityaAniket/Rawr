@@ -1544,6 +1544,8 @@
  "Shoulder: shape of the highlight roll-off into white. Higher makes the highlights compress more abruptly.": "শোল্ডার: সাদায় মেশা হাইলাইট রোল-অফের আকৃতি। বেশি মানে হাইলাইট আরও আকস্মিকভাবে সংকুচিত হয়।",
  "Show the DCP profile shortcut beside the lens selector on the capture screen.": "ক্যাপচার স্ক্রিনে লেন্স সিলেক্টরের পাশে DCP প্রোফাইল শর্টকাট দেখান।",
  "Shown on the capture screen": "ক্যাপচার স্ক্রিনে দেখানো হয়",
+ "Own button in the lens bar": "লেন্স বারে নিজস্ব বোতাম",
+ "When the bar groups the lenses, this one leaves its group and gets a button of its own beside it": "বার লেন্সগুলো গ্রুপ করলে এটি গ্রুপ থেকে বেরিয়ে পাশে নিজস্ব বোতাম পায়",
  "Shutter": "শাটার",
  "Shutter / ISO Balance": "শাটার / ISO ভারসাম্য",
  "Shutter 1 stop faster, double the ISO": "শাটার 1 স্টপ দ্রুত, ISO দ্বিগুণ",

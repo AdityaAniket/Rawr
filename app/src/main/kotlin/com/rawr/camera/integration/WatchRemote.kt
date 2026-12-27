@@ -216,7 +216,7 @@ internal class WatchRemote(
 
     /** One entry per group of lenses on the same optics, as the phone's lens bar shows them (the selected member of a group). */
     private fun watchLenses(state: CaptureUiState): List<P.Lens> =
-        state.capabilities.lenses.groupBy { it.group.ifBlank { "lens:" + it.id } }.values.map { members ->
+        state.capabilities.lenses.groupBy { it.barGroup }.values.map { members ->
             val shown = members.firstOrNull { it.id == state.selectedLensId } ?: members.first()
             val (top, bottom) = splitLensName(TeleOpticalZoom.displayName(shown, state.teleZoomMm))
             P.Lens(shown.id, top, bottom, members.any { it.id == state.selectedLensId })

@@ -2109,6 +2109,8 @@
  "Show the options": "显示选项",
  "Show the readout strip": "显示读数条",
  "Shown on the capture screen": "显示在拍摄屏上",
+ "Own button in the lens bar": "镜头栏中的独立按钮",
+ "When the bar groups the lenses, this one leaves its group and gets a button of its own beside it": "镜头栏分组时，此镜头离开其分组，并在旁边拥有自己的按钮",
  "Shows a FRONT button beside the record button: a tap changes OFF, PIP and DUAL.": "在录制按钮旁显示 FRONT 按钮：点按可在 OFF、PIP 和 DUAL 之间切换。",
  "Shows only where the camera has S/I priority itself (else: Auto Exposure Rawr).": "仅在相机自身具备 S/I 优先级时显示（否则为：自动曝光 Rawr）。",
  "Shutter": "快门",

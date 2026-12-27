@@ -1217,6 +1217,8 @@
  "Shoulder: shape of the highlight roll-off into white. Higher makes the highlights compress more abruptly.": "Плечо: форма спада светов в белое. Выше — света сжимаются резче.",
  "Show the DCP profile shortcut beside the lens selector on the capture screen.": "Показывать ярлык профиля DCP рядом с выбором объектива на экране съёмки.",
  "Shown on the capture screen": "Показывается на экране съёмки",
+ "Own button in the lens bar": "Своя кнопка на панели объективов",
+ "When the bar groups the lenses, this one leaves its group and gets a button of its own beside it": "Когда панель группирует объективы, этот выходит из группы и получает свою кнопку рядом",
  "Shutter": "Выдержка",
  "Shutter / ISO Balance": "Баланс выдержка / ISO",
  "Shutter 1 stop faster, double the ISO": "Выдержка на 1 стоп короче, ISO вдвое выше",

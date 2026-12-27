@@ -1217,6 +1217,8 @@
  "Shoulder: shape of the highlight roll-off into white. Higher makes the highlights compress more abruptly.": "Ramię: kształt przejścia świateł w biel. Wyżej kompresuje światła gwałtowniej.",
  "Show the DCP profile shortcut beside the lens selector on the capture screen.": "Pokaż skrót profilu DCP obok wyboru obiektywu na ekranie zdjęć.",
  "Shown on the capture screen": "Pokazywane na ekranie zdjęć",
+ "Own button in the lens bar": "Własny przycisk na pasku obiektywów",
+ "When the bar groups the lenses, this one leaves its group and gets a button of its own beside it": "Gdy pasek grupuje obiektywy, ten wychodzi z grupy i ma obok własny przycisk",
  "Shutter": "Czas naświetlania",
  "Shutter / ISO Balance": "Balans czasu / ISO",
  "Shutter 1 stop faster, double the ISO": "Czas o 1 działkę krótszy, ISO dwa razy wyższe",

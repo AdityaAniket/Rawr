@@ -1183,6 +1183,8 @@
  "Shoulder: shape of the highlight roll-off into white. Higher makes the highlights compress more abruptly.": "Ombro: forma da suavização das altas luzes para o branco. Mais alto comprime as altas luzes de forma mais abrupta.",
  "Show the DCP profile shortcut beside the lens selector on the capture screen.": "Mostrar o atalho do perfil DCP ao lado do seletor de lentes no ecrã de captura.",
  "Shown on the capture screen": "Mostrado no ecrã de captura",
+ "Own button in the lens bar": "Botão próprio na barra das lentes",
+ "When the bar groups the lenses, this one leaves its group and gets a button of its own beside it": "Quando a barra agrupa as lentes, esta sai do grupo e fica com um botão próprio ao lado",
  "Shutter": "Obturador",
  "Shutter / ISO Balance": "Equilíbrio obturador / ISO",
  "Shutter 1 stop faster, double the ISO": "Obturador 1 stop mais rápido, o dobro do ISO",

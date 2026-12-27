@@ -60,7 +60,8 @@ std::string serializeCameraControlState(const CameraControlState& st) {
           << ",\"label\":" << quoted(lens.label)
           << ",\"cameraId\":" << quoted(lens.cameraId)
           << ",\"physicalCameraId\":" << quoted(lens.physicalCameraId)
-          << ",\"group\":" << quoted(lens.group) << '}';
+          << ",\"group\":" << quoted(lens.group)
+          << (lens.ownButton ? ",\"ownButton\":true}" : "}");
     }
     s << ']'
       << ",\"sensitivityMin\":" << c.sensitivityMin << ",\"sensitivityMax\":" << c.sensitivityMax

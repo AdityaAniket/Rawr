@@ -301,6 +301,9 @@ object DockLayout {
         }.map { it.value }
     }
 
+    /** Rawr 17U fork: whether EDIT gave [id] a place of its own on this row. */
+    fun isPlaced(mode: String, row: String, id: String): Boolean = orderState.value["$mode:$row"]?.contains(id) == true
+
     /** Moves [id] one place along its row ([step] -1 or +1), within the order [shown] on screen now. */
     fun move(context: Context, mode: String, row: String, shown: List<String>, id: String, step: Int) {
         val i = shown.indexOf(id)

@@ -256,7 +256,7 @@ internal object LensProfileCodec {
     /** A schema-2 lens from a backup: every field present must have the right type and range. */
     private fun validateBackupLens(o: JSONObject) {
         require(o.get("id") is String && o.getString("id").isNotBlank())
-        flags(o, "enabled")
+        flags(o, "enabled", "ownButton")
         val camera = o.getJSONObject("camera")
         require(camera.get("id") is String && camera.getString("id").isNotBlank())
         if (camera.has("physical")) require(camera.get("physical") is String)
@@ -502,6 +502,7 @@ internal object LensProfileCodec {
         return JSONObject()
             .put("id", lens.name.trim())
             .put("enabled", lens.enabled)
+            .apply { if (lens.ownButton) put("ownButton", true) }
             .put("camera", JSONObject().put("id", lens.camera.id).put("physical", lens.camera.physical))
             .put("streams", streamsJson)
             .apply {
@@ -550,6 +551,7 @@ internal object LensProfileCodec {
             name = o.getString("id"),
             camera = LensCamera(camera.getString("id"), camera.optString("physical")),
             enabled = o.optBoolean("enabled", true),
+            ownButton = o.optBoolean("ownButton", false),
             streams = LensStreams(
                 raw = RawStreamSettings(
                     choice = decodeStream(raw),

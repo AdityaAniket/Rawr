@@ -1232,7 +1232,7 @@ class MainActivity : ComponentActivity() {
         val state = captureViewModel.controller.state.value
         val lenses = com.rawr.camera.model.TeleOpticalZoom.visibleLenses(state.capabilities.lenses)
             .filterNot { it.id.startsWith("Front", ignoreCase = true) || it.group.equals("front", ignoreCase = true) }
-        val groups = lenses.groupBy { it.group.ifBlank { "lens:" + it.id } }.toList()
+        val groups = lenses.groupBy { it.barGroup }.toList()
         val current = groups.indexOfFirst { (_, members) -> members.any { it.id == state.selectedLensId } }
         if (current < 0) return
         val (key, members) = groups.getOrNull(current + direction) ?: return

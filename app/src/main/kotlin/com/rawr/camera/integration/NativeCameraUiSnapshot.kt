@@ -234,7 +234,8 @@ internal data class NativeCameraUiSnapshot(
                                     displayName = lens.optString("label").ifBlank { id },
                                     cameraId = lens.optString("cameraId"),
                                     physicalCameraId = lens.optString("physicalCameraId"),
-                                    group = lens.optString("group")
+                                    group = lens.optString("group"),
+                                    ownButton = lens.optBoolean("ownButton", false)
                                 )
                             )
                         }
@@ -285,7 +286,8 @@ internal data class NativeCameraUiSnapshot(
                                 displayName = lens.optString("label").ifBlank { id },
                                 cameraId = lens.optString("cameraId"),
                                 physicalCameraId = lens.optString("physicalCameraId"),
-                                group = lens.optString("group")
+                                group = lens.optString("group"),
+                                ownButton = lens.optBoolean("ownButton", false)
                             )
                         )
                     }

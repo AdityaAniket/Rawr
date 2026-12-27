@@ -53,8 +53,8 @@ internal object LibraryMerge {
         return Result(added, backup.size - added.size)
     }
 
-    /** A lens is what it is set up to do: everything but its name and whether it is switched on. */
-    private fun lensIdentity(lens: LensProfile) = lens.copy(name = "", enabled = true)
+    /** A lens is what it is set up to do: everything but its name, whether it is switched on and its place on the lens bar. */
+    private fun lensIdentity(lens: LensProfile) = lens.copy(name = "", enabled = true, ownButton = false)
 
     /**
      * A lens is the same when it is set up the same way, whatever it is called. One with the same name and

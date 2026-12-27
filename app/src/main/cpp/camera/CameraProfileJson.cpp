@@ -582,6 +582,7 @@ std::string serializeCameraProfile(const CameraProfile& profile) {
         if (i) out += ',';
         ObjectWriter lens;
         lens.text("id", r.lensId);
+        if (r.ownButton) lens.flag("ownButton", true);
         ObjectWriter camera;
         camera.text("id", r.cameraId);
         camera.text("physical", r.physicalCameraId);
@@ -970,6 +971,7 @@ std::optional<LensRoute> readLens(const Json& l, std::string* error) {
     };
     LensRoute r;
     r.lensId = l.str("id");
+    r.ownButton = l.flag("ownButton", false);
     const Json& camera = object(&l, "camera");
     r.cameraId = camera.str("id");
     r.physicalCameraId = camera.str("physical");

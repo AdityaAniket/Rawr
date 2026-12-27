@@ -1217,6 +1217,8 @@
  "Shoulder: shape of the highlight roll-off into white. Higher makes the highlights compress more abruptly.": "Omuz: parlak alanların beyaza geçiş şekli. Yüksek değer parlak alanları daha keskin sıkıştırır.",
  "Show the DCP profile shortcut beside the lens selector on the capture screen.": "Çekim ekranında lens seçicinin yanında DCP profil kısayolunu göster.",
  "Shown on the capture screen": "Çekim ekranında gösterilir",
+ "Own button in the lens bar": "Lens çubuğunda kendi düğmesi",
+ "When the bar groups the lenses, this one leaves its group and gets a button of its own beside it": "Çubuk lensleri gruplayınca bu lens grubundan çıkar ve yanında kendi düğmesi olur",
  "Shutter": "Enstantane",
  "Shutter / ISO Balance": "Enstantane / ISO Dengesi",
  "Shutter 1 stop faster, double the ISO": "Enstantane 1 durak daha hızlı, iki kat ISO",
