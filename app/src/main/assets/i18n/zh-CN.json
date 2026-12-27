@@ -723,6 +723,7 @@
  "Experimental": "实验性",
  "Experimental RAW preview ingress. This can render corrupted RAW on unsupported camera/driver combinations.": "实验性 RAW 预览入口。在不支持的相机/驱动组合上可能渲染出损坏的 RAW。",
  "Experimental. On full-resolution quad lenses, merges the frames as the sensor gives them instead of remosaicing each to Bayer first: more colour detail and faster processing, but moving parts can show colour speckle. Applies the per-position correction itself. Best with 12 or more frames. Other lenses are unaffected.": "实验性。在全分辨率 quad 镜头上，按传感器给出的原始形式合成帧，而不是先把每帧重新马赛克为 Bayer：色彩细节更多、处理更快，但运动部分可能出现彩色斑点。会自行应用逐位置校正。最好用 12 帧或更多。其他镜头不受影响。",
+ "Bracket": "包围",
  "Experimental. Takes nine shorter and longer exposures after the shutter: highlights up to 4 stops above white and cleaner shadows. Needs Rawr AE, on lenses that merge viewfinder frames.": "实验性功能。按下快门后拍摄九张更短和更长的曝光：高光可高出白点 4 档，阴影更干净。需要 Rawr AE，适用于合并取景器帧的镜头。",
  "Explain": "说明",
  "Export": "导出",
