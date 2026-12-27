@@ -55,7 +55,7 @@
 
 Everything the fork adds, kept here also once Ed has taken it into Rawr: those items say *(Already in
 Rawr: Ed's #N)*, with the pull request it came in. Entry by entry, with how each was checked:
-[CHANGELOG.md](CHANGELOG.md). Synced with Ed's main up to #242 (23 Dec 2026; his #243, Rexture bracketing, is not in yet; his capture elements UI, #188 and #193, is the Original layout; his #209-#213 took in this fork's own changes, and his #225 is MEM in his screen, built on this fork's). Where each feature lives in the code,
+[CHANGELOG.md](CHANGELOG.md). Synced with Ed's main up to #243 (23 Dec 2026; his capture elements UI, #188 and #193, is the Original layout; his #209-#213 took in this fork's own changes, and his #225 is MEM in his screen, built on this fork's). Where each feature lives in the code,
 its commits and whether it is generic or 17U-only: [Porting notes](#porting-notes-for-ed-and-other-forks).
 
 **Photo: 50 and 200 MP**
@@ -87,6 +87,8 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   exposed darker so bright areas do not clip, brightened back, plus frames right after the shutter (brighter ones for
   the shadows, a darker one for the highlights; hold still until the tick). It runs on its own copy of the merge code
   and shaders, so Ed's HDR+ Quality and Rexture are unchanged, and `-Prawr.hdrb=false` builds without it.
+- **Bracket for Rexture on the 17 Ultra's sensor** (Ed's #243; Settings > Photo > Capture > Multiframe): the JPEG gets
+  the sensor's own colour order. Without it, Bracket photos came out with doubled lines unless Rexture Native RGB was on.
 - **Photo aspect ratios:** 3:2 (35 mm), 5:4, 1:1, 16:9, 2.39:1 Scope and XPan 65:24, from the picker in
   the top bar. The JPEG and its gain map are cropped, the DNG stays full; 3:2 and 16:9 fill the screen width
   in the viewfinder, like 16:9 video. *(Already in Rawr: Ed's #201.)*
