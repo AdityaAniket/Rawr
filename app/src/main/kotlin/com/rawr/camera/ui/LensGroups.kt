@@ -288,15 +288,16 @@ internal fun LensGroupSelector(
     val rowScroll = rememberScrollState()
     // With more buttons than fit, each gets narrower (down to 44 dp), so the row stays whole and the
     // drag still opens the zoom dial.
-    val rowGaps = 6 * (visibleIds.size - 1).coerceAtLeast(0)
-    val fitWidth = if (ownButtons && visibleIds.isNotEmpty() && !PanelPlace.sideways)
-        ((maxWidthDp - rowGaps) / visibleIds.size - 1).coerceAtLeast(44).dp else null
+    val narrow = ownButtons && visibleIds.isNotEmpty() && !PanelPlace.sideways &&
+        visibleIds.size * (60 * state.lensBarSize.scale + 6) > maxWidthDp
+    val rowGap = if (narrow || DockLayout.on && PanelPlace.sideways) 2 else 6
+    val fitWidth = if (narrow) ((maxWidthDp - rowGap * (visibleIds.size - 1)) / visibleIds.size - 1).coerceAtLeast(44).dp else null
     Row(
         // Scrolls sideways only when the groups don't fit (rare once variants are grouped).
         modifier.then(if (DockLayout.on) Modifier.dockTrack() else Modifier)
             .zoomDialDrag((enabled && rowScroll.maxValue == 0 || ZoomDialState.dragging) && !DockLayout.editing) { haptics.detent() }
             .horizontalScroll(rowScroll),
-        horizontalArrangement = Arrangement.spacedBy(if (DockLayout.on && PanelPlace.sideways) 2.dp else 6.dp)
+        horizontalArrangement = Arrangement.spacedBy(rowGap.dp)
     ) {
         visibleIds.forEach { key ->
             androidx.compose.runtime.key(key) {
