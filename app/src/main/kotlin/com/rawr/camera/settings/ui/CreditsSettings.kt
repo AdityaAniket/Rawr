@@ -51,6 +51,7 @@ private val creditGroups = listOf(
             "Steve" to "HDR+ Bracketed (reworked), Dynamic Range Local, shutter sound rule, Voice Shutter, Watch Remote, the tele's aperture and focal length in EXIF, two camera fixes",
             "apos-fandango (Rawr X14U)" to "Grip USB reading, gyro stabilisation, AF-L hold, NIGHT, LONG, PANO and STAR TRAILS, the stacker and BRACKET's HDR merge, burst and bracketing, METER Spot, the Ultra HDR zoom fix",
             "the-marox" to "Xiaomi 15 support, Gyroflow gyro log, the video encoder prepared while framing",
+            "itzdfplayer (Denys K.)" to "The Xiaomi 15's lens profile",
             "mikebilly" to "The rebuilt gyro video stabilisation (PR #18), seamless lens switching and the zoom dial on the 17 Ultra (PR #21)",
             "Anton Tretiakov" to "LOFIC (specification and root module), the tele's optical zoom keys",
             "Alessio" to "23mm DCG4 lens profile for the 15 Ultra",
@@ -81,7 +82,7 @@ private val creditGroups = listOf(
             "柴芜" to "", "KavasCr" to "", "Psychofedex" to "", "iG0Lka" to "", "rayfon" to "", "dvrn.drmz" to "",
             "rifandaadam" to "", "NaveenRayala" to "", "Internet Explorer" to "", "Lynette" to "",
             "Aleksander Szymczak" to "", "Matt" to "", "Tom" to "", "Galițchi Cezar" to "", "Faisal Arnob" to "",
-            "itzdfplayer" to "", "Solarvors" to "", "Oleg I" to "", "QualityDoesMatter" to "",
+            "Solarvors" to "", "Oleg I" to "", "QualityDoesMatter" to "",
             "Pece" to ""
         )
     ),

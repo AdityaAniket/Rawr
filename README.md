@@ -6,7 +6,7 @@
 
 > **Rawr 17U - unofficial modified version of Rawr.**
 > Based on Rawr 0.5.2 by adityawarmanfw (GPL-3.0-only, see `NOTICE` and `LICENSE`), synced with its main
-> branch up to #242 (its capture elements UI, #188 and #193, is the Original layout):
+> branch up to #243 (its capture elements UI, #188 and #193, is the Original layout):
 > [github.com/adityawarmanfw/rawr](https://github.com/adityawarmanfw/rawr)
 >
 > Modified by Paulo Gonçalves ([@utalpt](https://github.com/utalpt)), November 2026. Not affiliated with
@@ -168,7 +168,8 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
 - **NIGHT > ASTRO** (in testing; from apos-fandango's Rawr X14U and this fork): from apos-fandango, his Astro stack (the
   frames aligned on the stars, the ground kept still), his dark-sky look (JPEG only) and his sky probe. From this fork:
   all three wired to ASTRO, the ISO read from the sky at the press, down to 50, and the 1x's measured light falloff
-  taken off the sky. On the 17U, under a full moon: 8 of 8 frames aligned, stars from 10.5 to 4.8 px long.
+  taken off the sky; the sky stays evenly dark also when it gets light at the horizon. On the 17U, under a full moon:
+  8 of 8 frames aligned, stars from 10.5 to 4.8 px long.
 - **NIGHT > STAR TRAILS** (in testing; from apos-fandango's Rawr X14U and this fork): from apos-fandango (release
   x14u-2026.12.19), the whole star trails engine and its session - 10 s frames added one by one to a running combine
   (brightness from every frame, colour from the frame where a star was brightest), frames put back in place by the
@@ -176,7 +177,8 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   (his night probe and trails plan). From this fork: the session on this fork's photo path; ISO from 800 in a dark
   sky down to 50 for a city sky, then shorter frames; TIME 10, 20, 30 min, 1 h or until stopped, with the run's real
   length shown (each frame takes about 1.8 s more to save); the trails building on the picture; the 1x at infinity;
-  OIS off for the run; the frames as DNGs in Documents/Rawr Night, out of the galleries. On the 17U, under street
+  OIS off for the run; a phone that sags or tilts little by little followed to the end; the frames as DNGs in
+  Documents/Rawr Night, out of the galleries. On the 17U, under street
   lights: 60 x 10 s with none rejected; the sky probe then picked ISO 80 (sky at 3% of white in the RAW, 35% at ISO
   800). A fine zigzag in the trails was seen once on the 17U and is not settled yet.
 - **LONG** (in testing; from apos-fandango's Rawr X14U: his CPU stacker, native/astro_stack, and his Smooth /
@@ -511,7 +513,7 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
 **Language**
 - The interface in **Portuguese, Spanish, French, German, Italian, Ukrainian and Polish** (machine-made),
   **Turkish** (by @agabey_42), **Bengali** (by @arcticstellar), **Simplified Chinese** (by
-  @CoconutOvO, PR #20; the texts newer than it filled in with AI) and **Russian** (machine-made, polished by
+  @CoconutOvO, PRs #20 and #24; the texts newer than it filled in with AI) and **Russian** (machine-made, polished by
   Vete71ROK on Telegram), following the phone or chosen in Settings >
   System > Language, with **Export / Import language file** (JSON, English as
   the key) to correct a translation or add a language without a new build. The list of texts is generated
@@ -631,6 +633,11 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   nothing by default for HEVC (`debug.rawr.video_encoder_prewarm=1` and `debug.rawr.gles_bridge=1` turn the
   prewarm and the bridge on); the APV encoder always uses the prewarm.
 - The 14 mm at 50 MP (RAW16 4080 wide) through the CPU upload, where the GPU paths gave a black viewfinder (#16).
+- The built-in lens profile, made by itzdfplayer (Denys K., Telegram): 12 lenses, with 23mm NIGHT, 59mm DSG and
+  118mm ISZ.
+- From this fork, for its tele: Optical + image stabilisation by itself whenever Stabilisation is on, as its optical
+  stabilisation keeps working when it is asked off (itzdfplayer's report); DNGs from RAW sizes with fewer rows than the
+  sensor, such as Tele DSG.
 
 **Xiaomi 15 Ultra**
 - A **23mm DCG4** lens in the built-in profile, without root: the main camera's DCG sensor mode (14-bit) at
