@@ -680,6 +680,10 @@ double TrailsStack::add(const std::uint16_t* frame) {
     // The ground's move from the first frame.
     double mTx = s.lastTx, mTy = s.lastTy, mK = s.lastK, mR = s.lastR;
     const double cxF = 0.5 * double(W), cyF = 0.5 * double(H);
+    // Rawr 17U fork (Paulo's run, Dec 27: the phone sagged by ~0.6 degrees): a phone that tilts moves the picture's edges
+    // more than its centre: a shift (tx, ty) at the centre is (tx, ty) + (tx * rx + ty * ry) * (rx, ry) / f^2 elsewhere.
+    // At 32 px that was up to 4 px off a plain shift, too much for the tiles to agree on (0.75 px). iff2 = 0: a plain shift.
+    const double iff2 = c.focalPx > 0 ? 1.0 / (double(c.focalPx) * double(c.focalPx)) : 0.0;
     if (c.align) {
         if (!s.refSet) {
             s.refSet = true;
@@ -737,7 +741,13 @@ double TrailsStack::add(const std::uint16_t* frame) {
             for (std::size_t ti = 0; ti < s.tilesQ.size(); ++ti) {
                 const Tile& t = s.tilesQ[ti];
                 float ox, oy;
-                if (!matchTile(s.refQ, Sq, s.W4, s.H4, t, 0, 0, 7, ox, oy)) continue;
+                // Rawr 17U fork: looked for around where the last move puts it. Around zero, a ground more than 28 px
+                // away from the first frame's was never found again.
+                const double lrx = 4.0 * (t.x + t.size / 2.0) - cxF, lry = 4.0 * (t.y + t.size / 2.0) - cyF;
+                const double tilt = (s.lastTx * lrx + s.lastTy * lry) * iff2;
+                const int px = int(std::lround(0.25 * (s.lastTx + (s.lastK + tilt) * lrx - s.lastR * lry)));
+                const int py = int(std::lround(0.25 * (s.lastTy + (s.lastK + tilt) * lry + s.lastR * lrx)));
+                if (!matchTile(s.refQ, Sq, s.W4, s.H4, t, px, py, 7, ox, oy)) continue;
                 // Refine at half resolution around the quarter estimate.
                 const Tile th{2 * t.x, 2 * t.y, 2 * t.size};
                 float hx, hy;
@@ -760,10 +770,19 @@ double TrailsStack::add(const std::uint16_t* frame) {
                 std::vector<float> fx, fy;
                 for (std::size_t i = 0; i < tx.size(); ++i)
                     if (!out[tid[i]]) {
-                        fx.push_back(float(tx[i]));
-                        fy.push_back(float(ty[i]));
+                        // Against the last move, at the centre (the tiles lie along an edge, where a tilt moves more).
+                        const double rx = qx[i] - cxF, ry = qy[i] - cyF;
+                        const double tilt = (s.lastTx * rx + s.lastTy * ry) * iff2;
+                        fx.push_back(float((tx[i] - (s.lastTx + (s.lastK + tilt) * rx - s.lastR * ry)) / (1.0 + rx * rx * iff2)));
+                        fy.push_back(float((ty[i] - (s.lastTy + (s.lastK + tilt) * ry + s.lastR * rx)) / (1.0 + ry * ry * iff2)));
                     }
-                double bx = median(fx), by = median(fy), k = 0, r = 0;
+                double bx = s.lastTx + median(fx), by = s.lastTy + median(fy), k = s.lastK, r = s.lastR;
+                // How far the fit is from tile i's offset.
+                auto miss = [&](std::size_t i, double& ex, double& ey) {
+                    const double rx = qx[i] - cxF, ry = qy[i] - cyF, z = k + (bx * rx + by * ry) * iff2;
+                    ex = bx + z * rx - r * ry - tx[i];
+                    ey = by + z * ry + r * rx - ty[i];
+                };
                 bool fitKR = false;  // the last pass measured zoom and roll (tiles spread wide enough)
                 std::vector<std::uint8_t> use(tx.size(), 0);
                 double minX = 1e30, maxX = -1e30, minY = 1e30, maxY = -1e30;
@@ -772,8 +791,8 @@ double TrailsStack::add(const std::uint16_t* frame) {
                     minX = minY = 1e30;
                     maxX = maxY = -1e30;
                     for (std::size_t i = 0; i < tx.size(); ++i) {
-                        const double rx = qx[i] - cxF, ry = qy[i] - cyF;
-                        const double ex = bx + k * rx - r * ry - tx[i], ey = by + k * ry + r * rx - ty[i];
+                        double ex, ey;
+                        miss(i, ex, ey);
                         use[i] = (!out[tid[i]] && std::fabs(ex) < 0.75 && std::fabs(ey) < 0.75) ? 1 : 0;
                         if (use[i]) {
                             ++agree;
@@ -790,7 +809,8 @@ double TrailsStack::add(const std::uint16_t* frame) {
                     for (std::size_t i = 0; i < tx.size(); ++i) {
                         if (!use[i]) continue;
                         const double rx = qx[i] - cxF, ry = qy[i] - cyF;
-                        const double rowx[4] = {1, 0, rx, -ry}, rowy[4] = {0, 1, ry, rx};
+                        const double rowx[4] = {1 + rx * rx * iff2, rx * ry * iff2, rx, -ry};
+                        const double rowy[4] = {rx * ry * iff2, 1 + ry * ry * iff2, ry, rx};
                         for (int a = 0; a < 4; ++a) {
                             for (int b = 0; b < 4; ++b) A[a][b] += rowx[a] * rowx[b] + rowy[a] * rowy[b];
                             A[a][4] += rowx[a] * tx[i] + rowy[a] * ty[i];
@@ -833,8 +853,8 @@ double TrailsStack::add(const std::uint16_t* frame) {
                 {
                     std::vector<std::uint8_t> ok(s.tilesQ.size(), 0);
                     for (std::size_t i = 0; i < tx.size(); ++i) {
-                        const double rx = qx[i] - cxF, ry = qy[i] - cyF;
-                        const double ex = bx + k * rx - r * ry - tx[i], ey = by + k * ry + r * rx - ty[i];
+                        double ex, ey;
+                        miss(i, ex, ey);
                         ok[tid[i]] = (std::fabs(ex) < 0.75 && std::fabs(ey) < 0.75) ? 1 : 0;
                     }
                     for (std::size_t ti = 0; ti < s.tilesQ.size(); ++ti)
@@ -875,20 +895,26 @@ double TrailsStack::add(const std::uint16_t* frame) {
                     const double rS = rollSteady ? rTarget : s.rollApplied + std::clamp(rTarget - s.rollApplied, -2e-5, 2e-5);
                     s.rollApplied = rS;
                     // The offset at the centre refitted with the smoothed zoom / roll (mean over the agreeing tiles).
-                    double sx = 0, sy = 0;
+                    double a00 = 0, a01 = 0, a11 = 0, b0 = 0, b1 = 0;
                     for (std::size_t i = 0; i < tx.size(); ++i)
                         if (use[i]) {
                             const double rx = qx[i] - cxF, ry = qy[i] - cyF;
-                            sx += tx[i] - (kS * rx - rS * ry);
-                            sy += ty[i] - (kS * ry + rS * rx);
+                            const double u = 1 + rx * rx * iff2, v = rx * ry * iff2, w = 1 + ry * ry * iff2;
+                            const double dx = tx[i] - (kS * rx - rS * ry), dy = ty[i] - (kS * ry + rS * rx);
+                            a00 += u * u + v * v;
+                            a01 += v * (u + w);
+                            a11 += v * v + w * w;
+                            b0 += u * dx + v * dy;
+                            b1 += v * dx + w * dy;
                         }
+                    const double det = a00 * a11 - a01 * a01;
                     // Dec 19: a strong fit (90% or more of the tiles in play agree) is taken as measured (a knock is
                     // followed at once). A weaker one (the user's frames 122-186: ~20 of 25, the offset jumping up to
                     // 1 px and back) goes through the median of the last 3 and is followed by a share that falls with
                     // the agreement, down to a fifth at 60% or fewer: a weak fit can't jump the trails, slow sag is
                     // still followed.
-                    s.measTx = sx / double(agree);
-                    s.measTy = sy / double(agree);
+                    s.measTx = (a11 * b0 - a01 * b1) / det;
+                    s.measTy = (a00 * b1 - a01 * b0) / det;
                     s.offHistX.push_back(s.measTx);
                     s.offHistY.push_back(s.measTy);
                     if (s.offHistX.size() > 3) {
@@ -898,7 +924,15 @@ double TrailsStack::add(const std::uint16_t* frame) {
                     // Agreement over the reference's tiles not sitting out, found or not (Dec 19: frame 124 of the
                     // user's run found 22 of 32, all agreeing on a 1.7 px jump the stars only partly showed).
                     const double frac = double(agree) / double(std::max<std::size_t>(s.tilesQ.size() - s.tilesOut, 1));
-                    const bool strong = frac >= 0.9 || s.offHistX.size() < 3;
+                    // Rawr 17U fork: also as measured when it goes on as the two before did (within 0.5 px): a phone that
+                    // sags moves by 2 px a frame, which a median of 3 followed by a share of it trails behind.
+                    bool steady = false;
+                    if (s.offHistX.size() == 3 && frac >= 0.5)
+                        steady = std::fabs(s.offHistX[2] - 2 * s.offHistX[1] + s.offHistX[0]) < 0.5 &&
+                                 std::fabs(s.offHistY[2] - 2 * s.offHistY[1] + s.offHistY[0]) < 0.5;
+                    // And when three quarters agree on a move of more than 1.2 px: more than the stray readings above.
+                    const bool jumped = frac >= 0.75 && std::hypot(s.measTx - s.lastTx, s.measTy - s.lastTy) > 1.2;
+                    const bool strong = frac >= 0.9 || steady || jumped || s.offHistX.size() < 3;
                     const double gain = strong ? 1.0 : std::clamp((frac - 0.6) / 0.3, 0.2, 1.0);
                     const double tX = strong ? s.measTx : med(s.offHistX);
                     const double tY = strong ? s.measTy : med(s.offHistY);
@@ -931,8 +965,9 @@ double TrailsStack::add(const std::uint16_t* frame) {
     // The move at a full-resolution point.
     auto moveAt = [&](double x, double y, double& ox, double& oy) {
         const double rx = x - cxF, ry = y - cyF;
-        ox = x + mTx + mK * rx - mR * ry;
-        oy = y + mTy + mK * ry + mR * rx;
+        const double z = mK + (mTx * rx + mTy * ry) * iff2;
+        ox = x + mTx + z * rx - mR * ry;
+        oy = y + mTy + z * ry + mR * rx;
     };
 
     // Left out: the ground's edges clearly softer than in the recent frames (the phone moved while this frame was

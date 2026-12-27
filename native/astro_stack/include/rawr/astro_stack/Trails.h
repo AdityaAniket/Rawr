@@ -61,6 +61,8 @@ struct TrailsConfig {
     float wbGains[4] = {1, 1, 1, 1};
     bool removeStreaks = true;      // light kept only where the neighbouring frames (turned with the sky) have it too
     bool trailSoften = true;        // trails' light softened by a 3 x 3 binomial (no false colour from the demosaic)
+    // Rawr 17U fork: the lens' focal length in CFA pixels, for a phone that tilts during the run (0 = only shift, zoom, roll).
+    float focalPx = 0;
     bool align = true;              // move frames back onto the first by the ground (when the view has enough of it)
     float smearRatio = 0.85f;       // ground edge energy below this share of the recent frames': left out (0 = keep all)
     std::uint32_t fillGaps = 10;    // left-out frames in a row rebuilt from their neighbours (0 = never)

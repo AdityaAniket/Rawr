@@ -50,9 +50,67 @@ double expectedPeak(const Star& s) {
     const double len = s.r * kOmega * kExposed;
     return s.flux / (std::sqrt(2 * M_PI) * kPsf * len) * std::erf(len / (2 * std::sqrt(2.0) * kPsf));
 }
+// Rawr 17U fork (Dec 27): a phone sagging in its stand. It tilts, so the picture's edges move more than its centre, and
+// it ends far from where it began. The ground (one end of the frame, as on a phone held upright) must stay followed.
+void sagging() {
+    constexpr double f = 700, total = 24;  // focal length and the centre's move at the end, px
+    constexpr int frames = 40, cell = 6;
+    std::mt19937 rng(5);
+    std::normal_distribution<double> nrm(0, 1);
+    std::uniform_real_distribution<double> u(0, 1);
+    constexpr int gw = int(W) / cell + 24, gh = int(H) / cell + 24;
+    std::vector<double> tex(std::size_t(gw) * gh);
+    for (double& t : tex) t = 40 + 160 * u(rng);
+    auto scene = [&](double x, double y) {
+        if (x < 0.62 * W) return 25.0;  // the sky
+        const double cx = std::clamp(x / cell + 8, 0.0, gw - 2.0), cy = std::clamp(y / cell + 8, 0.0, gh - 2.0);
+        const int ix = int(cx), iy = int(cy);
+        const double ax = cx - ix, ay = cy - iy;
+        const auto t = [&](int a, int b) { return tex[std::size_t(b) * gw + std::size_t(a)]; };
+        return (1 - ay) * ((1 - ax) * t(ix, iy) + ax * t(ix + 1, iy)) + ay * ((1 - ax) * t(ix, iy + 1) + ax * t(ix + 1, iy + 1));
+    };
+    for (const bool tilt : {false, true}) {
+        TrailsConfig cfg;
+        cfg.width = W;
+        cfg.height = H;
+        for (float& b : cfg.black) b = kBlack;
+        cfg.white = kWhite;
+        cfg.focalPx = tilt ? float(f) : 0.0f;
+        TrailsStack stack(cfg);
+        std::vector<std::uint16_t> frame(std::size_t(W) * H);
+        double worst = 0;
+        std::uint32_t found = 0;
+        for (int i = 0; i < frames; ++i) {
+            const double move = total * (1 - std::exp(-i / 9.0));
+            for (std::uint32_t y = 0; y < H; ++y)
+                for (std::uint32_t x = 0; x < W; ++x) {
+                    // Where the first frame's point now at (x, y) was: the tilt undone (two steps are enough).
+                    double x0 = x, y0 = y;
+                    for (int k = 0; k < 4; ++k) {
+                        const double rx = x0 - 0.5 * W, ry = y0 - 0.5 * H;
+                        x0 = x - move * (1 + rx * rx / (f * f));
+                        y0 = y - move * rx * ry / (f * f);
+                    }
+                    double v = scene(x0, y0);
+                    v += nrm(rng) * std::sqrt(9.0 + v * 0.3);
+                    frame[std::size_t(y) * W + x] = std::uint16_t(std::lround(std::clamp(kBlack + v, 0.0, double(kWhite))));
+                }
+            stack.add(frame.data());
+            const auto& l = stack.lastFrame();
+            found += l.shiftFound ? 1 : 0;
+            worst = std::max(worst, std::hypot(double(l.dx) - move, double(l.dy)));
+        }
+        std::printf("sagging, tilt %s: ground found in %u of %d, worst centre error %.2f px\n", tilt ? "on" : "off", found, frames, worst);
+        if (tilt) {
+            check(found == frames, "a sagging phone's ground is followed in every frame");
+            check(worst < 1.2, "its move is followed within 1.2 px");
+        }
+    }
+}
 }  // namespace
 
 int main() {
+    sagging();
     std::mt19937 rng(17);
     std::normal_distribution<double> nrm(0, 1);
     std::uniform_real_distribution<double> u(0, 1);

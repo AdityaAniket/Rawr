@@ -1,7 +1,9 @@
 // Rawr 17U fork: rebuilds a NIGHT STAR TRAILS photo from its frames (the DNGs in Documents/Rawr Night/TRAILS_<date>),
 // with the same combine the app uses (apos-fandango's TrailsStack, Rawr X14U) and the last frame's metadata. The result
 // is a DNG for Settings > Renderer. Usage: trails_rebuild OUT.dng FRAME.dng... (in order)
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
@@ -85,7 +87,13 @@ int main(int argc, char** argv) try {
                         double(cfg.black[0]), double(cfg.black[1]), double(cfg.black[2]), double(cfg.black[3]),
                         double(cfg.white), cfg.colorAt[0], cfg.colorAt[1], cfg.colorAt[2], cfg.colorAt[3],
                         double(cfg.wbGains[0]), double(cfg.wbGains[1]), double(cfg.wbGains[2]), double(cfg.wbGains[3]));
-            stack = std::make_unique<TrailsStack>(cfg);
+            // STAR TRAILS runs on the 1x lens, 23 mm (the reader does not give the DNG's own focal length).
+            cfg.focalPx = float(23.0 / std::hypot(36.0, 24.0) * std::hypot(double(w), double(h)));
+            std::printf("lens %.0f px\n", double(cfg.focalPx));
+            const bool verbose = std::getenv("TRAILS_LOG") != nullptr;
+            stack = std::make_unique<TrailsStack>(cfg, [verbose](const std::string& line) {
+                if (verbose) std::printf("  %s\n", line.c_str());
+            });
         }
         if (f->px.width != w || f->px.height != h) {
             std::printf("  skipped %s: another size\n", argv[i]);

@@ -88,6 +88,9 @@ bool TrailsSession::offer(const SingleFrameSnapshot& snapshot) {
         }
         cfg.white = md.effectiveWhiteLevel > 0 ? md.effectiveWhiteLevel : 1023.0f;
         cfg.outputScale = 1.0f;
+        // Rawr 17U fork: the lens' focal length in pixels, for a phone that tilts during the run (Trails.cpp).
+        if (md.focalLengthMm && *md.focalLengthMm > 0 && md.cameraContext->sensorPhysicalSizeMm[0] > 0)
+            cfg.focalPx = *md.focalLengthMm / md.cameraContext->sensorPhysicalSizeMm[0] * float(cfg.width);
         // Dec 18: the trail's brightness from every site, white balanced (the run's gains).
         for (int j = 0; j < 4; ++j) cfg.wbGains[j] = wb_[j] > 0 ? wb_[j] / std::max(1e-3f, 0.5f * (wb_[1] + wb_[2])) : 1.0f;
         // adb switches (Dec 18; default on): debug.rawr.trails_align 0 = frames not moved back onto the first by the
@@ -105,8 +108,8 @@ bool TrailsSession::offer(const SingleFrameSnapshot& snapshot) {
             if (__system_property_get("debug.rawr.trails_soft", v) > 0 && v[0] == '0') cfg.trailSoften = false;
             v[0] = '\0';
             if (__system_property_get("debug.rawr.trails_streaks", v) > 0 && v[0] == '0') cfg.removeStreaks = false;
-            TRAILS_LOG("TRAILS_CONFIG align=%d smear=%.2f fill=%u soften=%d streaks=%d wb=%.2f,%.2f,%.2f,%.2f",
-                       cfg.align ? 1 : 0, double(cfg.smearRatio), cfg.fillGaps, cfg.trailSoften ? 1 : 0,
+            TRAILS_LOG("TRAILS_CONFIG align=%d focalPx=%.0f smear=%.2f fill=%u soften=%d streaks=%d wb=%.2f,%.2f,%.2f,%.2f",
+                       cfg.align ? 1 : 0, double(cfg.focalPx), double(cfg.smearRatio), cfg.fillGaps, cfg.trailSoften ? 1 : 0,
                        cfg.removeStreaks ? 1 : 0, double(cfg.wbGains[0]),
                        double(cfg.wbGains[1]), double(cfg.wbGains[2]), double(cfg.wbGains[3]));
         }
