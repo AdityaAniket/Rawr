@@ -217,7 +217,8 @@ bool CameraRequestPipeline::prepareBracketRequest(CameraRequest* request, const 
     const uint8_t aeOff = ACAMERA_CONTROL_AE_MODE_OFF;
     // Bracket frames run at their own exposure but at least the preview
     // cadence, so the repeating stream keeps its timing around them.
-    const int64_t frameDuration = cameraBracketFrameDuration(control, e.exposureTimeNs);
+    const int64_t frameDuration =
+        std::max(cameraBracketFrameDuration(control, e.exposureTimeNs), e.minFrameDurationNs);
     if (request->setU8(ACAMERA_CONTROL_AE_MODE, 1, &aeOff) != ACAMERA_OK ||
         request->setI64(ACAMERA_SENSOR_EXPOSURE_TIME, 1, &e.exposureTimeNs) != ACAMERA_OK ||
         request->setI32(ACAMERA_SENSOR_SENSITIVITY, 1, &e.sensitivity) != ACAMERA_OK ||

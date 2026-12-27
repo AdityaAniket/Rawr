@@ -55,7 +55,8 @@ std::string buildParametersBlock(const MultiframeTuningView& tuning, const Multi
     } else if (tuning.mergeAlgorithm == 11u) {
         out << "- Merge: Long exposure, Smooth handheld (frames aligned to the middle one, then averaged)\n";
     } else if (tuning.mergeAlgorithm == 4u) {
-        out << "- Merge: Rexture (kernel-regression merge of the whole burst; base = best of the last 0.25 s)\n";
+        out << "- Merge: Rexture (kernel-regression merge of the whole burst; base = "
+            << (tuning.bracketed ? "last frame before the bracket" : "best of the last 0.25 s") << ")\n";
     } else if (tuning.mergeAlgorithm == 3u) {
         const auto f3 = [](float v) {
             std::ostringstream s;
@@ -100,11 +101,45 @@ std::string buildParametersBlock(const MultiframeTuningView& tuning, const Multi
     return out.str();
 }
 
+std::string formatBracketSection(const BracketView& bracket) {
+    if (bracket.frames.empty()) return {};
+    const auto merged = std::count_if(bracket.frames.begin(), bracket.frames.end(),
+                                      [](const BracketFrameView& f) { return f.use != BracketFrameView::Use::Unused; });
+    std::ostringstream out;
+    out << std::fixed << "\nBracket:\n"
+        << "- Frames: " << bracket.normal << " normal + " << bracket.frames.size() << " bracket (" << bracket.planned
+        << " requested), " << merged << " bracket merged\n"
+        << "- Highlight headroom: +" << std::setprecision(1) << std::log2(std::max(bracket.headroom, 1.0f)) << " EV ("
+        << bracket.headroom << "x)\n"
+        << "- Kept in the DNG: +" << std::log2(std::max(bracket.dngHeadroom, 1.0f)) << " EV\n"
+        << "- Capture: " << std::setprecision(0) << bracket.captureMs << " ms from shutter to the last bracket frame\n";
+    for (const auto& f : bracket.frames) {
+        out << "  - " << std::showpos << std::setprecision(1) << f.ev << " EV" << std::noshowpos << ", ";
+        const double seconds = double(f.exposureTimeNs) * 1.0e-9;
+        if (seconds > 0.0 && seconds < 0.5)
+            out << "1/" << std::setprecision(0) << 1.0 / seconds << " s";
+        else
+            out << std::setprecision(2) << seconds << " s";
+        out << ", ISO " << f.sensitivity << ", at " << std::showpos << std::setprecision(0) << f.atMs << " ms"
+            << std::noshowpos << ", "
+            << (f.use == BracketFrameView::Use::Long    ? "merged (shadows)"
+                : f.use == BracketFrameView::Use::Short ? "merged (highlights)"
+                                                        : "not used")
+            << '\n';
+    }
+    return out.str();
+}
+
 std::string buildSharpnessSection(MultiframeBaseFrameMode mode, const std::vector<float>& scores,
                                   std::uint32_t referenceIndex, std::uint32_t frameCount, bool pressSelected,
-                                  bool pressWindowBase) {
+                                  bool pressWindowBase, bool bracketed) {
     std::ostringstream out;
     out << "\nBase Frame Selection:\n";
+    if (bracketed) {
+        out << "- Mode: last normal frame before the bracket\n"
+            << "- Reference: frame " << (referenceIndex + 1u) << " of " << frameCount << " normal\n";
+        return out.str();
+    }
     if (pressWindowBase) {
         out << "- Mode: sharpest just after the shutter press (full-size burst, first "
             << kFullSizeBaseWindowNs / 1'000'000 << " ms)\n"
@@ -155,7 +190,9 @@ std::string formatMultiframeTimings(const MultiframeStageTimings& stages, Multif
             out << "- Waiting for frame loads: " << ms1(stages.frameLoadWaitMs)
                 << " ms (merge blocked on frames from the journal; part of the wall time)\n";
     }
-    if (mode == MultiframeBaseFrameMode::Sharpest && stages.sharpnessMs > 0.0) {
+    if (stages.bracketed) {
+        out << "- Base selection: none (last frame before the bracket)\n";
+    } else if (mode == MultiframeBaseFrameMode::Sharpest && stages.sharpnessMs > 0.0) {
         out << "- Sharpness: " << ms1(stages.sharpnessMs) << " ms\n";
     } else if (stages.baseSelectMs > 0.0) {
         out << "- Base selection: " << ms1(stages.baseSelectMs) << " ms (press-time scoring of "

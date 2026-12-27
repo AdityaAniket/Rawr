@@ -20,6 +20,7 @@ layout(push_constant) uniform P {
     vec4 black;
     vec4 invRange;
     float clipThreshold;
+    layout(offset = 88) float valueScale;   // as in prepare_rgb.comp
 } p;
 #define LSC_BINDING 3
 #define LSC_ENABLED (p.lscWidth >= 2u && p.lscHeight >= 2u)
@@ -40,7 +41,7 @@ uint sensorClipForCell(ivec2 cell) {
 }
 
 float site(ivec2 q, int rgbChannel, out bool clipped) {
-    float v = imageLoad(mergedRgb, q)[rgbChannel];
+    float v = imageLoad(mergedRgb, q)[rgbChannel] * p.valueScale;
     bool invalid = isnan(v) || isinf(v);
     clipped = invalid || v >= .995;
     return invalid ? 0.0 : clamp(v, 0.0, 1.0);

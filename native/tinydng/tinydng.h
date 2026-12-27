@@ -425,6 +425,8 @@ typedef struct tinydng_raw_info {
   uint8_t has_default_scale;
   double baseline_exposure; /* SRATIONAL */
   uint8_t has_baseline_exposure;
+  double shadow_scale; /* RATIONAL (write only) */
+  uint8_t has_shadow_scale;
   double lens_info[4]; /* RATIONAL x4 */
   uint8_t has_lens_info;
   char *lens_make;

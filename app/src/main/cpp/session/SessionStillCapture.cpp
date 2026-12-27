@@ -240,10 +240,18 @@ void SessionEngine::setPersistentEngineEnabled(bool enabled) {
     capture_.multiframe().setPersistentEngineEnabled(enabled);
     LOGI("PERSISTENT_ENGINE enabled=%s", enabled ? "true" : "false");
 }
-uint32_t SessionEngine::prepareExperimentalMultiframe(uint32_t maxFrames, uint32_t longFrames, bool rextureLongFrame,
+uint32_t SessionEngine::preparedBracketFrameCount() {
+    std::lock_guard<std::mutex> lock(mu_);
+    return capture_.multiframe().preparedBracketFrameCount();
+}
+void SessionEngine::setRextureBracketEnabled(bool enabled) {
+    std::lock_guard<std::mutex> lock(mu_);
+    capture_.multiframe().setRextureBracketEnabled(enabled);
+}
+uint32_t SessionEngine::prepareExperimentalMultiframe(uint32_t maxFrames, uint32_t longFrames, bool bracket,
                                                      bool quadMerge) {
-    LOGI("MULTIFRAME_PREPARE maxFrames=%u longFrames=%u rextureLong=%d quad=%d", maxFrames, longFrames,
-         rextureLongFrame ? 1 : 0, quadMerge ? 1 : 0);
+    LOGI("MULTIFRAME_PREPARE maxFrames=%u longFrames=%u bracket=%d quad=%d", maxFrames, longFrames,
+         bracket ? 1 : 0, quadMerge ? 1 : 0);
     // Rawr 17U fork: how the shot is metered and what the look does to the scene, as the shutter is pressed. A full-size
     // burst takes seconds, and by its end the phone is often lowered (18:01:23, 50 MP: the photo lost its shadows).
     const auto pressedNote = exposureNoteNow();
@@ -284,8 +292,8 @@ uint32_t SessionEngine::prepareExperimentalMultiframe(uint32_t maxFrames, uint32
         }
         return prepareFullSizeBurst(cap, quadMerge);
     }
-    // Rawr 17U fork: HDR+ Bracketed (longFrames > 0) plans its own post-shutter frames; Rexture's long frames (Ed's
-    // #180, rextureLongFrame) are for Rexture only, so the two never meet.
+    // Rawr 17U fork: HDR+ Bracketed (longFrames > 0) plans its own post-shutter frames; Ed's Bracket (#243,
+    // bracket) is for Rexture only, so the two never meet.
     if (longFrames > 0u) {
         const auto* controller = cameraControls_.controller();
         const bool skipLong = controller && !controller->longFramesWorthwhile();
@@ -298,33 +306,122 @@ uint32_t SessionEngine::prepareExperimentalMultiframe(uint32_t maxFrames, uint32
     }
     const uint32_t limit = std::min<uint32_t>(maxFrames, capture::kMaxBurstFrames);
     auto* controller = cameraControls_.controller();
+    if (controller && bracket) {
+        if (pipelineCallbacks_.rawrAeEngaged()) return prepareLadderCapture(limit);
+        LOGW("LADDER_SKIP reason=rawr_ae_off");
+    }
+    std::lock_guard<std::mutex> lock(mu_);
+    return capture_.multiframe().prepareExperimentalMultiframeOnShutter(limit);
+}
+// Requests the ladder's frames (LadderPlan.h) with rawr AE held, and freezes the normal burst once they start to
+// arrive: the requests queue behind the frames already in flight, and the last of those is the reference, one frame
+// before the ladder. The ladder rides along with the normal burst and is merged with it (LadderMerge.h).
+uint32_t SessionEngine::prepareLadderCapture(uint32_t limit) {
+    using namespace std::chrono_literals;
+    auto* controller = cameraControls_.controller();
+    if (!controller) return 0u;
+    // AE well off its target: let it arrive first. Smaller errors shoot at once.
+    constexpr double kShootNowEv = 1.0;
+    const double pendingEv = pipelineCallbacks_.rawrAePendingEv();
+    const bool waited = std::abs(pendingEv) > kShootNowEv;
+    const auto pressed = std::chrono::steady_clock::now();
+    while (waited && !pipelineCallbacks_.rawrAeSettled() && std::chrono::steady_clock::now() - pressed < 500ms)
+        std::this_thread::sleep_for(20ms);
+    struct Hold {
+        SessionFrameCallbacks& callbacks;
+        ~Hold() { callbacks.setRawrAeHold(false); }
+    } hold{pipelineCallbacks_};
+    pipelineCallbacks_.setRawrAeHold(true);
+    // The last request needs a few frames to reach the ring.
+    if (waited) std::this_thread::sleep_for(150ms);
+    LOGI("LADDER_PRESS aePendingEv=%.2f waited=%d settled=%d waitMs=%.0f", pendingEv, waited ? 1 : 0,
+         pipelineCallbacks_.rawrAeSettled() ? 1 : 0,
+         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pressed).count());
+
     std::unique_lock<std::mutex> lock(mu_);
     bracketSkippedForPending_ = false;
     auto& multiframe = capture_.multiframe();
-    const uint32_t normalCount = multiframe.prepareExperimentalMultiframeOnShutter(limit);
-    if (normalCount < 2u || !rextureLongFrame || limit < 3u || !controller) return normalCount;
-    const auto base = multiframe.preparedReferenceMetadata();
-    if (!base || base->sensitivity <= 0 || base->exposureTimeNs <= 0) return normalCount;
-    const auto collector = multiframe.armRextureLongFrames(limit);
+    const auto base = multiframe.newestRingMetadata();
+    const auto freeSlots = multiframe.ladderFreeSlots(limit);
+    std::vector<capture::multiframe::LadderFrame> plan;
+    if (base) {
+        lock.unlock();
+        plan = controller->planLadderFrames(*base, freeSlots);
+        lock.lock();
+    }
+    const auto collector = multiframe.armLadderFrames(static_cast<std::uint32_t>(plan.size()));
+    if (!collector)
+        LOGW("LADDER_SKIP reason=%s freeSlots=%u",
+             freeSlots == 0u || !plan.empty() ? "ring" : "no_plan", freeSlots);
+    const auto requestId = collector ? collector->requestId() : 0u;
+    std::uint64_t firstLadderNs = 0;
+    std::chrono::steady_clock::time_point submitted{};
+    bool sent = false;
+    if (collector) {
+        lock.unlock();
+        try {
+            sent = controller->captureLadderFrames(requestId, plan);
+            submitted = std::chrono::steady_clock::now();
+            // A few frames in, so the normal frames ahead of them have all retired into the ring.
+            if (sent) firstLadderNs = collector->waitForArrivals(3u, submitted + 2000ms);
+        } catch (const std::exception& e) {
+            LOGW("LADDER_ACQUIRE_FAIL %s", e.what());
+        }
+        lock.lock();
+    }
+    std::uint32_t normalCount = multiframe.prepareExperimentalMultiframeOnShutter(limit, firstLadderNs);
+    if (waited && normalCount >= 2u) normalCount = multiframe.dropPreparedOffExposure(0.25);
     if (!collector) return normalCount;
-    const auto requestId = collector->requestId();
+    const auto normalTimes = multiframe.preparedTimestampsNs();
     lock.unlock();
     std::vector<capture::multiframe::FrozenBurst> frames;
     try {
-        if (controller->captureRextureLongFrames(requestId, *base, collector->expected())) {
-            // Up to two capped handheld exposures, plus preview requests already in flight.
-            frames = collector->take(std::chrono::steady_clock::now() + std::chrono::milliseconds(650));
-        }
+        if (sent && normalCount >= 2u) frames = collector->takeUntilIdle(submitted + 3000ms, 500ms);
     } catch (const std::exception& e) {
-        LOGW("MULTIFRAME_REXTURE_LONG_FRAME_ACQUIRE_FAIL %s", e.what());
+        LOGW("LADDER_ACQUIRE_FAIL %s", e.what());
     }
+    controller->endLadderCapture();
+    // Timing against the reference (the newest normal frame): did the queued frames arrive, and how far is the ladder?
+    const std::uint64_t referenceNs = normalTimes.empty() ? 0u : normalTimes.back();
+    const auto sinceReferenceMs = [&](std::uint64_t timestampNs) {
+        return (double(timestampNs) - double(referenceNs)) * 1.0e-6;
+    };
+    if (referenceNs != 0u && base) {
+        std::string gaps;
+        for (std::size_t i = normalTimes.size() > 10u ? normalTimes.size() - 10u : 1u; i < normalTimes.size(); ++i) {
+            char text[16];
+            std::snprintf(text, sizeof(text), " %.0f", double(normalTimes[i] - normalTimes[i - 1u]) * 1.0e-6);
+            gaps += text;
+        }
+        LOGI("LADDER_TIMING referenceAfterPressFrameMs=%.1f firstLadderMs=%.1f lastNormalGapsMs=%s",
+             -sinceReferenceMs(base->timestampNs), firstLadderNs ? sinceReferenceMs(firstLadderNs) : std::nan(""),
+             gaps.c_str());
+    }
+    // What each delivered frame reports against what was asked, in the request's ISO. A mismatch stays in the dump.
+    const double perRequest = controller->rawrAeContext().reportedPerRequest;
+    for (std::size_t i = 0; i < frames.size(); ++i) {
+        if (frames[i].metadata.empty()) continue;
+        const auto& m = frames[i].metadata.front();
+        const double iso = double(m.sensitivity) / (perRequest > 0.0 ? perRequest : 1.0);
+        const auto wantedNs = m.requestedExposureTimeNs.value_or(0);
+        const auto wantedIso = m.requestedSensitivity.value_or(0);
+        const double errorEv = wantedNs > 0 && wantedIso > 0 && m.exposureTimeNs > 0 && iso > 0.0
+                                   ? std::log2(double(m.exposureTimeNs) * iso / (double(wantedNs) * double(wantedIso)))
+                                   : std::nan("");
+        LOGI("LADDER_FRAME i=%zu atMs=%.1f requestedNs=%lld requestedIso=%d reportedNs=%lld reportedIso=%.0f "
+             "errorEv=%.2f match=%d",
+             i, frames[i].refs.empty() ? std::nan("") : sinceReferenceMs(frames[i].refs.front().timestampNs),
+             static_cast<long long>(wantedNs), wantedIso, static_cast<long long>(m.exposureTimeNs), iso, errorEv,
+             std::abs(errorEv) <= 0.1 ? 1 : 0);
+    }
+    const double captureMs =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pressed).count();
     lock.lock();
     multiframe.abandonBracket(requestId);
-    std::uint32_t appended = 0;
-    for (auto& frame : frames)
-        if (multiframe.appendRextureLongFrame(std::move(frame), limit)) ++appended;
-    LOGI("MULTIFRAME_REXTURE_LONG_FRAME_RESULT request=%llu expected=%u received=%zu accepted=%u",
-         static_cast<unsigned long long>(requestId), collector->expected(), frames.size(), appended);
+    const auto received = frames.size();
+    const auto attached = multiframe.attachLadderFrames(std::move(frames), plan, captureMs);
+    LOGI("LADDER_RESULT request=%llu normal=%u planned=%zu received=%zu attached=%u",
+         static_cast<unsigned long long>(requestId), normalCount, plan.size(), received, attached);
     return multiframe.preparedFrameCount();
 }
 bool SessionEngine::stopLongExposureBurst() {

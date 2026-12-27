@@ -28,16 +28,6 @@ int main() {
     assert(linearExposure(requested) == 5'000'000.0 * 200.0);
     assert(linearExposure(FrameMetadataSnapshot{}) == 0.0);
     const auto base = frame(10'000'000, 100);
-    assert(usableRextureLongFrame(base, frame(40'000'000, 100)));
-    assert(usableRextureLongFrame(base, frame(14'142'136, 100)));
-    assert(!usableRextureLongFrame(base, frame(14'142'135, 100)));
-    assert(!usableRextureLongFrame(base, frame(40'000'000, 101)));
-    assert(!usableRextureLongFrame(base, frame(0, 100)));
-    assert(rextureLongFrameBudget(2, 30) == 0u);
-    assert(rextureLongFrameBudget(3, 30) == 1u);
-    assert(rextureLongFrameBudget(4, 30) == 2u);
-    assert(rextureLongFrameBudget(30, 1) == 1u);
-    assert(rextureLongFrameBudget(30, 0) == 0u);
     constexpr auto bracketTag = rawrcam::metadata::kFirstMultiframeBracketRequestId;
     static_assert(rawrcam::metadata::isMultiframeBracketRequest(bracketTag + 1u));
     static_assert(!rawrcam::metadata::isMultiframeBracketRequest(1u));

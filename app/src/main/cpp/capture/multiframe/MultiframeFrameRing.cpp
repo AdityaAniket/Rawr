@@ -119,17 +119,19 @@ std::optional<FrozenBurst> MultiframeFrameRing::freezeFrame(std::uint64_t frameI
     return out;
 }
 
-std::optional<FrozenBurst> MultiframeFrameRing::freeze(std::size_t maxFrames) {
+std::optional<FrozenBurst> MultiframeFrameRing::freeze(std::size_t maxFrames, std::uint64_t beforeNs) {
     if (!ring_) return std::nullopt;
     FrozenBurst out;
     const std::size_t requested = std::clamp<std::size_t>(maxFrames, 2u, 30u);
     // Over-fetch so tagged one-shot frames (HDR+ bracket dark frames, the DCG
     // ISO probe) can be dropped: they are not at the preview exposure.
-    out.snapshot = ring_->snapshot(requested + 8u);
+    // With a cutoff, the frames newer than it can outnumber any margin: take every ready frame.
+    out.snapshot = ring_->snapshot(beforeNs != 0u ? 0u : requested + 8u);
     out.refs = out.snapshot ? out.snapshot->refs() : std::vector<rawr::zsl_ring::RawImageRef>{};
     for (auto it = out.refs.begin(); it != out.refs.end();) {
         const auto meta = metadata_.find(it->frameId);
-        if (meta != metadata_.end() && meta->second.optimizedStillRequestId.value_or(0) != 0) {
+        if ((beforeNs != 0u && it->timestampNs >= beforeNs) ||
+            (meta != metadata_.end() && meta->second.optimizedStillRequestId.value_or(0) != 0)) {
             out.snapshot->release(it->frameId);
             it = out.refs.erase(it);
         } else {
@@ -142,8 +144,8 @@ std::optional<FrozenBurst> MultiframeFrameRing::freeze(std::size_t maxFrames) {
     }
     if (out.refs.size() < 2u) return std::nullopt;
     // Under sustained pressure use a fresh single frame, not an old pinned burst.
-    if (latestInputTimestampNs_ > out.refs.back().timestampNs &&
-        latestInputTimestampNs_ - out.refs.back().timestampNs > 250'000'000u)
+    const std::uint64_t newest = beforeNs != 0u ? beforeNs : latestInputTimestampNs_;
+    if (newest > out.refs.back().timestampNs && newest - out.refs.back().timestampNs > 250'000'000u)
         return std::nullopt;
     out.frames.reserve(out.refs.size());
     out.metadata.reserve(out.refs.size());
@@ -166,7 +168,8 @@ std::optional<FrozenBurst> MultiframeFrameRing::freeze(std::size_t maxFrames) {
         out.metadata.push_back(meta->second);
         out.colors.push_back(col->second);
     }
-    out.referenceIndex = static_cast<std::uint32_t>(out.frames.size() / 2u);
+    // With a cutoff the reference is the frame next to it, the one closest in time to what follows.
+    out.referenceIndex = static_cast<std::uint32_t>(beforeNs != 0u ? out.frames.size() - 1u : out.frames.size() / 2u);
     const auto referenceId = out.refs[out.referenceIndex].frameId;
     out.referenceMetadata = out.metadata[out.referenceIndex];
     out.referenceColor = color_.at(referenceId);

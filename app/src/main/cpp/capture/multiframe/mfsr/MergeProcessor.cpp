@@ -7,6 +7,7 @@
 #include "capture/multiframe/BracketExposure.h"
 #include "capture/multiframe/CpuAlignPolicy.h"
 #include "capture/multiframe/CpuFlowAligner.h"
+#include "capture/multiframe/LadderMerge.h"
 #include "capture/multiframe/MergeExposure.h"
 #include "capture/multiframe/MultiframeQueueHelpers.h"
 #include "diagnostics/logging/NativeLog.h"
@@ -72,16 +73,25 @@ rawr::raw_gpu_pipeline::BurstRunResult MergeProcessor::run(
     coordinator.setHotPixelConceal(longFrames);
     coordinator.setRextureFullDetailStep(tuning.rextureDetailRestore == 2u);
     std::optional<std::uint32_t> firstLongFrame;
-    const auto longCount = tuning.rextureLongFrameCount;
-    if (tuning.mergeAlgorithm == kMergeAlgorithmRexture && longCount > 0u && longCount <= kMaxRextureLongFrames &&
-        burst.frames.size() == burst.metadata.size() && burst.frames.size() >= longCount + 2u) {
-        const auto normalCount = burst.frames.size() - longCount;
-        if (burst.referenceIndex < normalCount &&
-            std::all_of(burst.metadata.begin() + normalCount, burst.metadata.end(), [&](const auto& longer) {
-                return usableRextureLongFrame(burst.metadata[burst.referenceIndex], longer);
-            }))
-            firstLongFrame = static_cast<std::uint32_t>(normalCount);
+    // Bracketed capture: the ladder frames follow the normal ones. Whole frames only (not strips or quad).
+    std::optional<LadderMergeFrames> ladder;
+    if (algorithm == rawr::raw_gpu_pipeline::MergeAlgorithm::Rexture && !burst.loadFrame && !burst.quadMerge)
+        ladder = ladderMergeFrames(burst);
+    burst.ladderHeadroom = 1.0f;
+    if (ladder) {
+        firstLongFrame = ladder->firstLong;
+        coordinator.setRextureLadder(ladder->firstShort);
+        const auto total = static_cast<std::uint32_t>(ladder->frames.size());
+        const auto firstShort = ladder->firstShort.value_or(total);
+        LOGI("MULTIFRAME_LADDER normal=%zu long=%u short=%u headroom=%.2f", burst.frames.size(),
+             ladder->firstLong ? firstShort - *ladder->firstLong : 0u, total - firstShort, ladder->headroom);
+    } else if (burst.ladder) {
+        LOGW("MULTIFRAME_LADDER unused: merging the normal frames");
     }
+    struct ClearLadder {
+        rawr::raw_gpu_pipeline::AndroidBurstCoordinator& coordinator;
+        ~ClearLadder() { coordinator.setRextureLadder({}); }
+    } clearLadder{coordinator};
     coordinator.setRextureShadowWeighting(firstLongFrame.has_value(), firstLongFrame);
     coordinator.initialize(context.physicalDevice(), context.device(), context.queueFamily(), mergeSubmit, width,
                            height, stageSink, mergeConfig, algorithm, hdrplusConfig);
@@ -107,6 +117,7 @@ rawr::raw_gpu_pipeline::BurstRunResult MergeProcessor::run(
         rawr::raw_gpu_pipeline::AndroidBurstCoordinator& coordinator;
         ~ClearExternalFlow() { coordinator.setExternalFlow({}, {}); }
     } clearExternalFlow{coordinator};
+    if (ladder) burst.cpuFlow.reset();  // the ladder frames are not in its frame list
     const std::shared_ptr<CpuFlowAligner> cpuFlow = burst.cpuFlow;
     if (cpuFlow && algorithm == rawr::raw_gpu_pipeline::MergeAlgorithm::Rexture && !burst.loadFrame)
         coordinator.setExternalFlow([cpuFlow](float alpha, float beta) { cpuFlow->begin(alpha, beta); },
@@ -116,19 +127,24 @@ rawr::raw_gpu_pipeline::BurstRunResult MergeProcessor::run(
     else
         coordinator.setExternalFlow({}, {});
     auto result = coordinator.run(
-        burst.frames, burst.referenceIndex,
+        ladder ? ladder->frames : burst.frames, burst.referenceIndex,
         [&burst, dumpRzslRequested](std::uint32_t index) {
             if (!dumpRzslRequested && burst.snapshot && index < burst.frames.size() && index != burst.referenceIndex &&
                 (!burst.pinsMayRelease || burst.pinsMayRelease())) {
                 burst.snapshot->release(burst.frames[index].raw.ref.frameId);
             }
             // Journal-backed: the companion's image goes once merged.
-            if (burst.releaseFrame && index != burst.referenceIndex) burst.releaseFrame(index);
+            if (burst.releaseFrame && index != burst.referenceIndex && index < burst.frames.size())
+                burst.releaseFrame(index);
         },
         burst.loadFrame ? rawr::raw_gpu_pipeline::AndroidBurstCoordinator::FrameLoad(
                               [&burst](std::uint32_t index) { burst.loadFrame(index); })
                         : rawr::raw_gpu_pipeline::AndroidBurstCoordinator::FrameLoad{},
         burst.snapshot != nullptr);
+    if (ladder) {
+        burst.ladderHeadroom = ladder->headroom;
+        burst.ladder->used = ladder->used;
+    }
 
     if (longFrames) {
         LOGI("MULTIFRAME_HOT_PIXELS concealed=%u meanListed=%u meanMs=%.1f frames=%zu exposureNs=%lld",

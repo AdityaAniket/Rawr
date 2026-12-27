@@ -41,6 +41,10 @@ internal fun isOutputGonePermanently(error: Throwable): Boolean {
     return false
 }
 
+/** Merged file name suffix: normal frames, plus the bracket frames captured with them. */
+internal fun multiframeSuffix(frames: Int, bracketFrames: Int): String =
+    if (bracketFrames > 0) "_MF${frames}_BKT$bracketFrames" else "_MF$frames"
+
 /** Kotlin/MediaStore owner for one shutter's base/merged DNGs and optional JPEG. */
 class StillOutputStore(
     private val context: Context,
@@ -92,6 +96,7 @@ class StillOutputStore(
         wallClockMillis: Long,
         jpegEnabled: Boolean,
         multiframeFrames: Int = 0,
+        bracketFrames: Int = 0,
         dngEnabled: Boolean = true,
         saveBaseDng: Boolean = true,
         filmFallback: Boolean = false,
@@ -103,7 +108,7 @@ class StillOutputStore(
         require(dngEnabled || jpegEnabled)
         val multiframe = multiframeFrames >= 2
         val conditional = !dngEnabled && jpegEnabled && filmFallback
-        val suffix = if (multiframe) "_MF$multiframeFrames" else ""
+        val suffix = if (multiframe) multiframeSuffix(multiframeFrames, bracketFrames) else ""
         val opened = mutableListOf<PreparedFile>()
         fun target(name: String, mime: String): PreparedFile =
             checkNotNull(prepareFile(name, mime, destination)).also { opened.add(it) }

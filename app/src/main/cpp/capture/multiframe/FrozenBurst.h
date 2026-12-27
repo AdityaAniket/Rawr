@@ -7,6 +7,7 @@
 #include <memory>
 #include <vector>
 
+#include "capture/multiframe/LadderPlan.h"
 #include "color/FrameColorTransform.h"
 #include "metadata/FrameMetadataSnapshot.h"
 namespace rawrcam::capture::persistence {
@@ -15,7 +16,21 @@ class AcquiredRawJournal;
 namespace rawrcam::capture::multiframe {
 class BracketCollector;
 class CpuFlowAligner;
+// A bracketed capture's off-exposure frames (LadderPlan.h): in the raw dump when one is asked for, and merged after the
+// normal frames (LadderMerge.h). The journal does not hold them: a recovered capture merges the normal frames only.
+struct LadderFrames {
+    std::vector<std::unique_ptr<rawr::zsl_ring::RawImageRing::Snapshot>> pins;
+    std::vector<rawr::raw_gpu_pipeline::BurstFrame> frames;
+    std::vector<rawrcam::metadata::FrameMetadataSnapshot> metadata;
+    std::vector<LadderFrame> plan;  // what was requested
+    double captureMs = 0.0;         // shutter press to the bracket collected
+    enum class Use : std::uint8_t { Unused, Long, Short };
+    std::vector<Use> used;          // per frame, set by the merge
+};
 struct FrozenBurst {
+    std::shared_ptr<LadderFrames> ladder;
+    // Set by the merge: its output holds values up to this multiple of the normal white (1: an ordinary merge).
+    float ladderHeadroom = 1.0f;
     // Live Rexture bursts (TRIAL): alignment on the CPU from the journal's frame copies; unset = all on the GPU.
     std::shared_ptr<CpuFlowAligner> cpuFlow;
     int cpuAlignedFrames = -1, gpuAlignedFrames = 0;  // set by the merge when cpuFlow was used
@@ -63,8 +78,6 @@ struct FrozenBurst {
     // press scoring keeps it (MfsrCaptureService), and the frames without the flash are left out of the merge as
     // not matching it.
     std::uint64_t anchorTimestampNs = 0;
-    // Live ZSL capture only: this many trailing frames were collected after the shutter and cannot be the base.
-    std::uint32_t rextureLongFrameCount = 0;
     // Full-size bursts start after the shutter press (a separate photo session can take ~0.6 s to open), so the
     // base is the sharpest of their first frames (FullSizeBaseFrame.h): the closest to the press without trusting
     // the first one, which the press can shake. The middle one would land the moment about half a burst later.

@@ -23,6 +23,21 @@
 
 namespace rawrcam::develop::rendered {
 namespace {
+// The render exposure the Inpaint Opposed SDR tap compresses against.
+float highlightToneGain(const RenderedStillContext& rendered) {
+    // Film ignores tonemap render exposure; mirror its folded EV.
+    return rendered.filmEnabled
+               ? std::exp2(rawrcam::color::filmExposureEv(rendered.filmLook, rendered.tonemapParams.aePostGain,
+                                                          rendered.tonemapParams.exposureEV))
+               : std::max(rendered.tonemapParams.aePostGain, 1.0e-6f) * std::exp2(rendered.tonemapParams.exposureEV);
+}
+
+// A bracketed merge holds highlights far above white: compressed first and then pulled down again by the look's
+// local tone, a lamp would end darker than its surround. There the SDR tap is taken after the Dynamic Range stage.
+bool toneAfterDynamicRange(const RenderResources& resources, const RenderedStillContext& rendered) {
+    return rendered.highlightHeadroom > 1.0f && resources.lookEngine();
+}
+
 void recordPostDemosaic(RenderResources& resources, RenderCommandSession& commands,
                         const RenderedStillContext& rendered, VkImage sourceImage, VkImageView sourceView,
                         VkImage clipStateImage, VkImageView clipStateView) {
@@ -57,7 +72,8 @@ void recordPostDemosaic(RenderResources& resources, RenderCommandSession& comman
     // One submission per wavelet tile: the whole-frame denoise is
     // ~400 ms of GPU work and stalled the viewfinder as one submit.
     resources.postDemosaic().setDenoiseTileBoundary([&] { commands.submitAndRestart("denoise-tile"); });
-    resources.postDemosaic().setDeferColoroppTone(sdrToneTapUnused(rendered));
+    resources.postDemosaic().setDeferColoroppTone(sdrToneTapUnused(rendered) ||
+                                                   toneAfterDynamicRange(resources, rendered));
     try {
         resources.postDemosaic().record(
             commands.command(), sourceImage, sourceView, clipStateImage, clipStateView, rendered.whiteBalanceRgb,
@@ -70,11 +86,7 @@ void recordPostDemosaic(RenderResources& resources, RenderCommandSession& comman
                 rendered.lensDistortionDenominator, rendered.lensOutputFocal, {0.0f, 0.0f}, 1.0f, rendered.lensMirror},
             commands.timingPool(), false, rendered.highlightReconstructionMethod, rendered.highlightThreshold,
             rendered.highlightCompression,
-            // Film ignores tonemap render exposure; mirror its folded EV.
-            rendered.filmEnabled
-                ? std::exp2(rawrcam::color::filmExposureEv(rendered.filmLook, rendered.tonemapParams.aePostGain,
-                                                         rendered.tonemapParams.exposureEV))
-                : std::max(rendered.tonemapParams.aePostGain, 1.0e-6f) * std::exp2(rendered.tonemapParams.exposureEV),
+            highlightToneGain(rendered),
             rendered.lensShading.view(), rendered.cfaPattern, denoiseRequest, {}, rendered.sensorToLinearSrgb.data());
     } catch (...) {
         resources.postDemosaic().setDenoiseTileBoundary({});
@@ -687,6 +699,9 @@ RenderedStillCompletion executeStillRender(RenderResources& resources, RenderCom
                 if (commands.timingPool())
                     vkCmdWriteTimestamp(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, commands.timingPool(), 12);
                 recordDynamicRange(resources, commands, rendered, emit);
+                if (toneAfterDynamicRange(resources, rendered) && !sdrToneTapUnused(rendered))
+                    resources.postDemosaic().recordDeferredColoroppTone(
+                        commands.command(), rendered.highlightCompression, highlightToneGain(rendered));
                 if (commands.timingPool())
                     vkCmdWriteTimestamp(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, commands.timingPool(), 13);
             } else

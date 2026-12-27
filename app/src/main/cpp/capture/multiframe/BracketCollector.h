@@ -74,6 +74,21 @@ class BracketCollector final {
         return std::move(frames_);
     }
 
+    // Waits until [count] frames (or all expected ones) arrived, the collector was abandoned or the deadline passed.
+    // Returns the earliest sensor timestamp among the arrived frames, 0 when there are none.
+    std::uint64_t waitForArrivals(std::size_t count, std::chrono::steady_clock::time_point deadline) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        const auto wanted = std::min<std::size_t>(count, expected_);
+        changed_.wait_until(lock, deadline, [&] { return closed_ || frames_.size() >= wanted; });
+        std::uint64_t earliest = 0;
+        for (const auto& frame : frames_) {
+            if (frame.refs.empty()) continue;
+            const std::uint64_t timestamp = frame.refs.front().timestampNs;
+            if (earliest == 0u || timestamp < earliest) earliest = timestamp;
+        }
+        return earliest;
+    }
+
     // Like take(), but once frames have started arriving it stops waiting when none comes for [idle]: a burst
     // that lost a frame ends shortly after its last one instead of at the deadline.
     std::vector<FrozenBurst> takeUntilIdle(std::chrono::steady_clock::time_point deadline,

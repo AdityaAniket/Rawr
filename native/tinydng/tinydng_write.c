@@ -36,6 +36,7 @@
 #define TD_WTAG_DEFAULT_CROP_ORIGIN 50719u
 #define TD_WTAG_DEFAULT_CROP_SIZE 50720u
 #define TD_WTAG_BASELINE_EXPOSURE 50730u
+#define TD_WTAG_SHADOW_SCALE 50739u
 #define TD_WTAG_DEFAULT_BLACK_RENDER 51110u
 #define TD_WTAG_CAMERA_SERIAL_NUMBER 50735u
 #define TD_WTAG_LENS_INFO 50736u
@@ -1877,6 +1878,9 @@ tinydng_status tinydng_writer_create(tinydng_context *ctx,
       if (raw->has_baseline_exposure) {
         td_add_srationals(&w->w, TD_WTAG_BASELINE_EXPOSURE,
                           &raw->baseline_exposure, 1);
+      }
+      if (raw->has_shadow_scale) {
+        td_add_rationals(&w->w, TD_WTAG_SHADOW_SCALE, &raw->shadow_scale, 1);
       }
       if (raw->calibration_illuminant1) {
         td_add_short(&w->w, TD_TAG_CALIBRATION_ILLUMINANT1,

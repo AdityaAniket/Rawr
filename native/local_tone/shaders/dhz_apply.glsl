@@ -15,6 +15,11 @@ vec3 dhzRecoverWith(vec3 I, float t, float invExposure, vec3 A) {
     return (I - a) * (1.0 / t) + a;
 }
 
+// A second image of the same scene that differs from the first by a per-pixel scale (the highlight-compressed SDR
+// copy): it takes the first's ratio O / I, which is its own recovery where the two agree. The first's airlight
+// offset applied to compressed highlights would drive them negative (black).
+vec3 dhzRecoverCompanion(vec3 I2, vec3 I, vec3 O) { return mix(I2, I2 * (O / I), greaterThan(abs(I), vec3(1e-6))); }
+
 // I: full-size pixel as stored; small: small-copy size; invExposure: stored -> estimate scale.
 vec3 dhzRecover(vec3 I, ivec2 q, uvec2 full, uvec2 small, float strength, float invExposure, vec3 A, float tmin,
                 out float t) {

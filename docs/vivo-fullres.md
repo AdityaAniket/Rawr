@@ -267,7 +267,7 @@ now 30. That is a software limit, not a claim that the HAL supports 30 queued
 
 The effective full-size burst count is the smallest of:
 
-- The multiframe count requested for the shot, including any requested long frames.
+- The multiframe count requested for the shot.
 - The lens's `captureBurst` ceiling, if nonzero.
 - The application's 30-frame limit.
 

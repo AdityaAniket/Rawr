@@ -165,10 +165,12 @@ class SessionEngine {
     void setPersistentEngineEnabled(bool enabled);
     // longFrames: HDR+ Bracketed post-shutter frames planned after these
     // maxFrames burst frames; frozen as burst frames when they would be skipped.
-    // rextureLongFrame: Rexture's post-shutter long frames (Ed's #180).
+    // bracket: Rexture's exposure bracket (Ed's #243, LadderPlan.h).
     // quadMerge (Ed's #214): Rexture merges a quad Photo CFA lens's full-size burst as quad (prepareFullSizeBurst).
-    uint32_t prepareExperimentalMultiframe(uint32_t maxFrames, uint32_t longFrames = 0u, bool rextureLongFrame = false,
+    uint32_t prepareExperimentalMultiframe(uint32_t maxFrames, uint32_t longFrames = 0u, bool bracket = false,
                                            bool quadMerge = false);
+    uint32_t preparedBracketFrameCount();
+    void setRextureBracketEnabled(bool enabled);
     // From apos-fandango's rawr-xiaomi14u (flash, Dec 5): 0 off, 1 auto, 2 on, 3 torch.
     void setFlashMode(int mode);
     // From apos-fandango's rawr-xiaomi14u (Night): ends a long-exposure burst now; the frames already in are merged.
@@ -492,6 +494,7 @@ class SessionEngine {
     // frames at that shutter, adopted as the prepared merge (0: none).
     std::mutex longBurstMu_;
     std::weak_ptr<rawrcam::capture::multiframe::BracketCollector> longBurstCollector_;
+    uint32_t prepareLadderCapture(uint32_t limit);
     uint32_t prepareLongExposureBurst(uint32_t maxFrames, int64_t exposureTimeNs);
     uint32_t prepareFlashBurst(uint32_t maxFrames);
     uint32_t adoptCollectedBurst(const std::shared_ptr<rawrcam::capture::multiframe::BracketCollector>& collector,

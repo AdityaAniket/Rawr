@@ -26,6 +26,7 @@ layout(push_constant) uniform Parameters {
     uint height;
     uint cfa;
     float codeScale;
+    float valueScale;
 }
 p;
 
@@ -63,7 +64,7 @@ void main() {
     float normalized = rgb[channelForSite(q)];
 #endif
     float range = max(1.0, p.whiteLevel - p.blackByPhase[phase]);
-    precise float code = fma(normalized, range, p.blackByPhase[phase]) * p.codeScale;
+    precise float code = fma(normalized * p.valueScale, range, p.blackByPhase[phase]) * p.codeScale;
     uint packed = uint(roundEven(clamp(code + tpdf(q), 0.0, 65535.0)));
     imageStore(projectedCfa, q, uvec4(packed, 0u, 0u, 0u));
 }

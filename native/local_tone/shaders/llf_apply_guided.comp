@@ -25,11 +25,11 @@ void main() {
     float dev = ab.x * G[i] + ab.y;
     float gain = exp2(dev + llfToe(G[i] + dev));
     vec4 px = imageLoad(target, q);
-    float tr;
-    imageStore(target, q, vec4(llfPixelT(px.rgb, q, tr) * gain, px.a));
-    if ((pc.flags & LLF_TARGET2) != 0u) {  // same gain; dehazed with the first target's transmission
+    vec3 o = llfPixel(px.rgb, q);
+    imageStore(target, q, vec4(o * gain, px.a));
+    if ((pc.flags & LLF_TARGET2) != 0u) {  // same gain and dehaze ratio as the first target
         vec4 p2 = imageLoad(target2, q);
-        vec3 rgb = pc.dhzStrength > 0.0 ? dhzRecoverWith(p2.rgb, tr, pc.luma.w, dhz.A.rgb) : p2.rgb;
+        vec3 rgb = pc.dhzStrength > 0.0 ? dhzRecoverCompanion(p2.rgb, px.rgb, o) : p2.rgb;
         imageStore(target2, q, vec4(rgb * gain, p2.a));
     }
     if ((pc.flags & LLF_DEBUG) != 0u) dbg[i] = gain;

@@ -57,6 +57,7 @@ struct RobustPc {
     std::int32_t debug;
     float gain;
     std::int32_t quad;
+    std::int32_t shortFrame;   // ladder shader only
 };
 bool isShadowCompanion(float gain) { return gain > 0.0f && gain < 1.0f / 1.05f; }
 
@@ -79,8 +80,10 @@ struct AccPc {
     std::int32_t fit;    // 1: add the companions' green samples to the detail fit sums
     std::int32_t shadowMask;
     float alpha, beta;
+    float longer0, longer1;  // ladder: gain of the next longer exposure of each frame
+    std::int32_t brightnessMask;  // ladder: frames with a brightness correction in rx_bright / rx_bright_b
 };
-static_assert(offsetof(AccPc, shadowMask) == 56 && sizeof(AccPc) == 68, "AccPc must match rx_accumulate's push block");
+static_assert(offsetof(AccPc, shadowMask) == 56 && sizeof(AccPc) == 80, "AccPc must match rx_accumulate's push block");
 struct FinalPc {
     float black[4];
     float white;
@@ -90,9 +93,17 @@ struct FinalPc {
     std::int32_t pad[3];                 // the shader's vec4 members start at 16-byte offsets
     float rcdBalance[4];
     std::int32_t mcfaY0, mcfaRows;       // rows held by the merged own-site CFA (rx_mcfa)
-    std::int32_t pad2[2];
+    float ladderClip;
+    std::int32_t pad2;
 };
 static_assert(offsetof(FinalPc, rcdBalance) == 64 && sizeof(FinalPc) <= 128, "FinalPc must match rx_finalize's push block");
+struct LadderPc {
+    float black[4];
+    float white;
+    std::int32_t w, h, cfa, op;
+    float gain;
+    std::int32_t longFrame;
+};
 struct FlagsPc {
     std::int32_t w, h;
 };
@@ -134,7 +145,7 @@ struct AxisPc {
 static_assert(sizeof(PreparePc) <= 128);
 }  // namespace
 
-ScratchLayout makeRextureScratchLayout(const MultiframeGeometry& g, bool debug, bool detail) {
+ScratchLayout makeRextureScratchLayout(const MultiframeGeometry& g, bool debug, bool detail, bool ladder) {
     ScratchLayout r{};
     r.geometry = g;
     auto img = [&](std::string n, Extent2D e, PixelStorage s, Lifetime l, std::string pool = {}, std::string placeAt = {}) {
@@ -168,7 +179,11 @@ ScratchLayout makeRextureScratchLayout(const MultiframeGeometry& g, bool debug, 
     // frame): A = (sum w x [rgb], sum_frames W^2 [r]), B = (sum w [rgb], ... [g]), C = (... [b]).
     img("rx_acc_a", g.output, PixelStorage::RGBA16Float, Lifetime::Output);
     img("rx_acc_b", g.output, PixelStorage::RG16Float, Lifetime::Output);
-    img("rx_acc_c", g.output, PixelStorage::RGBA16Float, Lifetime::Output);
+    // (a ladder's aligner borrows rx_acc_c's memory while the short frames are merged, when it holds nothing yet)
+    img("rx_acc_c", g.output, PixelStorage::RGBA16Float, Lifetime::Output, ladder ? "acc_c" : "");
+    // A ladder's short frames are merged first, into rx_acc_a while it is otherwise unused; only their mean colour, for what
+    // is at white, is kept (RGB9E5, rx_short_resolve).
+    if (ladder) img("rx_short", g.output, PixelStorage::R32Uint, Lifetime::Output);
     if (debug) {
         img("rx_dbg_ss2", g.output, PixelStorage::RGBA32Float, Lifetime::Output);
         img("rx_dbg_fin_out", g.output, PixelStorage::RGBA32Float, Lifetime::Output);  // (final rgb, neff)
@@ -192,6 +207,27 @@ ScratchLayout makeRextureScratchLayout(const MultiframeGeometry& g, bool debug, 
         img("rx_tiles_l" + std::to_string(l), tiles, PixelStorage::RGBA32Float, Lifetime::Burst);
         img("rx_flow_l" + std::to_string(l), tiles, PixelStorage::RG32Float, Lifetime::Companion);
         if (l == 3) img("rx_flow_l3_b", tiles, PixelStorage::RG32Float, Lifetime::Companion);  // second slot of a pair
+        if (l == 3 && ladder) {
+            img("rx_bright", tiles, PixelStorage::RG32Float, Lifetime::Companion);
+            img("rx_bright_b", tiles, PixelStorage::RG32Float, Lifetime::Companion);
+        }
+        if (l == 3 && ladder) {   // rx_ladder_align
+            // Live only while the short frames are merged, which is before the normal ones: in rx_acc_c's memory, one behind
+            // the other (recordShortResolve empties rx_acc_c again).
+            std::string at = "start:rx_acc_c";
+            const auto shortPhase = [&](const char* n, Extent2D e, PixelStorage s, Lifetime life) {
+                img(n, e, s, life, "acc_c", at);
+                at = std::string("end:") + n;
+            };
+            shortPhase("rx_ll_frame", g.guide, PixelStorage::RG16Float, Lifetime::Companion);
+            shortPhase("rx_ll_merged", g.guide, PixelStorage::RG16Float, Lifetime::Companion);
+            shortPhase("rx_ll_sum", g.guide, PixelStorage::RG32Float, Lifetime::Burst);
+            shortPhase("rx_ll_base", g.guide, PixelStorage::R16Float, Lifetime::Burst);
+            shortPhase("rx_ll_tile_a", tiles, PixelStorage::RGBA32Float, Lifetime::Companion);
+            shortPhase("rx_ll_tile_b", tiles, PixelStorage::RGBA32Float, Lifetime::Companion);
+            shortPhase("rx_ll_predict", tiles, PixelStorage::RG32Float, Lifetime::Burst);
+            shortPhase("rx_ll_blown", tiles, PixelStorage::R32Float, Lifetime::Burst);
+        }
         img("rx_bmcost_l" + std::to_string(l), tiles, PixelStorage::R32Float, Lifetime::Companion);
         if (debug) {
             img("rx_dbg_prior_l" + std::to_string(l), tiles, PixelStorage::RG32Float, Lifetime::Companion);
@@ -276,7 +312,8 @@ void RextureRecorder::recordPrepare(VkCommandBuffer c, bool base, VkImageView ra
     p.gain = base ? 1.0f : gain;
     ImageBinding raw{0, rawU16, VK_IMAGE_LAYOUT_GENERAL};
     // One workgroup per 16 x 16 guide positions (32 x 32 raw pixels).
-    executor_.record(c, config_.quad ? ShaderId::RxFramePrepQuad : ShaderId::RxFramePrep,
+    const auto prep = config_.quad ? ShaderId::RxFramePrepQuad : config_.ladder ? ShaderId::RxFramePrepLadder : ShaderId::RxFramePrep;
+    executor_.record(c, prep,
                      {{raw, ib(1, l3), ib(2, l2), ib(3, arena_.image(who + "mean")), ib(4, arena_.image(who + "var")),
                        ib(5, arena_.image("rx_base_tensor"))},
                       {}},
@@ -322,7 +359,7 @@ void RextureRecorder::recordBaseKernel(VkCommandBuffer c, bool debug) const {
     struct KernelPc {
         float alpha, beta;
     } kpc{config_.noiseAlpha, config_.noiseBeta};
-    executor_.record(c, ShaderId::RxKernelCov, {{ib(0, tmpB), ib(1, tensor), ib(2, cov), ib(3, arena_.image("rx_base_mean"))}, {}}, &kpc,
+    executor_.record(c, config_.ladder ? ShaderId::RxKernelCovLadder : ShaderId::RxKernelCov, {{ib(0, tmpB), ib(1, tensor), ib(2, cov), ib(3, arena_.image("rx_base_mean"))}, {}}, &kpc,
                      sizeof(kpc), gx, gy);
     computeWriteBarrier(c);
     if (mark_) mark_("cov");
@@ -468,10 +505,10 @@ void RextureRecorder::recordBurstClear(VkCommandBuffer c) const {
     VkClearColorValue zero{};
     vkCmdClearColorImage(c, arena_.image("rx_mot").image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &range);
     vkCmdClearColorImage(c, arena_.image("rx_support").image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &range);
-    for (const char* n : {"rx_acc_a", "rx_acc_b", "rx_acc_c", "rx_dbg_ss2", "rx_fit_acc", "rx_fit_acc2"}) {
+    for (const char* n : {"rx_acc_a", "rx_acc_b", "rx_acc_c", "rx_short", "rx_dbg_ss2", "rx_fit_acc", "rx_fit_acc2"}) {
         try {
             vkCmdClearColorImage(c, arena_.image(n).image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &range);
-        } catch (const std::out_of_range&) {  // debug-only image
+        } catch (const std::out_of_range&) {  // debug-only or ladder-only image
         }
     }
     VkMemoryBarrier b{};
@@ -485,10 +522,14 @@ void RextureRecorder::recordBurstClear(VkCommandBuffer c) const {
 // guide positions per robustness workgroup side; OT in rx_robust.comp
 constexpr std::uint32_t kRobustTile = 32;
 
-void RextureRecorder::recordRobustness(VkCommandBuffer c, bool debug, std::uint32_t slot, float gain, bool allowShadow) const {
+void RextureRecorder::recordRobustness(VkCommandBuffer c, bool debug, std::uint32_t slot, float gain, bool allowShadow,
+                                       bool shortFrame) const {
     const auto& er = arena_.image(slot == 1 ? "rx_er_b" : "rx_er");
-    const RobustPc p{config_.noiseAlpha, config_.noiseBeta, debug ? 1 : 0, gain, config_.quad ? 1 : 0};
-    const auto shader = config_.shadowWeighting && allowShadow && isShadowCompanion(gain) ? ShaderId::RxRobustShadow : ShaderId::RxRobust;
+    const RobustPc p{config_.noiseAlpha, config_.noiseBeta, debug ? 1 : 0, gain, config_.quad ? 1 : 0, shortFrame ? 1 : 0};
+    // A long frame of a ladder burst merges as any long frame does; only the short and normal ones take the ladder shaders.
+    const auto shader = config_.shadowWeighting && allowShadow && isShadowCompanion(gain) ? ShaderId::RxRobustShadow
+                        : config_.ladder ? ShaderId::RxRobustLadder
+                                         : ShaderId::RxRobust;
     const ArenaImage& dbgPre = debug ? arena_.image("rx_dbg_pre") : er;       // never written without debug
     const ArenaImage& dbgScale = debug ? arena_.image("rx_dbg_scale") : er;
     executor_.record(c, shader,
@@ -508,7 +549,8 @@ namespace {
 ImageBinding raw8(VkImageView v) { return {8, v, VK_IMAGE_LAYOUT_GENERAL}; }
 }  // namespace
 void RextureRecorder::recordAccumulate(VkCommandBuffer c, VkImageView rawU16, const MultiframeFrameParameters& f,
-                                       bool debug, float gain, bool allowShadow) const {
+                                       bool debug, float gain, bool allowShadow, float longerGain,
+                                       int brightnessMask, bool shortFrame) const {
     if (!rawU16) throw std::invalid_argument("rexture recorder: null RAW16 view");
     const auto& a = arena_.image("rx_acc_a");
     AccPc p{};
@@ -525,27 +567,106 @@ void RextureRecorder::recordAccumulate(VkCommandBuffer c, VkImageView rawU16, co
     p.shadowMask = config_.shadowWeighting && allowShadow && isShadowCompanion(gain) ? 1 : 0;
     p.alpha = config_.noiseAlpha;
     p.beta = config_.noiseBeta;
+    p.longer0 = p.longer1 = longerGain;
+    p.brightnessMask = brightnessMask;
     ImageBinding raw{0, rawU16, VK_IMAGE_LAYOUT_GENERAL};
     const ArenaImage& ss2 = debug ? arena_.image("rx_dbg_ss2") : a;   // never touched without debug
-    executor_.record(c, accumulationShader(debug, config_.detailRestore, f.normalization, p.shadowMask),
-                     {{raw, ib(1, arena_.image("rx_flow_l3")), ib(2, arena_.image("rx_er")), ib(3, arena_.image("rx_base_cov")),
-                       ib(4, a), ib(5, arena_.image("rx_acc_b")), ib(6, arena_.image("rx_acc_c")), ib(7, ss2),
-                       raw8(rawU16), ib(9, arena_.image("rx_flow_l3")), ib(10, arena_.image("rx_er")),
-                       ib(11, arena_.image("rx_fit_w")), ib(12, arena_.image("rx_fit_acc")), ib(13, arena_.image("rx_fit_w")),
-                       ib(14, arena_.image("rx_fit_acc2")), ib(15, arena_.image("rx_fit_bg"))},
-                      {}},
-                     &p, sizeof(p), divUp(a.extent.width, 16), divUp(a.extent.height, 16));
+    DispatchBindings bindings{{raw, ib(1, arena_.image("rx_flow_l3")), ib(2, arena_.image("rx_er")), ib(3, arena_.image("rx_base_cov")),
+                               ib(4, a), ib(5, arena_.image("rx_acc_b")), ib(6, arena_.image("rx_acc_c")), ib(7, ss2),
+                               raw8(rawU16), ib(9, arena_.image("rx_flow_l3")), ib(10, arena_.image("rx_er")),
+                               ib(11, arena_.image("rx_fit_w")), ib(12, arena_.image("rx_fit_acc")), ib(13, arena_.image("rx_fit_w")),
+                               ib(14, arena_.image("rx_fit_acc2")), ib(15, arena_.image("rx_fit_bg"))},
+                              {}};
+    // Only the short frames take the ladder variant; normal and long ones merge as always.
+    const bool ladder = config_.ladder && shortFrame;
+    if (ladder) {
+        bindings.images.push_back(ib(16, arena_.image("rx_bright")));
+        bindings.images.push_back(ib(17, arena_.image("rx_bright")));
+        bindings.images.push_back(ib(18, a));
+    }
+    executor_.record(c, ladder ? ShaderId::RxAccumulateLadder
+                               : accumulationShader(debug, config_.detailRestore, f.normalization, p.shadowMask),
+                     bindings, &p, sizeof(p), divUp(a.extent.width, 16), divUp(a.extent.height, 16));
     computeWriteBarrier(c);
     if (mark_) mark_("accumulate");
+}
+
+void RextureRecorder::recordShortResolve(VkCommandBuffer c) const {
+    const auto& a = arena_.image("rx_acc_a");
+    const std::int32_t unused = 0;
+    executor_.record(c, ShaderId::RxShortResolve, {{ib(0, a), ib(1, arena_.image("rx_short"))}, {}}, &unused, sizeof(unused),
+                     divUp(a.extent.width, 16), divUp(a.extent.height, 16));
+    VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                      VK_ACCESS_TRANSFER_WRITE_BIT};
+    vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &b, 0, nullptr, 0,
+                         nullptr);
+    VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VkClearColorValue zero{};
+    for (const char* n : {"rx_acc_a", "rx_acc_c"})
+        vkCmdClearColorImage(c, arena_.image(n).image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &range);
+    b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &b, 0, nullptr, 0,
+                         nullptr);
 }
 }  // namespace rawr::raw_gpu_pipeline
 
 namespace rawr::raw_gpu_pipeline {
+void RextureRecorder::recordLadderAlign(VkCommandBuffer c, VkImageView rawU16, const MultiframeFrameParameters& f,
+                                        VkImageView baseRawU16, const MultiframeFrameParameters& base, float gain,
+                                        bool longFrame, bool first) const {
+    if (!config_.ladder || !rawU16 || !baseRawU16) throw std::invalid_argument("rexture recorder: ladder align");
+    const auto& out = arena_.image("linear_output");
+    const auto& half = arena_.image("rx_ll_merged");
+    const auto& tiles = arena_.image("rx_ll_tile_a");
+    enum Op : std::int32_t { Frame, Merged, Blown, Seed, Match, Smooth, Sums, Off, Bright, Init, Add, Global, Scale, Refine };
+    const auto run = [&](Op op, std::uint32_t gx, std::uint32_t gy) {
+        const bool ofBase = op == Init || op == Blown;
+        const auto& norm = ofBase ? base.normalization : f.normalization;
+        LadderPc p{};
+        std::copy(norm.blackByPhase.begin(), norm.blackByPhase.end(), p.black);
+        p.white = norm.whiteLevel;
+        p.w = std::int32_t(out.extent.width);
+        p.h = std::int32_t(out.extent.height);
+        p.cfa = rawCfa();
+        p.op = op;
+        p.gain = gain;
+        p.longFrame = longFrame ? 1 : 0;
+        ImageBinding raw{0, ofBase ? baseRawU16 : rawU16, VK_IMAGE_LAYOUT_GENERAL};
+        executor_.record(c, ShaderId::RxLadderAlign,
+                         {{raw, ib(1, arena_.image("rx_ll_sum")), ib(2, arena_.image("rx_flow_l3")),
+                           ib(3, arena_.image("rx_bright")), ib(4, arena_.image("rx_ll_frame")), ib(5, half), ib(6, tiles),
+                           ib(7, arena_.image("rx_ll_tile_b")), ib(8, arena_.image("rx_ll_predict")),
+                           ib(9, arena_.image("rx_ll_blown")), ib(10, arena_.image("rx_ll_base"))},
+                          {}},
+                         &p, sizeof(p), gx, gy);
+        computeWriteBarrier(c);
+    };
+    const std::uint32_t hx = divUp(half.extent.width, 8), hy = divUp(half.extent.height, 8);
+    const std::uint32_t tx = divUp(tiles.extent.width, 8), ty = divUp(tiles.extent.height, 8);
+    if (first) run(Init, hx, hy);
+    run(Frame, hx, hy);
+    run(Merged, hx, hy);
+    if (first) run(Blown, tx, ty);
+    if (longFrame) run(Seed, tx, ty);
+    run(Match, tiles.extent.width, tiles.extent.height);
+    run(Global, 1, 1);
+    run(Smooth, tx, ty);
+    run(Sums, tiles.extent.width, tiles.extent.height);
+    run(Off, tx, ty);
+    if (longFrame) run(Scale, 1, 1);
+    run(Bright, tx, ty);
+    run(Refine, tiles.extent.width, tiles.extent.height);
+    run(Add, hx, hy);
+    if (mark_) mark_("ladder_align");
+}
+
 void RextureRecorder::recordFinalize(VkCommandBuffer c, VkImageView rawU16, const MultiframeFrameParameters& f,
                                      bool debug) const {
     recordFinalImage(c, rawU16, f, debug);
     recordGrainPass(c);
     recordRestoration(c, rawU16, f);
+    recordHighlightFill(c, rawU16, f);
 }
 
 void RextureRecorder::recordFinalImage(VkCommandBuffer c, VkImageView rawU16, const MultiframeFrameParameters& f,
@@ -615,14 +736,19 @@ void RextureRecorder::recordFinalImage(VkCommandBuffer c, VkImageView rawU16, co
         }
         p.row0 = r0;
         p.rcdPlanes = debug ? 0 : 1;
+        p.ladderClip = config_.ladder ? ladderClip_ : 0.0f;
         for (int i = 0; i < 3; ++i) p.rcdBalance[i] = config_.whiteBalance[i];
         p.rcdBalance[3] = 1.0f;
-        executor_.record(c, config_.quad ? ShaderId::RxFinalizeQuad : ShaderId::RxFinalize,
-                         {{raw, ib(1, arena_.image("rx_base_cov")), ib(2, accA), ib(3, arena_.image("rx_acc_b")), ib(4, accC),
-                           ib(5, arena_.image("rx_support")), ib(6, work), ib(7, out), ib(8, dbgOut), ib(9, dbgPre),
-                           ib(10, noiseGrid), ib(11, tiles), ib(12, arena_.image("rx_mcfa")),
-                           ImageBinding{13, bayerBase(rawU16), VK_IMAGE_LAYOUT_GENERAL}},
-                          {}},
+        DispatchBindings finalize{{raw, ib(1, arena_.image("rx_base_cov")), ib(2, accA), ib(3, arena_.image("rx_acc_b")), ib(4, accC),
+                                   ib(5, arena_.image("rx_support")), ib(6, work), ib(7, out), ib(8, dbgOut), ib(9, dbgPre),
+                                   ib(10, noiseGrid), ib(11, tiles), ib(12, arena_.image("rx_mcfa")),
+                                   ImageBinding{13, bayerBase(rawU16), VK_IMAGE_LAYOUT_GENERAL}},
+                                  {}};
+        if (config_.ladder) {
+            finalize.images.push_back(ib(14, arena_.image("rx_short")));
+        }
+        executor_.record(c, config_.quad ? ShaderId::RxFinalizeQuad : config_.ladder ? ShaderId::RxFinalizeLadder : ShaderId::RxFinalize,
+                         finalize,
                          &p, sizeof(p), divUp(std::uint32_t(w), 16), divUp(std::uint32_t(r1 - r0), 16));
         computeWriteBarrier(c);
         if (mark_) mark_("final");
@@ -665,7 +791,7 @@ void RextureRecorder::recordMovingRestore(VkCommandBuffer c, VkImageView rawU16,
     for (std::int32_t op = 0; op < 5; ++op) {
         p.op = op;
         const Extent2D grid = op < 3 ? ga.extent : out.extent;
-        executor_.record(c, ShaderId::RxMoving, b, &p, sizeof(p), divUp(grid.width, 16), divUp(grid.height, 16));
+        executor_.record(c, config_.ladder ? ShaderId::RxMovingLadder : ShaderId::RxMoving, b, &p, sizeof(p), divUp(grid.width, 16), divUp(grid.height, 16));
         computeWriteBarrier(c);
     }
 }
@@ -715,8 +841,9 @@ std::uint32_t RextureRecorder::finalImageMarks(std::uint32_t height, bool debug)
     return 1u + strips * 2u;  // flags, then RCD and final image for each strip
 }
 
-std::uint32_t RextureRecorder::finalizeMarks(std::uint32_t height, bool debug, bool detail, bool moving) noexcept {
-    return finalImageMarks(height, debug) + 1u + (detail ? 2u : 0u) + (moving ? 1u : 0u);
+std::uint32_t RextureRecorder::finalizeMarks(std::uint32_t height, bool debug, bool detail, bool moving,
+                                             bool ladder) noexcept {
+    return finalImageMarks(height, debug) + 1u + (detail ? 2u : 0u) + (moving ? 1u : 0u) + (ladder ? 1u : 0u);
 }
 
 void RextureRecorder::setStripRowsForTesting(std::uint32_t rows) noexcept {
@@ -748,7 +875,7 @@ void RextureRecorder::recordGrainPass(VkCommandBuffer c) const {
     const auto run = [&](std::int32_t op, std::int32_t level, std::uint32_t gx, std::uint32_t gy) {
         q.op = op;
         q.level = level;
-        executor_.record(c, ShaderId::RxEven, b, &q, sizeof(q), gx, gy);
+        executor_.record(c, config_.ladder ? ShaderId::RxEvenLadder : ShaderId::RxEven, b, &q, sizeof(q), gx, gy);
         computeWriteBarrier(c);
     };
     for (std::int32_t op = 0; op <= 4; ++op) run(op, 0, divUp(refA.extent.width, 16), divUp(refA.extent.height, 16));
@@ -756,6 +883,56 @@ void RextureRecorder::recordGrainPass(VkCommandBuffer c) const {
     for (std::int32_t l = 0; l <= 5; ++l) run(6, l, divUp(size(l + 1).width, 16), divUp(size(l + 1).height, 16));   // a_l
     for (std::int32_t l = 5; l >= 0; --l) run(7, l, divUp(size(l).width, 16), divUp(size(l).height, 16));   // R_l
     if (mark_) mark_("grain");
+}
+
+// The highlights the short frames could not measure (rx_highlight_fill.comp), in place on linear_output, after everything
+// else. rx_acc_a (the pyramid, levels side by side) and rx_acc_b (a distance map) are free by now.
+void RextureRecorder::recordHighlightFill(VkCommandBuffer c, VkImageView rawU16, const MultiframeFrameParameters& f) const {
+    if (!config_.ladder) return;
+    struct {
+        std::int32_t op, w, h, cfa;
+        float black[4];
+        std::int32_t srcAt[2], srcSize[2], dstAt[2], dstSize[2];
+        float white;
+    } q{};
+    const auto& out = arena_.image("linear_output");
+    const auto& atlas = arena_.image("rx_acc_a");
+    const std::int32_t w = std::int32_t(out.extent.width), h = std::int32_t(out.extent.height);
+    constexpr std::int32_t kLevels = 7;
+    std::int32_t size[kLevels + 1][2] = {{w, h}}, x[kLevels + 1] = {};
+    for (std::int32_t l = 1, at = 0; l <= kLevels; ++l) {
+        for (int i = 0; i < 2; ++i) size[l][i] = (size[l - 1][i] + 1) / 2;
+        x[l] = at;
+        at += size[l][0];
+        if (at > std::int32_t(atlas.extent.width) || size[1][1] > std::int32_t(atlas.extent.height))
+            throw std::invalid_argument("rexture recorder: image too small for the highlight fill pyramid");
+    }
+    q.w = w;
+    q.h = h;
+    q.cfa = bayerCfa();
+    std::copy(f.normalization.blackByPhase.begin(), f.normalization.blackByPhase.end(), q.black);
+    q.white = f.normalization.whiteLevel;
+    const DispatchBindings b{{ib(0, out), ib(1, arena_.image("rx_short")), ib(2, arena_.image("rx_acc_b")), ib(3, atlas),
+                              ImageBinding{4, bayerBase(rawU16), VK_IMAGE_LAYOUT_GENERAL}},
+                             {}};
+    const auto run = [&](std::int32_t op, std::int32_t src, std::int32_t dst) {
+        q.op = op;
+        q.srcAt[0] = x[src];
+        q.dstAt[0] = x[dst];
+        for (int i = 0; i < 2; ++i) {
+            q.srcSize[i] = size[src][i];
+            q.dstSize[i] = size[dst][i];
+        }
+        executor_.record(c, ShaderId::RxHighlightFill, b, &q, sizeof(q), divUp(std::uint32_t(size[dst][0]), 16),
+                         divUp(std::uint32_t(size[dst][1]), 16));
+        computeWriteBarrier(c);
+    };
+    run(0, 0, 0);                                                                  // distance to a miss
+    run(1, 0, 1);                                                                  // pull: the trusted pixels
+    for (std::int32_t l = 2; l <= kLevels; ++l) run(2, l - 1, l);
+    for (std::int32_t l = kLevels - 1; l >= 1; --l) run(3, l + 1, l);              // push
+    run(4, 1, 0);                                                                  // apply
+    if (mark_) mark_("highlight_fill");
 }
 }  // namespace rawr::raw_gpu_pipeline
 
@@ -779,9 +956,11 @@ void RextureRecorder::recordMergedCfa(VkCommandBuffer c, VkImageView rawU16, con
     p.cfa = rawCfa();
     p.mcfaY0 = y0;
     p.mcfaRows = rows;
+    for (int i = 0; i < 3; ++i) p.rcdBalance[i] = config_.whiteBalance[i];
+    p.rcdBalance[3] = 1.0f;
     const auto& accA = arena_.image("rx_acc_a");
     // bindings of rx_finalize; the variant reads the sums and writes binding 12
-    executor_.record(c, config_.quad ? ShaderId::RxMergedCfaQuad : ShaderId::RxMergedCfa,
+    executor_.record(c, config_.quad ? ShaderId::RxMergedCfaQuad : config_.ladder ? ShaderId::RxMergedCfaLadder : ShaderId::RxMergedCfa,
                      {{ImageBinding{0, rawU16, VK_IMAGE_LAYOUT_GENERAL}, ib(1, arena_.image("rx_base_cov")), ib(2, accA),
                        ib(3, arena_.image("rx_acc_b")), ib(4, arena_.image("rx_acc_c")), ib(5, arena_.image("rx_support")),
                        ib(6, arena_.image("rx_rcd_work")), ib(7, out), ib(8, accA), ib(9, accA), ib(10, arena_.image("rx_lc_m")),
@@ -862,7 +1041,8 @@ void RextureRecorder::recordRcd(VkCommandBuffer c, VkImageView rawU16, const Mul
 
 namespace rawr::raw_gpu_pipeline {
 void RextureRecorder::recordAccumulatePair(VkCommandBuffer c, VkImageView rawSlot0, VkImageView rawSlot1,
-                                           const MultiframeFrameParameters& f, float gain0, float gain1, int allowedShadowMask) const {
+                                           const MultiframeFrameParameters& f, float gain0, float gain1, int allowedShadowMask,
+                                           float longer0, float longer1, int brightnessMask) const {
     if (!rawSlot0 || !rawSlot1) throw std::invalid_argument("rexture recorder: null RAW16 view");
     const auto& a = arena_.image("rx_acc_a");
     AccPc p{};
@@ -881,15 +1061,19 @@ void RextureRecorder::recordAccumulatePair(VkCommandBuffer c, VkImageView rawSlo
         p.shadowMask = allowedShadowMask & ((isShadowCompanion(gain0) ? 1 : 0) | (isShadowCompanion(gain1) ? 2 : 0));
     p.alpha = config_.noiseAlpha;
     p.beta = config_.noiseBeta;
+    p.longer0 = longer0;
+    p.longer1 = longer1;
+    p.brightnessMask = brightnessMask;
     ImageBinding raw{0, rawSlot0, VK_IMAGE_LAYOUT_GENERAL};
+    DispatchBindings bindings{{raw, ib(1, arena_.image("rx_flow_l3")), ib(2, arena_.image("rx_er")), ib(3, arena_.image("rx_base_cov")),
+                               ib(4, a), ib(5, arena_.image("rx_acc_b")), ib(6, arena_.image("rx_acc_c")), ib(7, a), raw8(rawSlot1),
+                               ib(9, arena_.image("rx_flow_l3_b")), ib(10, arena_.image("rx_er_b")),
+                               ib(11, arena_.image("rx_fit_w")), ib(12, arena_.image("rx_fit_acc")), ib(13, arena_.image("rx_fit_w_b")),
+                               ib(14, arena_.image("rx_fit_acc2")), ib(15, arena_.image("rx_fit_bg"))},
+                              {}};
+    // never short frames: those are accumulated one at a time
     executor_.record(c, accumulationShader(false, config_.detailRestore, f.normalization, p.shadowMask),
-                     {{raw, ib(1, arena_.image("rx_flow_l3")), ib(2, arena_.image("rx_er")), ib(3, arena_.image("rx_base_cov")),
-                       ib(4, a), ib(5, arena_.image("rx_acc_b")), ib(6, arena_.image("rx_acc_c")), ib(7, a), raw8(rawSlot1),
-                       ib(9, arena_.image("rx_flow_l3_b")), ib(10, arena_.image("rx_er_b")),
-                       ib(11, arena_.image("rx_fit_w")), ib(12, arena_.image("rx_fit_acc")), ib(13, arena_.image("rx_fit_w_b")),
-                       ib(14, arena_.image("rx_fit_acc2")), ib(15, arena_.image("rx_fit_bg"))},
-                      {}},
-                     &p, sizeof(p), divUp(a.extent.width, 16), divUp(a.extent.height, 16));
+                     bindings, &p, sizeof(p), divUp(a.extent.width, 16), divUp(a.extent.height, 16));
     computeWriteBarrier(c);
     if (mark_) mark_("accumulate");
 }

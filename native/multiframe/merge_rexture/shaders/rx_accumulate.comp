@@ -33,6 +33,15 @@ layout(set = 0, binding = 12, rgba16f) uniform image2D fitAccI;       // detail 
 layout(set = 0, binding = 13, r16f) readonly uniform image2D fitWB;    // detail fit motion weight, second frame
 layout(set = 0, binding = 14, rg16f) uniform image2D fitAcc2I;        // detail fit sums (cSE, cSW)
 layout(set = 0, binding = 15, rg16f) readonly uniform image2D fitBgI;  // base green (centre of bs)
+#ifdef RX_LADDER   // the variant for one short frame of an exposure ladder; normal and long frames take the ordinary variants
+// Per tile, for a short frame: (brightness correction, weight). Lamps flicker, so a short exposure sees them brighter or
+// dimmer than their average; weight 0 = the lamp was off, the frame is left out there.
+layout(set = 0, binding = 16, rg32f) readonly uniform image2D briI;    // first frame
+layout(set = 0, binding = 17, rg32f) readonly uniform image2D briB;    // second frame
+// The normal frames' sums stay the ordinary merge, which holds min(scene, white). The short frames go into sums of their
+// own, read only where that is at white: (sum w x value [rgb], sum w). One weight: a short frame counts the same for all three.
+layout(set = 0, binding = 18, rgba16f) uniform image2D shortI;
+#endif
 layout(push_constant) uniform P {
     vec4 black;
     float white;
@@ -44,7 +53,17 @@ layout(push_constant) uniform P {
     int fit;                 // 1: also keep the detail fit sums
     int shadowMask;          // bit per companion: apply same-ISO shadow weighting
     float alpha, beta;
+#ifdef RX_LADDER
+    float longer0, longer1;  // gain of the next longer exposure of each of the pass's frames
+    int brightnessMask;      // bit per frame of the pass: it has a brightness correction
+#endif
 } p;
+
+#ifdef RX_LADDER
+#define SHORT_FRAME true
+#else
+#define SHORT_FRAME false
+#endif
 
 // RX_LEAN (production build without Rexturation): the detail fit and verification paths are compiled out. Uniformly off they
 // still held registers, and the shader ran ~30% slower on Adreno 840 (fewer pixels in flight); same arithmetic otherwise.
@@ -80,6 +99,59 @@ float loadEr(int f, ivec2 q) { return f == 0 ? imageLoad(erI, q).x : imageLoad(e
 float frameGain(int f) { return f == 0 ? p.gain0 : p.gain1; }
 float loadFitW(int f, ivec2 q) { return f == 0 ? imageLoad(fitWI, q).x : imageLoad(fitWB, q).x; }
 
+#ifdef RX_LADDER
+// Largest sample of the frame in from .. to (inclusive), normalised in its own frame. The ladder weight of a frame at a
+// pixel comes from everything it reads there, so it is one number for all three colours: weights per sample take red from
+// one exposure and green from another on an edge.
+float footprintPeak(int f, ivec2 from, ivec2 to) {
+    const ivec2 lastSite = ivec2(p.w - 1, p.h - 1);
+    float peak = 0.0;
+    for (int y = from.y; y <= to.y; ++y)
+        for (int x = from.x; x <= to.x; ++x) {
+            const ivec2 site = clamp(ivec2(x, y), ivec2(0), lastSite);
+            peak = max(peak, rxNormFromRaw(float(loadRaw(f, site)), site, p.black, p.white));
+        }
+    return peak;
+}
+
+// Smallest green sample of the frame in from .. to (inclusive), normalised in its own frame.
+float footprintLowGreen(int f, ivec2 from, ivec2 to) {
+    const ivec2 lastSite = ivec2(p.w - 1, p.h - 1);
+    float low = 1e30;
+    for (int y = from.y; y <= to.y; ++y)
+        for (int x = from.x; x <= to.x; ++x) {
+            const ivec2 site = clamp(ivec2(x, y), ivec2(0), lastSite);
+            if (rxChannel(site, p.cfa) == 1) low = min(low, rxNormFromRaw(float(loadRaw(f, site)), site, p.black, p.white));
+        }
+    return low;
+}
+
+// Weight of interpolating a short frame along x rather than along y at from .. to: 1 where it only changes down the rows
+// (a horizontal filament), 0 where it only changes along them. Differences are between samples of one colour, 2 px apart.
+float alongX(int f, ivec2 from, ivec2 to) {
+    const ivec2 lastSite = ivec2(p.w - 1, p.h - 1);
+    float dh = 0.0, dv = 0.0;
+    for (int y = from.y; y <= to.y; ++y)
+        for (int x = from.x; x <= to.x; ++x) {
+            const ivec2 q = ivec2(x, y);
+            dh += abs(float(loadRaw(f, clamp(q + ivec2(1, 0), ivec2(0), lastSite))) - float(loadRaw(f, clamp(q - ivec2(1, 0), ivec2(0), lastSite))));
+            dv += abs(float(loadRaw(f, clamp(q + ivec2(0, 1), ivec2(0), lastSite))) - float(loadRaw(f, clamp(q - ivec2(0, 1), ivec2(0), lastSite))));
+        }
+    return dh * dh + dv * dv > 0.0 ? dv * dv / (dh * dh + dv * dv) : 0.5;
+}
+
+// Green of a short frame at its red or blue site q, interpolated the same way; negative where a neighbour is clipped.
+float greenAt(int f, ivec2 q, float across) {
+    const ivec2 lastSite = ivec2(p.w - 1, p.h - 1);
+    const ivec2 w = clamp(q - ivec2(1, 0), ivec2(0), lastSite), e = clamp(q + ivec2(1, 0), ivec2(0), lastSite);
+    const ivec2 n = clamp(q - ivec2(0, 1), ivec2(0), lastSite), s = clamp(q + ivec2(0, 1), ivec2(0), lastSite);
+    const float gw = rxNormFromRaw(float(loadRaw(f, w)), w, p.black, p.white), ge = rxNormFromRaw(float(loadRaw(f, e)), e, p.black, p.white);
+    const float gn = rxNormFromRaw(float(loadRaw(f, n)), n, p.black, p.white), gs = rxNormFromRaw(float(loadRaw(f, s)), s, p.black, p.white);
+    if (max(max(gw, ge), max(gn, gs)) >= RX_CLIP_NORM) return -1.0;
+    return max(0.5 * mix(gn + gs, gw + ge, across), 0.0);
+}
+#endif
+
 #ifdef RX_SHADOW
 float quadUsability(int f, ivec2 q) {
     const ivec2 topLeft = q & ~ivec2(1);
@@ -102,6 +174,10 @@ struct PixelAccumulation {
     bool haveQ;
     vec3 qi;
 };
+
+#ifdef RX_LADDER
+vec3 gShort = vec3(0.0), gShortW = vec3(0.0);   // the pass's short frames at this pixel
+#endif
 
 void accumulateFrame(int f, ivec2 o, float fitBase, inout PixelAccumulation acc) {
     const ivec2 rawSize = ivec2(p.w, p.h);
@@ -138,15 +214,50 @@ void accumulateFrame(int f, ivec2 o, float fitBase, inout PixelAccumulation acc)
     // stay at or above the base's clip, which the output stage clamps and flags).
     const float eg = frameGain(f);
     const bool dropClipped = eg < 1.0 - 1e-3;
+#ifdef RX_LADDER
+    vec2 bri = vec2(1.0);
+    if ((p.brightnessMask & (1 << f)) != 0) {
+        bri = vec2(0.0);
+        for (int j = 0; j < 2; ++j)
+            for (int i = 0; i < 2; ++i) {
+                const ivec2 tq = clamp(ivec2(b) + ivec2(i, j), ivec2(0), tn - 1);
+                bri += (i == 1 ? fr.x : 1.0 - fr.x) * (j == 1 ? fr.y : 1.0 - fr.y) * (f == 0 ? imageLoad(briI, tq).xy : imageLoad(briB, tq).xy);
+            }
+    }
+#endif
     vec3 fs = vec3(0.0), fw = vec3(0.0), f2 = vec3(0.0);
+#ifdef RX_LADDER
+    const float longer = f == 0 ? p.longer0 : p.longer1;
+    vec3 ladderKernel = vec3(0.0);
+#endif
 #ifdef RX_SHADOW
     const bool shadow = (p.shadowMask & (1 << f)) != 0;
     vec3 kernelWeight = vec3(0.0), noiseWeightSum = vec3(0.0);
 #endif
     vec4 fs4 = vec4(0.0);   // detail fit: the frame's footprint greens: (b (y - base), b^2, b bE, b bS)
     vec2 fs2 = vec2(0.0);   //   (b bSE, b bSW)
-    for (int dy = -1; dy <= 1; ++dy)
-        for (int dx = -1; dx <= 1; ++dx) {
+#ifdef RX_LADDER
+    const int reach = 2;   // a short frame's interpolation reaches the next sample of the same colour
+#else
+    const int reach = 1;
+#endif
+#ifdef RX_LADDER
+    // the 4 x 4 around the position: what the interpolation reads
+    const ivec2 from = ivec2(floor(e)) - 1, to = ivec2(floor(e)) + 2;
+    const float blown = imageLoad(covI, clamp(o / 2, ivec2(0), imageSize(covI) - 1)).a;
+    const bool atWhite = blown > 1.5;
+    const float nearBlown = atWhite ? blown - 2.0 : blown;
+    if (nearBlown <= 0.0) return;
+    // Where the base is at white the scene held no dark green at that moment: a short frame that reads one there saw
+    // something that moved.
+    const float same = atWhite ? smoothstep(0.45, 0.70, eg * bri.x * footprintLowGreen(f, from, to)) : 1.0;
+    const float ladder = rxLadderWeight(footprintPeak(f, from, to), eg * bri.x, longer) * bri.y * nearBlown * same;
+    const float across = alongX(f, from, to);
+    // short frames: the red and blue samples that have an unclipped green under them, and that green, both weighted
+    vec3 matchedSum = vec3(0.0), greenSum = vec3(0.0);
+#endif
+    for (int dy = -reach; dy <= reach; ++dy)
+        for (int dx = -reach; dx <= reach; ++dx) {
             ivec2 q = c0 + ivec2(dx, dy);
             if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, rawSize))) continue;
             int cc = rxChannel(q, p.cfa);
@@ -159,7 +270,11 @@ void accumulateFrame(int f, ivec2 o, float fitBase, inout PixelAccumulation acc)
 #else
             float xn = rxNormFromRaw(float(loadRaw(f, q)), q, p.black, p.white);
 #endif
+#ifdef RX_LADDER
+            const float x = eg * bri.x * xn;
+#else
             const float x = eg * xn;
+#endif
             float sampleWeight = 1.0;
 #ifdef RX_SHADOW
             float relativeVariance = 1.0;
@@ -177,7 +292,19 @@ void accumulateFrame(int f, ivec2 o, float fitBase, inout PixelAccumulation acc)
                 fs4 += fitWeight * vec4(x - fitBase, bw, d.x > 0.0 ? ax * (1.0 - ay) : 0.0, d.y > 0.0 ? (1.0 - ax) * ay : 0.0);
                 if (d.y > 0.0) fs2 += fitWeight * ax * ay * vec2(d.x > 0.0 ? 1.0 : 0.0, d.x < 0.0 ? 1.0 : 0.0);
             }
+#ifdef RX_LADDER
+            // A short frame is interpolated, not smoothed: linear weights on each colour's own lattice. A smoothing kernel
+            // over two or three frames leaves red and blue up to a pixel off green. Green goes along the edge (greenAt's
+            // rule): the four-neighbour mean alternates with the samples themselves across a thin horizontal line.
+            float shape = exp(-0.5 * z);
+            if (SHORT_FRAME) {
+                const vec2 a = abs(d), t = max(vec2(0.0), 1.0 - a), wide = max(vec2(0.0), 1.0 - 0.5 * a);
+                shape = cc == 1 ? mix(t.x * wide.y, wide.x * t.y, across) : wide.x * wide.y;
+            }
+            const float kernel = shape * r * p.frameWeight;
+#else
             const float kernel = exp(-0.5 * z) * r * p.frameWeight;
+#endif
             float ww = kernel;
 #ifdef RX_SHADOW
             if (shadow) {
@@ -189,14 +316,43 @@ void accumulateFrame(int f, ivec2 o, float fitBase, inout PixelAccumulation acc)
 #endif
             {
                 if (dropClipped && xn >= RX_CLIP_NORM) continue;
+#ifdef RX_LADDER
+                ladderKernel[cc] += kernel;
+                if (bri.y <= 0.0) continue;
+                ww *= ladder;
+                if (cc != 1) {
+                    const float under = greenAt(f, q, across);
+                    if (under >= 0.0) {
+                        matchedSum[cc] += ww * xn;
+                        greenSum[cc] += ww * under;
+                    }
+                }
+#endif
                 f2[cc] += ww * ww;
             }
             fs[cc] += ww * x;
             fw[cc] += ww;
         }
+#ifdef RX_LADDER
+    // Red and blue of a short frame as their ratio to green times the green at the position, so all three colours take an
+    // edge at the same place. Where either green is too weak to carry a ratio, the plain interpolation stays.
+    if (fw.g > 0.0) {
+        const float green = fs.g / fw.g;
+        const float greenRaw = green / max(eg * bri.x, 1e-6);
+        for (int c = 0; c < 3; c += 2) {
+            if (!(fw[c] > 0.0 && greenSum[c] > 0.0)) continue;
+            const float ratio = clamp(matchedSum[c] / greenSum[c], 0.0, 4.0);
+            const float sure = smoothstep(0.004, 0.02, min(greenRaw, greenSum[c] / fw[c]));
+            fs[c] = fw[c] * mix(fs[c] / fw[c], green * ratio, sure);
+        }
+    }
+#endif
     vec3 normalizationWeight = fw;
 #ifdef RX_SHADOW
     if (shadow) normalizationWeight = kernelWeight;
+#endif
+#ifdef RX_LADDER
+    normalizationWeight = ladderKernel;   // a faded sample must not be boosted back to a full frame's weight
 #endif
     vec3 sc;
     {
@@ -204,11 +360,27 @@ void accumulateFrame(int f, ivec2 o, float fitBase, inout PixelAccumulation acc)
         // Quad: a colour's taps can be one far corner sample (its block is 2 px away); boosting that sample to a full frame's
         // weight lets it set the colour where few frames merged (coloured dots at moving edges), so the floor is higher.
         const float normFloor = rxIsQuad(p.cfa) ? RX_QUAD_NORM_FLOOR : FRAME_NORM_FLOOR;
+#ifdef RX_LADDER
+        // A short frame counts the same for red, green and blue whatever its sample offsets: where only a few short frames
+        // measured a pixel, a different mix per colour shows their small misfits as colour on every edge.
+        sc = vec3(1.0) / max(normalizationWeight / rw, vec3(0.01));
+#else
         sc = pow(vec3(1.0) / max(normalizationWeight / rw, vec3(normFloor)), vec3(FRAME_NORM_GAMMA));
+#endif
         fs *= sc;
         fw *= sc;
         f2 *= sc * sc;
     }
+#ifdef RX_LADDER
+    // The state is fp16: a weight below its range rounds to zero while its value sum (weight x up to thousands of times
+    // white) does not, and the ratio explodes. A frame's colour with so little weight is left out whole.
+    for (int c = 0; c < 3; ++c)
+        if (fw[c] >= 2e-4) {
+            gShort[c] += fs[c];
+            gShortW[c] += fw[c];
+        }
+    return;
+#endif
     if (FIT_ON && fs4.y > 0.0) {
         const float wf = r * loadFitW(f, clamp(o / 2, ivec2(0), imageSize(fitWI) - 1));
         acc.fitSum += wf * fs4;
@@ -232,6 +404,13 @@ void main() {
     if (o.x >= p.w || o.y >= p.h) return;
     PixelAccumulation acc = PixelAccumulation(vec3(0), vec3(0), vec3(0), vec3(0), vec4(0), vec2(0), false, vec3(0));
     const float fitBase = FIT_ON ? imageLoad(fitBgI, clamp(o, ivec2(0), imageSize(fitBgI) - 1)).x : 0.0;
+#ifdef RX_LADDER
+    // One short frame, into its own sums; the ordinary sums are not touched.
+    accumulateFrame(0, o, fitBase, acc);
+    if (any(greaterThan(gShortW, vec3(0.0)))) {
+        imageStore(shortI, o, imageLoad(shortI, o) + vec4(gShort, gShortW.g));
+    }
+#else
 #if defined(RX_LEAN_FIT) || defined(RX_LEAN)
     // Constant frame indices let the compiler resolve the RAW, flow and weight images for each gather. Without
     // Rexturation this took accumulate from 370 to 290 ms on Adreno 840 (30 frames, 12 MP, slow clock). Hoisting the
@@ -256,4 +435,5 @@ void main() {
     imageStore(accB, o, vec4(b + acc.sumW.yz, 0.0, 0.0));
     imageStore(accC, o, vec4(sq + acc.sumSq, 0.0));
     if (DEBUG_ON) imageStore(accSs2, o, vec4(imageLoad(accSs2, o).xyz + acc.sumF2, 0.0));
+#endif
 }

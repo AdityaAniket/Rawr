@@ -1,0 +1,14 @@
+#version 450
+// Exposure ladder: the short frames' sums (rgb, weight) to their mean colour, packed. 0 where no short frame contributed.
+#extension GL_GOOGLE_include_directive : require
+#include "rx_rgb9e5.glsl"
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0, rgba16f) readonly uniform image2D sumsI;
+layout(set = 0, binding = 1, r32ui) writeonly uniform uimage2D shortI;
+
+void main() {
+    const ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(q, imageSize(shortI)))) return;
+    const vec4 a = imageLoad(sumsI, q);
+    imageStore(shortI, q, uvec4(a.a > 0.0 ? rxPackRgb9e5(a.rgb / a.a) : 0u));
+}

@@ -28,8 +28,11 @@
 
 #include "AstroLensFalloff17u.h"
 #include "capture/multiframe/BracketExposure.h"
+#include "capture/multiframe/LadderMerge.h"
+#include "capture/multiframe/MergeExposure.h"
 #include "capture/multiframe/MergeArenaEstimate.h"
 #include "capture/multiframe/MergedEdgeCrop.h"
+#include "capture/multiframe/LadderPlan.h"
 #include "capture/multiframe/MultiframeDescription.h"
 #include "capture/multiframe/MultiframeQueueHelpers.h"
 #include "capture/multiframe/RawBurstUpload.h"
@@ -90,6 +93,39 @@ std::string formatDemosaicPrewarm(double ms) {
     return out.str();
 }
 std::string formatLoadSummary(const FrozenBurst& burst) { return burst.loadSummary ? burst.loadSummary() : std::string(); }
+
+// The description's bracket table; empty for an ordinary capture.
+BracketView bracketView(const FrozenBurst& burst, float dngHeadroom) {
+    BracketView view;
+    if (!burst.ladder || burst.referenceIndex >= burst.metadata.size() ||
+        burst.ladder->metadata.size() != burst.ladder->frames.size())
+        return view;
+    auto metadata = burst.metadata;
+    metadata.insert(metadata.end(), burst.ladder->metadata.begin(), burst.ladder->metadata.end());
+    const auto exposures = ladderExposures(metadata);
+    const double reference = exposures[burst.referenceIndex];
+    const auto& base = burst.metadata[burst.referenceIndex];
+    view.normal = burst.metadata.size();
+    view.planned = burst.ladder->plan.size();
+    view.captureMs = burst.ladder->captureMs;
+    view.headroom = burst.ladderHeadroom;
+    view.dngHeadroom = dngHeadroom;
+    for (std::size_t i = 0; i < burst.ladder->metadata.size(); ++i) {
+        const auto& m = burst.ladder->metadata[i];
+        BracketFrameView frame;
+        frame.atMs = (double(m.timestampNs) - double(base.timestampNs)) * 1.0e-6;
+        frame.exposureTimeNs = m.exposureTimeNs;
+        frame.sensitivity = m.sensitivity;
+        const double exposure = exposures[burst.metadata.size() + i];
+        frame.ev = reference > 0.0 && exposure > 0.0 ? std::log2(exposure / reference) : 0.0;
+        if (i < burst.ladder->used.size()) {
+            if (burst.ladder->used[i] == LadderFrames::Use::Long) frame.use = BracketFrameView::Use::Long;
+            if (burst.ladder->used[i] == LadderFrames::Use::Short) frame.use = BracketFrameView::Use::Short;
+        }
+        view.frames.push_back(frame);
+    }
+    return view;
+}
 std::string formatJournalTimings(const std::function<JournalTimings()>& source) {
     if (!source) return {};
     const JournalTimings t = source();
@@ -177,6 +213,7 @@ void MfsrCaptureJob::runStages(Published& published) {
     auto baseDng = std::move(work->baseDng);
     auto mergedDng = std::move(work->mergedDng);
     auto mergedJpeg = std::move(work->mergedJpeg);
+    const float sceneLiftEv = mergedDng.baselineExposureEV.value_or(0.0f);
     // A burst too large for one merge arena (vivo 200 MP: ~8 GB) merges in
     // overlapping strips the size of a 50 MP merge, stitched on the CPU.
     // DNG only: the merged CFA never exists on the GPU whole.
@@ -362,6 +399,7 @@ void MfsrCaptureJob::runStages(Published& published) {
         }
     }
     tuningView.baseFrameMode = baseFrameMode;
+    tuningView.bracketed = job->ladder != nullptr;
     MultiframeOutputInfo outputInfo{};
     outputInfo.noiseProfile = "Burst (fitted per capture)";
     if (nativeRgb) outputInfo.jpegInput = "merged RGB (Rexture native, no re-demosaic)";
@@ -384,6 +422,7 @@ void MfsrCaptureJob::runStages(Published& published) {
                                                     mergedJpeg.develop.lookDescriptionFilm);
     MultiframeStageTimings mfStages{};
     mfStages.sharpnessMs = sharpnessMs;
+    mfStages.bracketed = job->ladder != nullptr;
     mfStages.baseSelectMs = work->baseSelectMs;
     mfStages.baseSelectFrames = work->baseSelectFrames;
     using rawr::raw_multiframe_output::MultiframeOutputAdapter;
@@ -504,11 +543,19 @@ void MfsrCaptureJob::runStages(Published& published) {
         std::error_code removeError;
         std::filesystem::remove(failedPath, removeError);
         try {
-            writePostShutterRzsl(ctx.vulkan, ctx.queue0Mutex, ctx.filesDir, ctx.cfa, job->frames, job->metadata,
+            // Normal frames first: rawrReferenceIndex points among them. Bracket frames follow; they carry a non-zero
+            // optimizedStillRequestId.
+            auto frames = job->frames;
+            auto metadata = job->metadata;
+            if (job->ladder) {
+                frames.insert(frames.end(), job->ladder->frames.begin(), job->ladder->frames.end());
+                metadata.insert(metadata.end(), job->ladder->metadata.begin(), job->ladder->metadata.end());
+            }
+            writePostShutterRzsl(ctx.vulkan, ctx.queue0Mutex, ctx.filesDir, ctx.cfa, frames, metadata,
                                  sharpnessScores, replayMetadata.str());
             rawrcam::diagnostics::RuntimeTraceRecorder::instance().record(
                 rawrcam::diagnostics::RuntimeTraceStage::ZslDumpComplete, 0, 0, -1, 0, 0,
-                static_cast<uint32_t>(job->frames.size()), 0);
+                static_cast<uint32_t>(frames.size()), 0);
         } catch (const std::exception& e) {
             std::ofstream failed(failedPath, std::ios::trunc);
             failed << e.what() << '\n';
@@ -600,6 +647,10 @@ void MfsrCaptureJob::runStages(Published& published) {
             basePublished = true;
         }
 
+    // The merge sets job->ladderHeadroom (1: not bracketed): call after it.
+    const auto dngHeadroom = [&] {
+        return rawrcam::capture::multiframe::ladderDngHeadroom(job->ladderHeadroom, sceneLiftEv);
+    };
     std::optional<rawr::raw_gpu_pipeline::BurstRunResult> mergeResult;
     std::shared_ptr<rawrcam::imaging::RawSnapshot> mergedFrame;
     // project_cfa_u16 indexes black by physical position (colour order in metadata).
@@ -614,6 +665,9 @@ void MfsrCaptureJob::runStages(Published& published) {
         projection.cfa = ctx.cfa;
         projection.codeScale = rawr::raw_multiframe_output::sixteenBitCodeScale(projection.whiteLevel);
         projection.sourceIsCfaR32f = merged.cfaView != VK_NULL_HANDLE;
+        // Bracketed merge: the DNG's share of the headroom maps to the white level (anything above clips there); its
+        // BaselineExposure brings the brightness back.
+        projection.valueScale = 1.0f / dngHeadroom();
         return projection;
     };
     auto projectMerged = [&](const rawr::raw_gpu_pipeline::BurstRunResult& merged) {
@@ -679,9 +733,10 @@ void MfsrCaptureJob::runStages(Published& published) {
                 buildExifHeader(job->referenceMetadata.flashMode == 2 /* TORCH */, flashStrobeFired(job->referenceMetadata)) +
                 buildParametersBlock(tuningView, outputInfo, toneUi, filmActual ? jpegContext.output.filmDescription : "",
                                      filmActual, mergeResult->frameCount, ctx.rawWidth, ctx.rawHeight) +
+                formatBracketSection(bracketView(*job, dngHeadroom())) +
                 buildSharpnessSection(baseFrameMode, job->pressWindowBase ? job->pressWindowScores : sharpnessScores, job->referenceIndex,
                                       static_cast<std::uint32_t>(job->frames.size()),
-                                      tuning.mergeAlgorithm == kMergeAlgorithmRexture, job->pressWindowBase);
+                                      tuning.mergeAlgorithm == kMergeAlgorithmRexture, job->pressWindowBase, job->ladder != nullptr);
             jpegContext.output.hasMultiframeTimings = mergeResult.has_value();
             jpegContext.output.multiframeTimingsBlock =
                 formatMultiframeTimings(mfStages, baseFrameMode) + formatJournalTimings(work->journalTimings) +
@@ -1141,9 +1196,10 @@ void MfsrCaptureJob::runStages(Published& published) {
                         buildParametersBlock(tuningView, outputInfo, toneUi, filmBlock, work->filmEnabled,
                                              mergeResult->frameCount, mergeResult->outputExtent.width,
                                              mergeResult->outputExtent.height) +
+                        formatBracketSection(bracketView(*job, dngHeadroom())) +
                         buildSharpnessSection(baseFrameMode, job->pressWindowBase ? job->pressWindowScores : sharpnessScores, job->referenceIndex,
                                               static_cast<std::uint32_t>(job->frames.size()),
-                                              tuning.mergeAlgorithm == kMergeAlgorithmRexture, job->pressWindowBase) +
+                                              tuning.mergeAlgorithm == kMergeAlgorithmRexture, job->pressWindowBase, job->ladder != nullptr) +
                         "\nTIMINGS (through CFA projection): " +
                         rawrcam::encoding::jpeg::formatMs1(
                             dngSubtotalMs(baseReadMs, mfStages.multiframeTotalMs(), projectMs)) +
@@ -1156,6 +1212,11 @@ void MfsrCaptureJob::runStages(Published& published) {
                              : "");
                 }
                 auto context = std::move(mergedDng);
+                if (dngHeadroom() > 1.0f) {
+                    context.baselineExposureEV = context.baselineExposureEV.value_or(0.0f) + std::log2(dngHeadroom());
+                    // Editors take a black level off before the exposure lift; scaled down with the data.
+                    context.shadowScale = projection.valueScale;
+                }
                 rawrcam::capture::persistence::attachFrameRecipes(context, *mergedFrame);
                 mergedStarted = mergedWriter.start(mergedFrame, std::move(context));
                 if (!mergedStarted) {
@@ -1210,16 +1271,17 @@ void MfsrCaptureJob::runStages(Published& published) {
                 // when reference geometry matches the merged grid (scale 1x);
                 // otherwise the adapter keeps derived-only behavior.
                 rawr::raw_multiframe_output::SensorClipParams sensorClip{};
-                // HDR+ Bracketed highlight layer: no reference clip mask (below), but the adapter still needs the CFA.
-                if (mergeResult->outputScaleEv > 0.0f) {
-                    sensorClip.cfa = ctx.cfa;
-                    sensorClip.cfaWithoutClip = true;
-                }
+                // Rawr 17U fork: the adapter needs the CFA also where the reference's clip mask is not used (below): HDR+
+                // Bracketed's highlight layer, Ed's Bracket (#243) and a quad merge. Left at 0 (RGGB), the merged CFA was
+                // packed at the wrong sites on a BGGR sensor and the JPEG came out with doubled rows and columns.
+                sensorClip.cfa = ctx.cfa;
+                sensorClip.cfaWithoutClip = true;
                 // With a highlight layer (outputScaleEv > 0) the pixels the reference clipped hold real data from the under
                 // frames, so the reference's clip mask would send them through highlight reconstruction: the merged data's own
                 // clip state is right instead (the output is scaled so the under frames' clip point lands at white).
                 // Not for a quad merge: its reference is the quad frame, not the merged grid's mosaic.
-                if (!quadMerge && job->referenceIndex < job->frames.size() &&
+                // Not for a bracket either: what clipped in the reference was recovered from the short frames.
+                if (!quadMerge && job->ladderHeadroom <= 1.0f && job->referenceIndex < job->frames.size() &&
                     job->frames[job->referenceIndex].raw.view != VK_NULL_HANDLE && !(mergeResult->outputScaleEv > 0.0f)) {
                     sensorClip.refRawView = job->frames[job->referenceIndex].raw.view;
                     sensorClip.refWidth = ctx.rawWidth;
@@ -1230,6 +1292,9 @@ void MfsrCaptureJob::runStages(Published& published) {
                     sensorClip.clipThreshold = 0.995f;
                 }
                 const auto rgbPrepBegin = std::chrono::steady_clock::now();
+                // A bracketed merge goes to the render scaled into [0, 1], so "full" still means "clipped" there; the
+                // white-balance gains below are raised by the same amount, which restores its brightness.
+                const float inputScale = 1.0f / job->ladderHeadroom;
                 if (nativeRgb) {
                     // Rexture's red / blue between their own CFA sites alias into broad false-colour bands on fine
                     // texture; prepareRgb takes their smooth colour from the sites (see SiteChromaParams).
@@ -1250,9 +1315,10 @@ void MfsrCaptureJob::runStages(Published& published) {
                             .25f * (n.offsetBySite[0] + n.offsetBySite[1] + n.offsetBySite[2] + n.offsetBySite[3]) / frames;
                     }
                     outputAdapter.prepareRgb(mergeResult->outputView, lsc.width, lsc.height, lsc.gains, sensorClip,
-                                             siteChroma);
+                                             siteChroma, inputScale);
                 } else
-                    outputAdapter.preparePackedCfa(mergeResult->outputView, lsc.width, lsc.height, lsc.gains, sensorClip);
+                    outputAdapter.preparePackedCfa(mergeResult->outputView, lsc.width, lsc.height, lsc.gains, sensorClip,
+                                                   inputScale);
                 rgbPrepMs = wallMs(rgbPrepBegin);
                 sensorClipOrApplied = outputAdapter.sensorClipOrApplied();
                 LOGI("MULTIFRAME_SENSOR_CLIP applied=%d ref=%ux%u out=%ux%u", sensorClipOrApplied ? 1 : 0,
@@ -1457,6 +1523,8 @@ void MfsrCaptureJob::runStages(Published& published) {
                 renderedContext.height = mergeResult->outputExtent.height;
                 renderedContext.presentationQuarterTurns = turns;
                 renderedContext.whiteBalanceRgb = whiteBalanceRgb;
+                for (int c = 0; c < 3; ++c) renderedContext.whiteBalanceRgb[c] *= job->ladderHeadroom;
+    renderedContext.highlightHeadroom = job->ladderHeadroom;
                 renderedContext.cameraToWorkingColumnMajor =
                     rawrcam::color::math::cameraToWorkingColumnMajor(job->referenceColor.cameraToLinearSrgbRowMajor);
                 renderedContext.tonemapParams = frozenTonemap;
@@ -1674,9 +1742,10 @@ void MfsrCaptureJob::runStages(Published& published) {
                             buildParametersBlock(tuningView, outputInfo, toneUi, filmBlock, filmActual,
                                                  mergeResult->frameCount, mergeResult->outputExtent.width,
                                                  mergeResult->outputExtent.height) +
+                            formatBracketSection(bracketView(*job, dngHeadroom())) +
                             buildSharpnessSection(baseFrameMode, job->pressWindowBase ? job->pressWindowScores : sharpnessScores, job->referenceIndex,
                                                   static_cast<std::uint32_t>(job->frames.size()),
-                                                  tuning.mergeAlgorithm == kMergeAlgorithmRexture, job->pressWindowBase);
+                                                  tuning.mergeAlgorithm == kMergeAlgorithmRexture, job->pressWindowBase, job->ladder != nullptr);
                         // mergeResult is engaged here (a run failure jumps to the
                         // outer catch); guard anyway so a future early-exit path
                         // can never emit an all-zero multiframe block.

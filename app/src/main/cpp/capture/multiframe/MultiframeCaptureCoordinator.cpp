@@ -10,6 +10,8 @@
 
 #include "capture/CaptureRequest.h"
 #include "capture/multiframe/BracketExposure.h"
+#include "capture/multiframe/LadderPlan.h"
+#include "capture/multiframe/MergeExposure.h"
 #include "diagnostics/logging/RuntimeTraceRecorder.h"
 #include "imaging/FrameLimits.h"
 #include "vulkan/VulkanContext.h"
@@ -21,6 +23,8 @@ constexpr std::size_t kMultiframeCaptureFrames = 30u;
 // Keep one slot of headroom per in-flight preview frame so shutter capture can
 // obtain 30 ready frames without waiting on or starving the realtime pipeline.
 constexpr std::size_t kMultiframeRingFrames = kMultiframeCaptureFrames + rawrcam::imaging::kRealtimeFramesInFlight;
+// Extra ring slots while the ladder capture is on: its frames plus two for the preview.
+constexpr std::size_t kLadderRingSlots = kMaxLadderFrames + 2u;
 // The ring is uncompressed RAW16 on the GPU. Its byte budget is the footprint
 // tuned on a 12.5 MP sensor; larger sensors get fewer frames, never more memory.
 constexpr std::uint64_t kMultiframeRingByteBudget =
@@ -134,10 +138,13 @@ void MultiframeCaptureCoordinator::initializeZslIfNeeded() noexcept {
     if (!configured_ || fullSizeOnly_) return;
     try {
         if (experimentalMultiframeEnabled_ && !multiframeFrameRing_) {
-            const std::size_t ringFrames = multiframeRingFrames(config_.rawWidth, config_.rawHeight);
+            // The ladder capture pins its frames next to a full normal burst.
+            const std::size_t ringFrames = multiframeRingFrames(config_.rawWidth, config_.rawHeight) +
+                                           (rextureBracketEnabled_ ? kLadderRingSlots : 0u);
             multiframeFrameRing_ = std::make_unique<rawrcam::capture::multiframe::MultiframeFrameRing>(
                 vulkanContext_.physicalDevice(), vulkanContext_.device(), config_.rawWidth, config_.rawHeight,
                 ringFrames);
+            ringCapacity_ = ringFrames;
             rawrcam::diagnostics::RuntimeTraceRecorder::instance().record(
                 rawrcam::diagnostics::RuntimeTraceStage::ZslRingReady, 0, 0, -1, 0, 0,
                 static_cast<uint32_t>(ringFrames), static_cast<int64_t>(multiframeFrameRing_->usedBytes()));
@@ -210,70 +217,8 @@ std::shared_ptr<BracketCollector> MultiframeCaptureCoordinator::armLongExposureB
     }
 }
 
-std::shared_ptr<BracketCollector> MultiframeCaptureCoordinator::armRextureLongFrames(std::uint32_t maxFrames) noexcept {
-    if (!pendingMultiframeCapture_ || !multiframeFrameRing_) return nullptr;
-    const auto capacity = multiframeRingFrames(config_.rawWidth, config_.rawHeight);
-    const auto reserved = pendingMultiframeCapture_->frames.size() + rawrcam::imaging::kRealtimeFramesInFlight;
-    const auto freeSlots = capacity > reserved ? static_cast<std::uint32_t>(capacity - reserved) : 0u;
-    const auto count = rextureLongFrameBudget(maxFrames, freeSlots);
-    if (count == 0u) return nullptr;
-    try {
-        abandonActiveBracket();
-        activeBracket_ = std::make_shared<BracketCollector>(
-            nextBracketRequestId_++, count, [hold = bracketHold_] { hold->done.fetch_add(1, std::memory_order_acq_rel); });
-        bracketHold_->opened.fetch_add(1, std::memory_order_acq_rel);
-        return activeBracket_;
-    } catch (...) {
-        return nullptr;
-    }
-}
-
-bool MultiframeCaptureCoordinator::appendRextureLongFrame(FrozenBurst frame, std::uint32_t maxFrames) noexcept {
-    auto* burst = pendingMultiframeCapture_.get();
-    if (!burst || !burst->snapshot ||
-        burst->rextureLongFrameCount >= rextureLongFrameBudget(maxFrames, kMaxRextureLongFrames) ||
-        frame.frames.size() != 1u || frame.refs.size() != 1u || frame.metadata.size() != 1u ||
-        frame.colors.size() != 1u || !frame.snapshot)
-        return false;
-    const auto& base = burst->referenceMetadata;
-    const auto& longer = frame.metadata.front();
-    if (!base.cameraContext || !longer.cameraContext ||
-        base.cameraContext->cameraContextGeneration != longer.cameraContext->cameraContextGeneration ||
-        frame.refs.front().width != burst->refs.front().width || frame.refs.front().height != burst->refs.front().height ||
-        !usableRextureLongFrame(base, longer))
-        return false;
-    try {
-        const bool replace = burst->frames.size() >= maxFrames;
-        const auto count = burst->frames.size() + (replace ? 0u : 1u);
-        burst->extraSnapshots.reserve(burst->extraSnapshots.size() + 1u);
-        burst->refs.reserve(count);
-        burst->frames.reserve(count);
-        burst->metadata.reserve(count);
-        burst->colors.reserve(count);
-        if (replace) {
-            // The maximum includes the long frames. Keep the frozen reference and the newest normal candidates.
-            const std::uint32_t oldest = burst->referenceIndex == 0u ? 1u : 0u;
-            burst->snapshot->release(burst->refs[oldest].frameId);
-            burst->refs.erase(burst->refs.begin() + oldest);
-            burst->frames.erase(burst->frames.begin() + oldest);
-            burst->metadata.erase(burst->metadata.begin() + oldest);
-            burst->colors.erase(burst->colors.begin() + oldest);
-            if (burst->referenceIndex > oldest) --burst->referenceIndex;
-        }
-        burst->extraSnapshots.push_back(std::move(frame.snapshot));
-        burst->refs.push_back(frame.refs.front());
-        burst->frames.push_back(frame.frames.front());
-        burst->metadata.push_back(std::move(frame.metadata.front()));
-        burst->colors.push_back(std::move(frame.colors.front()));
-        ++burst->rextureLongFrameCount;
-        return true;
-    } catch (const std::exception& e) {
-        LOGW("MULTIFRAME_REXTURE_LONG_FRAME_APPEND_FAIL %s", e.what());
-        return false;
-    }
-}
-
-uint32_t MultiframeCaptureCoordinator::prepareExperimentalMultiframeOnShutter(uint32_t maxFrames) noexcept {
+uint32_t MultiframeCaptureCoordinator::prepareExperimentalMultiframeOnShutter(uint32_t maxFrames,
+                                                                               std::uint64_t beforeNs) noexcept {
     auto& trace = rawrcam::diagnostics::RuntimeTraceRecorder::instance();
     if (suspended_ || !experimentalMultiframeEnabled_ || !multiframeFrameRing_ || pendingMultiframeCapture_) {
         trace.record(rawrcam::diagnostics::RuntimeTraceStage::MultiframeTrigger, 0, 0, -1, 0, 0, 1u, 0);
@@ -287,7 +232,7 @@ uint32_t MultiframeCaptureCoordinator::prepareExperimentalMultiframeOnShutter(ui
         return 0u;
     }
     try {
-        auto frozen = multiframeFrameRing_->freeze(maxFrames);
+        auto frozen = multiframeFrameRing_->freeze(maxFrames, beforeNs);
         trace.record(rawrcam::diagnostics::RuntimeTraceStage::MultiframeSnapshot, 0, 0, -1, 0, 0,
                      static_cast<uint32_t>(frozen ? frozen->refs.size() : 0),
                      static_cast<int64_t>(multiframeFrameRing_->usedBytes()));
@@ -439,8 +384,6 @@ uint64_t MultiframeCaptureCoordinator::startPreparedMultiframeCapture(
         const bool captureFilmEnabled = baseDng.captureFilm ? baseDng.captureFilmEnabled : filmEnabled;
         const auto captureFilm = baseDng.captureFilm ? *baseDng.captureFilm : filmLook;
         auto capture = std::move(pendingMultiframeCapture_);
-        // Rawr 17U fork: only Rexture owns this slot; HDR+ Bracketed keeps its bracketCapture flag in it.
-        if (tuning.mergeAlgorithm == kMergeAlgorithmRexture) tuning.rextureLongFrameCount = capture->rextureLongFrameCount;
         const uint64_t requestId =
             mfsrService_->start(std::move(capture), std::move(baseDng), std::move(mergedDng), std::move(mergedJpeg),
                                 dumpRzslRequested, frozenTonemap, tuning, baseFrameMode, captureFilmEnabled, captureFilm);
@@ -473,5 +416,113 @@ void MultiframeCaptureCoordinator::commitFrame(uint64_t timestampNs) noexcept {
 }
 void MultiframeCaptureCoordinator::discardFrame(uint64_t timestampNs) noexcept {
     if (multiframeFrameRing_) multiframeFrameRing_->discardTimestamp(timestampNs);
+}
+
+void MultiframeCaptureCoordinator::setRextureBracketEnabled(bool enabled) noexcept {
+    if (rextureBracketEnabled_ == enabled) return;
+    rextureBracketEnabled_ = enabled;
+    // The ring is sized when it is built.
+    if (!experimentalMultiframeEnabled_ || suspended_) return;  // suspended (17U fork): built once the recording is over
+    resetZsl();
+    initializeZslIfNeeded();
+}
+
+std::uint32_t MultiframeCaptureCoordinator::preparedBracketFrameCount() const noexcept {
+    const auto* burst = pendingMultiframeCapture_.get();
+    return burst && burst->ladder ? static_cast<std::uint32_t>(burst->ladder->frames.size()) : 0u;
+}
+
+std::uint32_t MultiframeCaptureCoordinator::dropPreparedOffExposure(double toleranceEv) noexcept {
+    auto* burst = pendingMultiframeCapture_.get();
+    if (!burst || !burst->snapshot || burst->frames.empty()) return preparedFrameCount();
+    const double newest = linearExposure(burst->metadata.back());
+    if (!(newest > 0.0)) return preparedFrameCount();
+    const bool newestIsReference = burst->referenceIndex + 1u == burst->frames.size();
+    for (std::size_t i = 0; i < burst->frames.size() && burst->frames.size() > 2u;) {
+        const double exposure = linearExposure(burst->metadata[i]);
+        if (exposure > 0.0 && std::abs(std::log2(exposure / newest)) <= toleranceEv) {
+            ++i;
+            continue;
+        }
+        burst->snapshot->release(burst->refs[i].frameId);
+        burst->refs.erase(burst->refs.begin() + i);
+        burst->frames.erase(burst->frames.begin() + i);
+        burst->metadata.erase(burst->metadata.begin() + i);
+        burst->colors.erase(burst->colors.begin() + i);
+    }
+    burst->referenceIndex =
+        static_cast<std::uint32_t>(newestIsReference ? burst->frames.size() - 1u : burst->frames.size() / 2u);
+    burst->referenceMetadata = burst->metadata[burst->referenceIndex];
+    burst->referenceColor = burst->colors[burst->referenceIndex];
+    return preparedFrameCount();
+}
+
+std::uint32_t MultiframeCaptureCoordinator::ladderFreeSlots(std::uint32_t normalLimit) const noexcept {
+    if (!multiframeFrameRing_) return 0u;
+    // The ladder is requested before the normal burst is frozen, so this reserves what that freeze will pin.
+    constexpr std::size_t inFlight = rawrcam::imaging::kRealtimeFramesInFlight;
+    const auto baseFrames = multiframeRingFrames(config_.rawWidth, config_.rawHeight);
+    const auto normal = std::min<std::size_t>(std::clamp<std::size_t>(normalLimit, 2u, kMultiframeCaptureFrames),
+                                              baseFrames - inFlight);
+    const auto reserved = normal + inFlight;
+    return ringCapacity_ > reserved ? static_cast<std::uint32_t>(ringCapacity_ - reserved) : 0u;
+}
+
+std::optional<metadata::FrameMetadataSnapshot> MultiframeCaptureCoordinator::newestRingMetadata() noexcept {
+    if (!multiframeFrameRing_) return std::nullopt;
+    try {
+        auto peek = multiframeFrameRing_->freeze(2u);
+        if (!peek || peek->metadata.empty()) return std::nullopt;
+        return peek->metadata.back();
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
+std::vector<std::uint64_t> MultiframeCaptureCoordinator::preparedTimestampsNs() const {
+    std::vector<std::uint64_t> out;
+    if (!pendingMultiframeCapture_) return out;
+    for (const auto& ref : pendingMultiframeCapture_->refs) out.push_back(ref.timestampNs);
+    return out;
+}
+
+std::shared_ptr<BracketCollector> MultiframeCaptureCoordinator::armLadderFrames(std::uint32_t count) noexcept {
+    if (!experimentalMultiframeEnabled_ || config_.cfa > 3u || pendingMultiframeCapture_ || !multiframeFrameRing_ ||
+        count == 0u || count > ringCapacity_)
+        return nullptr;
+    try {
+        abandonActiveBracket();
+        activeBracket_ = std::make_shared<BracketCollector>(
+            nextBracketRequestId_++, count, [hold = bracketHold_] { hold->done.fetch_add(1, std::memory_order_acq_rel); });
+        bracketHold_->opened.fetch_add(1, std::memory_order_acq_rel);
+        return activeBracket_;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+std::uint32_t MultiframeCaptureCoordinator::attachLadderFrames(std::vector<FrozenBurst> frames,
+                                                               const std::vector<LadderFrame>& plan,
+                                                               double captureMs) noexcept {
+    auto* burst = pendingMultiframeCapture_.get();
+    if (!burst || burst->frames.empty()) return 0u;
+    try {
+        auto ladder = std::make_shared<LadderFrames>();
+        ladder->plan = plan;
+        ladder->captureMs = captureMs;
+        for (auto& f : frames) {
+            if (f.frames.size() != 1u || f.metadata.size() != 1u || !f.snapshot || f.refs.size() != 1u ||
+                f.refs.front().width != burst->refs.front().width || f.refs.front().height != burst->refs.front().height)
+                continue;
+            ladder->pins.push_back(std::move(f.snapshot));
+            ladder->frames.push_back(f.frames.front());
+            ladder->metadata.push_back(std::move(f.metadata.front()));
+        }
+        const auto count = static_cast<std::uint32_t>(ladder->frames.size());
+        if (count != 0u) burst->ladder = std::move(ladder);
+        return count;
+    } catch (...) {
+        return 0u;
+    }
 }
 }  // namespace rawrcam::capture::multiframe

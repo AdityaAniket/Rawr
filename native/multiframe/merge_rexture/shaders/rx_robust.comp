@@ -26,7 +26,12 @@ layout(set = 0, binding = 8, r32f) writeonly uniform image2D dbgScaleI;   // ver
 // restore (rx_moving.comp) needs the share of companions rejected for motion; frames shifted out of the image near its border
 // are not motion
 layout(set = 0, binding = 9, rg16f) uniform image2D motI;
-layout(push_constant) uniform P { float alpha, beta; int debug; float gain; int quad; } p;
+layout(push_constant) uniform P {
+    float alpha, beta; int debug; float gain; int quad;
+#ifdef RX_LADDER
+    int shortFrame;   // a ladder's short frame (by its place in the burst: an AE drift can make a normal frame as dark)
+#endif
+} p;
 // Noise variance of one guide colour relative to one raw sample. Bayer guide: R and B one sample, G the mean of two. Quad guide
 // (rx_frame_prep quadGuide): a block mean of 4 samples for its own colour, the mean of 2 or 4 blocks for the others; averaged over
 // the four block kinds 0.14 (R, B) and 0.16 (G).
@@ -158,9 +163,22 @@ void main() {
         float er = 1e30;
         for (int dy = 0; dy < 5; ++dy)
             for (int dx = 0; dx < 5; ++dx) er = min(er, sPre[(lq.y + dy) * T + lq.x + dx]);
+#ifdef RX_LADDER
+        const bool counted = p.shortFrame == 0;   // short frames are not part of the support or the motion share
+        // Where the base is blown there is nothing to compare a short frame with, and rejecting it would leave the old white.
+        // Normal frames keep the test: beside a light they must still be rejected when it moved or went out.
+        if (!counted) {
+            const vec3 bm = imageLoad(baseMeanI, q).xyz;
+            er = mix(er, 1.0, smoothstep(0.75, 0.90, max(bm.r, max(bm.g, bm.b))));
+        }
+        imageStore(erI, q, vec4(er));
+        if (counted) imageStore(supportI, q, vec4(imageLoad(supportI, q).x + max(er, 0.0)));
+        if (counted) {
+#else
         imageStore(erI, q, vec4(er));
         imageStore(supportI, q, vec4(imageLoad(supportI, q).x + max(er, 0.0)));
         {
+#endif
             vec2 g = (vec2(2 * q) + 0.5) / 16.0 - 0.5, b = floor(g), fr = g - b;
             vec2 acc = vec2(0.0);
             for (int j = 0; j < 2; ++j)

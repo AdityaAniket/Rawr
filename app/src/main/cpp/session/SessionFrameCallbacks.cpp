@@ -208,6 +208,16 @@ void SessionFrameCallbacks::firstFrameMetered(const image_scopes::SceneExposureS
                         (long long)metadata.exposureTimeNs, metadata.sensitivity);
 }
 
+bool SessionFrameCallbacks::rawrAeSettled() const {
+    std::lock_guard<std::mutex> lock(rawrAeMutex_);
+    return rawrAe_->settled();
+}
+
+double SessionFrameCallbacks::rawrAePendingEv() const {
+    std::lock_guard<std::mutex> lock(rawrAeMutex_);
+    return rawrAe_->pendingEv();
+}
+
 void SessionFrameCallbacks::updateRawrAe(const image_scopes::SceneExposureStatsData* stats, float clipLuma,
                                          float meterScale, const rawrcam::metadata::FrameMetadataSnapshot& metadata,
                                          std::uint64_t timestampNs) {
@@ -243,6 +253,8 @@ void SessionFrameCallbacks::updateRawrAe(const image_scopes::SceneExposureStatsD
         setDayBlue(0.0f, false, 0.0);
         return;
     }
+    // Held for a ladder capture (Ed's Bracket): neither the filter nor the request moves.
+    if (rawrAeHold_.load(std::memory_order_relaxed)) return;
     // One-shot bracket/probe exposures say nothing about the repeating scene (and a late one from another lens must not
     // switch the controller in use, nor push a parked lens's out of the stash).
     if (!stats || !(clipLuma > 0.0f) || metadata.loficExposureTransient ||

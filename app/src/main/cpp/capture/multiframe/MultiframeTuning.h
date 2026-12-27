@@ -48,8 +48,8 @@ struct MultiframeTuning {
     // exposure over Camera2 AE (the user's exposure in manual) in EV; 0 = at
     // Camera2 AE. Always at least +1 EV over the ZSL reference.
     float longFrameEv = 0.0f;
-    // One slot, two meanings by mergeAlgorithm (journal layout). Rexture (Ed's #180): the number of validated
-    // post-shutter long frames at the end of the journal. Rawr 17U fork, HDR+ Bracketed (mergeAlgorithm 3): set at the
+    // One slot, two meanings by mergeAlgorithm (journal layout). Rexture: unused since Ed's Bracket (#243) replaced
+    // the long frames (#180); older journals hold their count. Rawr 17U fork, HDR+ Bracketed (mergeAlgorithm 3): set at the
     // shutter, not from settings; 1 = underexposed ZSL burst plus post-shutter long frames, 0 = older journals' dark
     // post-shutter frames.
     union {

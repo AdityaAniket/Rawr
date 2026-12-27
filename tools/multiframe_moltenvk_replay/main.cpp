@@ -141,6 +141,8 @@ rawrcam::metadata::FrameMetadataSnapshot frameMetadata(const std::string& metada
     if (!exposureNs.empty()) out.exposureTimeNs = std::stoll(exposureNs);
     const auto sensitivity = tsv(metadata, "sensitivity");
     if (!sensitivity.empty()) out.sensitivity = std::stoi(sensitivity);
+    const auto asked = tsv(metadata, "requestedSensitivity");
+    if (!asked.empty()) out.requestedSensitivity = std::stoi(asked);
     const auto neutral = tsv(metadata, "neutralColorPoint");
     if (!neutral.empty()) {
         std::istringstream in(neutral);
@@ -478,6 +480,11 @@ struct TuneOpts {
     bool rextureFullDetailStep = false;
     bool rextureMovingRestore = true;   // --rexture-moving 0|1 (moving-texture restore, on by default)
     bool rextureShadowWeighting = false;
+    bool rextureLadder = false;  // merge a ladder dump's short frames after its normal frames
+    std::vector<int> ladderSkip; // ladder test: bundle frames of short steps left out
+    std::vector<int> ladderKeep; // ladder test: which frames of each short step are merged (0 = first); empty = all
+    std::string ladderFlow;      // ladder test: DIR/flow_NN.f32 (NN = bundle frame) replaces the GPU alignment of that short frame
+    std::string dumpFlow;        // ladder test: DIR/flow_NN.f32 written from the GPU alignment (--ladder-flow then gives brightness only)
     // Quad (2x2 block CFA) input, experimental: frames get the app's gain field (fitted on frame 0) and disparity
     // correction, then "detail"/"detailplus" remosaic every frame to Bayer (the app's burst path) while "direct"
     // merges the quad frames as they are, with the reference remosaiced by --quad-fallback as the Bayer base.
@@ -1005,6 +1012,15 @@ int replay(const std::string& path, const std::filesystem::path& outputDir, cons
         if (out.size() != burst.size()) return std::vector<float>{};
         return out;
     }();
+    // Ladder dumps: the one-shot frames (non-zero optimizedStillRequestId) follow the normal ZSL frames and are never part of
+    // the normal burst.
+    std::size_t normalCount = 0;
+    while (normalCount < bundle.frames.size()) {
+        const auto id = tsv(bundle.frames[normalCount].metadata, "optimizedStillRequestId");
+        if (!id.empty() && id != "0") break;
+        ++normalCount;
+    }
+    if (normalCount < 2) throw std::runtime_error("bundle needs at least two normal frames");
     const auto middleIndex = static_cast<std::uint32_t>(burst.size() / 2);
     if (!tune.reference.empty() && std::isdigit(static_cast<unsigned char>(tune.reference[0]))) {
         originalRef = std::stoul(tune.reference);
@@ -1163,10 +1179,12 @@ int replay(const std::string& path, const std::filesystem::path& outputDir, cons
     std::vector<rawr::raw_gpu_pipeline::BurstFrame> runFrames = burst;
     std::uint32_t runRef = static_cast<std::uint32_t>(originalRef);
     std::uint32_t metaRef = runRef;
-    int useFrames = static_cast<int>(burst.size());
-    if (tune.maxFrames >= 4 && tune.maxFrames < static_cast<int>(burst.size())) {
+    int useFrames = static_cast<int>(normalCount);
+    if (originalRef >= normalCount) throw std::invalid_argument("reference is a ladder frame");
+    runFrames.resize(normalCount);
+    if (tune.maxFrames >= 4 && tune.maxFrames < static_cast<int>(normalCount)) {
         useFrames = tune.maxFrames;
-        const int total = static_cast<int>(burst.size());
+        const int total = static_cast<int>(normalCount);
         const int refOrig = static_cast<int>(originalRef);
         int start = refOrig - useFrames / 2;
         if (start < 0) start = 0;
@@ -1183,7 +1201,8 @@ int replay(const std::string& path, const std::filesystem::path& outputDir, cons
         metaRef = static_cast<std::uint32_t>(refOrig);
         }
     }
-    if (tune.rextureShadowWeighting) {
+    // (a ladder dump's long frames are picked below, by its own rule: here there are only normal frames, AE drift and all)
+    if (tune.rextureShadowWeighting && !tune.rextureLadder) {
         const auto referenceIso = metadata[metaRef].sensitivity;
         const auto referenceExposure = runFrames[runRef].exposure;
         for (std::size_t i = 0; i < runFrames.size(); ++i) {
@@ -1194,6 +1213,44 @@ int replay(const std::string& path, const std::filesystem::path& outputDir, cons
         }
     }
     rawr::raw_gpu_pipeline::AndroidBurstCoordinator coordinator;
+    std::vector<std::size_t> bundleIndex(runFrames.size(), 0);  // bundle frame of each ladder entry appended below
+    std::optional<std::uint32_t> ladderFirstLong;
+    if (tune.rextureLadder) {
+        const auto exposures = rawrcam::capture::multiframe::ladderExposures(metadata);
+        if (tune.rextureShadowWeighting) {   // the ladder's long frames go before its short ones
+            const auto firstLong = static_cast<std::uint32_t>(runFrames.size());
+            // The ladder asked for these at the base's ISO; the report can differ by a step (50 for 51).
+            const auto refIso = metadata[originalRef].sensitivity;
+            for (std::size_t i = normalCount; i < burst.size(); ++i)
+                if (std::abs(metadata[i].sensitivity - refIso) * 100 <= 3 * refIso &&
+                    burst[i].exposure >= burst[originalRef].exposure * rawrcam::capture::multiframe::kRextureLongFrameMinRatio) {
+                    runFrames.push_back(burst[i]);
+                    bundleIndex.push_back(i);
+                }
+            if (runFrames.size() == firstLong) throw std::invalid_argument("--rexture-shadow-weighting: no long frames in the bundle");
+            ladderFirstLong = firstLong;
+            std::cerr << "ladder long=" << runFrames.size() - firstLong << '\n';
+        }
+        const auto first = static_cast<std::uint32_t>(runFrames.size());
+        double stepExposure = 0.0;   // a step's frames arrive together, at one exposure
+        int copy = 0;
+        for (std::size_t i = normalCount; i < burst.size(); ++i)
+            if (exposures[i] > 0.0 && exposures[i] * 1.5e-6 < burst[originalRef].exposure) {
+                copy = std::abs(exposures[i] - stepExposure) <= 0.25 * stepExposure ? copy + 1 : 0;
+                if (copy == 0) stepExposure = exposures[i];
+                std::cerr << "ladder frame=" << i << " exposure_us=" << exposures[i] << " copy=" << copy << '\n';
+                if (std::find(tune.ladderSkip.begin(), tune.ladderSkip.end(), int(i)) != tune.ladderSkip.end()) continue;
+                if (!tune.ladderKeep.empty() &&
+                    std::find(tune.ladderKeep.begin(), tune.ladderKeep.end(), copy) == tune.ladderKeep.end())
+                    continue;
+                runFrames.push_back(burst[i]);
+                runFrames.back().exposure = float(exposures[i] * 1.0e-6);
+                bundleIndex.push_back(i);
+            }
+        if (runFrames.size() == first) throw std::invalid_argument("--rexture-ladder: no short frames in the bundle");
+        coordinator.setRextureLadder(first);
+        std::cerr << "ladder before_short=" << first << " short=" << runFrames.size() - first << '\n';
+    }
     if (std::getenv("RAWR_WARMUP") != nullptr) {
         // Exercise the app's pre-warm path: pipelines now, arena in initialize().
         const auto warmBegin = Clock::now();
@@ -1208,10 +1265,27 @@ int replay(const std::string& path, const std::filesystem::path& outputDir, cons
             context, tune.dumpStages, [&](const stagedump::StageDump::Record& record) { commands.submit(context.q, record); });
         coordinator.setRextureObserver(stagedump::makeRextureObserver(*stageDump, tune.injectFlow));
     }
+    std::unique_ptr<stagedump::StageDump> flowDump;
+    if (!tune.dumpFlow.empty()) {
+        if (tune.mergeAlgorithm != "rexture" || stageDump) throw std::invalid_argument("--dump-flow needs --merge rexture and no --dump-stages");
+        flowDump = std::make_unique<stagedump::StageDump>(
+            context, tune.dumpFlow, [&](const stagedump::StageDump::Record& record) { commands.submit(context.q, record); });
+        coordinator.setRextureProbe([&](const char* stage, std::uint32_t frame, const rawr::raw_gpu_pipeline::ResourceArena& arena) {
+            if (std::string(stage) != "companion_align") return;
+            const std::size_t bundle = frame < bundleIndex.size() && bundleIndex[frame] != 0 ? bundleIndex[frame] : frame;
+            char name[24];
+            std::snprintf(name, sizeof(name), "flow_%02zu", bundle);
+            flowDump->image(name, arena.image("rx_flow_l3"), 2);
+            if (tune.rextureLadder && tune.ladderFlow.empty()) {   // the ladder aligner's brightness grid
+                std::snprintf(name, sizeof(name), "bright_%02zu", bundle);
+                flowDump->image(name, arena.image("rx_bright"), 2);
+            }
+        });
+    }
     coordinator.setRextureDetailRestore(tune.rextureDetailRestore);
     coordinator.setRextureFullDetailStep(tune.rextureFullDetailStep);
     coordinator.setRextureMovingRestore(tune.rextureMovingRestore);
-    coordinator.setRextureShadowWeighting(tune.rextureShadowWeighting);
+    coordinator.setRextureShadowWeighting(tune.rextureShadowWeighting, ladderFirstLong);
     vktest::Img quadBaseImage{};
     if (tune.quad == "direct") {
         if (originalRef != quadRefHint) throw std::invalid_argument("--quad direct: reference moved after decode");
@@ -1236,6 +1310,31 @@ int replay(const std::string& path, const std::filesystem::path& outputDir, cons
         std::vector<std::uint16_t>().swap(quadBaseHost);
         coordinator.setRextureQuad(true, quadBaseImage.v);
         std::cerr << "quad_direct base=" << tune.quadFallback << " ref=" << originalRef << '\n';
+    }
+    std::vector<float> ladderFlow, ladderBrightness;
+    if (!tune.ladderFlow.empty()) {
+        if (!tune.rextureLadder || tune.cpuAlign > 0) throw std::invalid_argument("--ladder-flow needs --rexture-ladder and no --cpu-align");
+        // DIR/flow_NN.f32 and DIR/bright_NN.f32 (NN = bundle frame), two floats per tile of the flow grid.
+        const auto loadGrid = [&](const char* kind, std::vector<float>& out, std::uint32_t frame, std::uint32_t gw,
+                                  std::uint32_t gh) -> const float* {
+            if (frame >= bundleIndex.size() || bundleIndex[frame] == 0) return nullptr;
+            char name[32];
+            std::snprintf(name, sizeof(name), "/%s_%02zu.f32", kind, bundleIndex[frame]);
+            std::ifstream file(tune.ladderFlow + name, std::ios::binary | std::ios::ate);
+            const std::size_t values = std::size_t(gw) * gh * 2u;
+            if (!file || static_cast<std::size_t>(file.tellg()) != values * sizeof(float))
+                throw std::runtime_error("--ladder-flow: missing or wrong-sized " + tune.ladderFlow + name);
+            out.resize(values);
+            file.seekg(0);
+            file.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(values * sizeof(float)));
+            return out.data();
+        };
+        coordinator.setExternalFlow({}, [&, loadGrid](std::uint32_t frame, std::uint32_t gw, std::uint32_t gh) {
+            return loadGrid("flow", ladderFlow, frame, gw, gh);
+        });
+        coordinator.setRextureLadderBrightness([&, loadGrid](std::uint32_t frame, std::uint32_t gw, std::uint32_t gh) {
+            return loadGrid("bright", ladderBrightness, frame, gw, gh);
+        });
     }
 #ifdef RAWR_HAVE_ALIGN_CPU
     std::unique_ptr<CpuAlignFeed> cpuFeed;
@@ -1582,7 +1681,7 @@ int main(int argc, char** argv) {
         " [--dump-linear] [--native-rgb 0|1] [--dump-cfa] [--repeat N] [--noise-source recorded|camera2|legacy|calibrated|burst]"
         " [--cal-profile FILE]"
          " [--max-frames I] [--rexture-detail-restore 0|1|2] [--rexture-moving 0|1] [--suffix STR] [--dump-base] [--dump-all-singles] [--dump-raw16] [--export-dng DIR] [--export-merged-dng FILE] [--merge rexture|hdrplus-freq] [--rexture-strip-rows N] [--hdrplus-strength F] [--hdrplus-tile 16|32] [--hdrplus-search 32|64|128] [--hdrplus-faithful] [--affine-deadzone F] [--affine-softness F] [--affine-isotropic] [--fallback-chroma GAIN] [--fallback-luma GAIN] [--fallback-max-sigma PX] [--no-hot-pixels] [--hot-pixel-list FILE]"
-         " [--rexture-shadow-weighting] [--reference recorded|middle|sharpest|darkest] INPUT [INPUT2 ...]\n"
+         " [--rexture-ladder] [--ladder-flow DIR] [--rexture-shadow-weighting] [--reference recorded|middle|sharpest|darkest] INPUT [INPUT2 ...]\n"
          "  --rexture-shadow-weighting: treat brighter companions at the same ISO as shadow frames; select a normal base.\n"
          "  INPUT: FILE.rzsl | DNG_DIR or dng:DNG_DIR (every *.dng, name-sorted, is one burst)"
          " | rawburst:DIR | synthetic:{shifted,static,flat,motion,dark}";
@@ -1622,6 +1721,19 @@ int main(int argc, char** argv) {
             }
             else if (a == "--rexture-moving") tune.rextureMovingRestore = std::stoi(need(a.c_str())) != 0;
             else if (a == "--rexture-shadow-weighting") tune.rextureShadowWeighting = true;
+            else if (a == "--rexture-ladder") tune.rextureLadder = true;
+            else if (a == "--ladder-skip") {
+                if (++i >= argc) throw std::invalid_argument("--ladder-skip needs a list");
+                std::istringstream list(argv[i]);
+                for (std::string item; std::getline(list, item, ',');) tune.ladderSkip.push_back(std::stoi(item));
+            }
+            else if (a == "--ladder-keep") {
+                if (++i >= argc) throw std::invalid_argument("--ladder-keep needs a list");
+                std::istringstream list(argv[i]);
+                for (std::string item; std::getline(list, item, ',');) tune.ladderKeep.push_back(std::stoi(item));
+            }
+            else if (a == "--ladder-flow") tune.ladderFlow = need(a.c_str());
+            else if (a == "--dump-flow") tune.dumpFlow = need(a.c_str());
             else if (a == "--suffix") tune.suffix = need(a.c_str());
             else if (a == "--dump-base") tune.dumpBase = true;
             else if (a == "--dump-all-singles") tune.dumpAllSingles = true;

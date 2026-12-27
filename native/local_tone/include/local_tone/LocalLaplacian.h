@@ -194,7 +194,7 @@ struct LlfApplyInfo {
     std::uint32_t width = 0, height = 0;  // must match the slot's last analyse
     ImageRef target;                      // receives the gain in place (same image as analysed)
     // Optional, a distinct image of the same size (another copy of the scene, e.g. the SDR display copy): receives
-    // the same gain and, with dehaze, is recovered with the target's transmission. The filter runs once.
+    // the same gain and, with dehaze, the target's per-channel dehaze ratio. The filter runs once.
     ImageRef secondTarget;
     LlfPlan plan;
     VkBuffer debugGain = VK_NULL_HANDLE;  // optional: width x height floats, the gain

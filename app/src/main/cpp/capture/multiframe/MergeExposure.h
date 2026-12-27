@@ -35,19 +35,6 @@ inline constexpr bool isStackerMerge(std::uint32_t a) noexcept {
 inline constexpr std::uint32_t kMergeAlgorithmRexture = 4u;
 inline constexpr std::uint64_t kRextureMaxPixels = 56'000'000ull;
 inline constexpr double kRextureLongFrameMinRatio = 1.4142135623730951;  // +0.5 EV
-inline constexpr std::uint32_t kMaxRextureLongFrames = 2u;
-
-inline constexpr std::uint32_t rextureLongFrameBudget(std::uint32_t maxFrames, std::uint32_t freeSlots) noexcept {
-    // Keep room in the final burst for at least two normal frames.
-    return maxFrames > 2u ? std::min({kMaxRextureLongFrames, maxFrames - 2u, freeSlots}) : 0u;
-}
-
-inline bool usableRextureLongFrame(const metadata::FrameMetadataSnapshot& base,
-                                  const metadata::FrameMetadataSnapshot& longer) noexcept {
-    return base.sensitivity > 0 && base.sensitivity == longer.sensitivity && base.exposureTimeNs > 0 &&
-           double(longer.exposureTimeNs) >= kRextureLongFrameMinRatio * double(base.exposureTimeNs);
-}
-
 // Linear RAW exposure of one delivered frame: exposure time x sensor gain
 // (the post-RAW boost is applied after RAW, so it is not part of the signal).
 // Reported (CaptureResult) values, falling back to the request copy; 0 when
@@ -57,6 +44,37 @@ inline double linearExposure(const metadata::FrameMetadataSnapshot& m) noexcept 
     const std::int32_t iso = m.sensitivity > 0 ? m.sensitivity : m.requestedSensitivity.value_or(0);
     if (time <= 0 || iso <= 0) return 0.0;
     return double(time) * double(iso);
+}
+
+// linearExposure of every frame of a ladder burst. The reported ISO of a very short exposure can be off (a request the
+// pixels show delivered as 400 reported as 438, 800 or 378), so a frame requested at a low ISO, which no sensor mode
+// caps, is taken from its request, converted to the report's ISO coordinate. That coordinate's scale (1, 8, ... by
+// sensor) is report / request of the low request with the longest shutter, where the reports are sound. Higher requests
+// can be capped: their report stands.
+template <class Frames>
+std::vector<double> ladderExposures(const Frames& frames) {
+    std::int32_t lowest = 0;
+    for (const auto& m : frames) {
+        const std::int32_t asked = m.requestedSensitivity.value_or(0);
+        if (asked > 0 && (lowest == 0 || asked < lowest)) lowest = asked;
+    }
+    const std::int32_t lowIso = 4 * lowest;
+    double scale = 0.0;
+    std::int64_t longest = 0;
+    for (const auto& m : frames) {
+        const std::int32_t asked = m.requestedSensitivity.value_or(0);
+        if (asked <= 0 || asked > lowIso || m.sensitivity <= 0 || m.exposureTimeNs <= longest) continue;
+        longest = m.exposureTimeNs;
+        scale = double(m.sensitivity) / double(asked);
+    }
+    std::vector<double> exposures;
+    exposures.reserve(frames.size());
+    for (const auto& m : frames) {
+        const std::int32_t asked = m.requestedSensitivity.value_or(0);
+        const bool fromRequest = scale > 0.0 && asked > 0 && asked <= lowIso && m.exposureTimeNs > 0;
+        exposures.push_back(fromRequest ? double(m.exposureTimeNs) * double(asked) * scale : linearExposure(m));
+    }
+    return exposures;
 }
 
 // Variance scale of an HDR+ Quality merge relative to its reference frame, for the

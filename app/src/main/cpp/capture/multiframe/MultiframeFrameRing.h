@@ -46,7 +46,7 @@ class MultiframeFrameRing {
     // Freeze up to [2, maxFrames] frames for a shutter capture. Returns nullopt
     // when fewer than 2 ready frames exist or any metadata/color/gpu gap is found.
     // Pins immutable images shared by overlapping bursts; live storage remains bounded.
-    std::optional<FrozenBurst> freeze(std::size_t maxFrames);
+    std::optional<FrozenBurst> freeze(std::size_t maxFrames, std::uint64_t beforeNs = 0);
     // Pins one ready frame (by ring frame id) as a single-frame burst.
     std::optional<FrozenBurst> freezeFrame(std::uint64_t frameId);
 

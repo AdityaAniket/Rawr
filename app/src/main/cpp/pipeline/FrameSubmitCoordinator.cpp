@@ -727,7 +727,7 @@ std::optional<FrameSubmitCoordinator::AcquiredSubmit> FrameSubmitCoordinator::ac
     if (startSteps_.on) startSteps_.video = clockNs(CLOCK_MONOTONIC);
     const bool monitorThrottled = monitorHeld ||
         (videoIndex && videoHighFps_.load(std::memory_order_relaxed) && ((videoMonitorTick_++ & 1u) != 0u));
-    if (uiActive && !presentationPaused_ && !metadata.hidePreview && swapchainRenderer_.ready() && !slot->previewSubmitted &&
+    if (uiActive && !presentationPaused_ && !metadata.hidePreview && !metadata.ringOnly && swapchainRenderer_.ready() && !slot->previewSubmitted &&
         !monitorThrottled) {
         uint32_t index = 0;
         const VkResult acquire = swapchainRenderer_.acquireNextImage(slot->imageAvailable, &index);
@@ -749,7 +749,8 @@ std::optional<FrameSubmitCoordinator::AcquiredSubmit> FrameSubmitCoordinator::ac
     } else if (videoIndex && !monitorThrottled) {
         ++previewSkippedDuringVideo_;
     }
-    if (!swapIndex && !videoIndex) {
+    // A ring-only frame has no output, yet must be submitted to reach the ring.
+    if (!swapIndex && !videoIndex && !(metadata.ringOnly && capturePort_.multiframeEnabled())) {
         performanceTracker_.recordDropped();
         return std::nullopt;
     }

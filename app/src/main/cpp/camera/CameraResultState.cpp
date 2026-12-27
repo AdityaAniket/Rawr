@@ -85,6 +85,13 @@ std::optional<CameraPriorityAudit> CameraResultState::observe(CameraControlState
     // Learn the active sensitivity coordinate conversion only from frames whose
     // request provenance actually owns sensitivity. Camera2 Auto/S priority does
     // not own that axis and must never be used to calibrate it.
+    // A sensor mode can deliver less gain than it advertises (the report then shows the cap), so only requests up to
+    // the range's geometric middle, where the startup probe measures, train the mapping.
+    const int32_t advertisedMax = state.capabilities.advertisedSensitivityMax > 0
+                                      ? state.capabilities.advertisedSensitivityMax
+                                      : state.capabilities.sensitivityMax;
+    const auto trainingMax = static_cast<int32_t>(std::llround(
+        std::sqrt(double(std::max(1, state.capabilities.sensitivityMin)) * double(std::max(1, advertisedMax)))));
     // The LOFIC HAL can return its base ISO for an interior request (e.g. 127 -> 50).
     // Learning 50/127 here would make the next frame look ~1.35 EV too dark.
     const bool loficFloor = frame.cameraContext && frame.cameraContext->rawPacked14 &&
@@ -97,8 +104,7 @@ std::optional<CameraPriorityAudit> CameraResultState::observe(CameraControlState
         // These are REQUEST limits: Auto/report ISO may legitimately exceed
         // the manual range and must not be rejected against that range.
         provenance->requestedSensitivity > state.capabilities.sensitivityMin &&
-        (state.capabilities.sensitivityMax <= 0 ||
-         provenance->requestedSensitivity < state.capabilities.sensitivityMax)) {
+        (advertisedMax <= 0 || provenance->requestedSensitivity <= trainingMax)) {
         const double observedRatio =
             static_cast<double>(frame.sensitivity) / static_cast<double>(provenance->requestedSensitivity);
         if (std::isfinite(observedRatio) && observedRatio > 0.0) {

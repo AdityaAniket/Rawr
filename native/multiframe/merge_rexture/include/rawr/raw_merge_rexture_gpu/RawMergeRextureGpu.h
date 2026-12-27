@@ -36,6 +36,9 @@ struct Config {
     // The recorder then also needs the base frame remosaiced to Bayer (RextureRecorder::setQuadBase): the detail fit, the
     // moving restore and the fallback demosaic read it, and colours the burst did not cover take its values.
     bool quad = false;
+    // Experimental exposure ladder: shorter companions for highlights above the base's clip (RX_LADDER shader variants). The
+    // output then holds values above 1.
+    bool ladder = false;
 };
 
 [[nodiscard]] inline bool valid(const Config& c) noexcept {

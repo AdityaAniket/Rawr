@@ -1,0 +1,136 @@
+#version 450
+// Exposure ladder, last pass: highlights the short frames could not measure. They are captured after the reference frame, so
+// what moved in between (leaves or cloth in front of the sky) covers the highlight in all of them: the reference is at white
+// there and the short frames read something dark. Those pixels, and RADIUS around them where the two got mixed, take their
+// colour from the nearest highlights the short frames did measure (pull-push pyramid). A colour the merge did not clip is a
+// measurement and stays: it sets the brightness, the neighbours only set the hue of the clipped colours. Nothing outside
+// what is at white and within RADIUS of such a miss changes.
+// Which colours were clipped is read from the reference's raw frame: around a miss the merge is a mix of the reference (at
+// white) and the short frames (something dark), so its own value does not say that.
+//   op 0  rx_acc_b.r = distance along the row to the nearest miss (RADIUS + 1.. = none)
+//   op 1  level 1 of the pyramid: mean of the trusted pixels of each 2 x 2 (alpha 1 = has any)
+//   op 2  level l from level l - 1
+//   op 3  level l: empty cells take the upsampled level l + 1 (coarsest first)
+//   op 4  apply to linear_output, in place
+#extension GL_GOOGLE_include_directive : require
+#include "rx_common.glsl"
+#include "rx_rgb9e5.glsl"
+
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0, rgba16f) uniform image2D outI;              // the merge (read by ops 0, 1; changed by op 4)
+layout(set = 0, binding = 1, r32ui) readonly uniform uimage2D shortI;    // the short frames' mean colour (rx_short_resolve)
+layout(set = 0, binding = 2, rg16f) uniform image2D distI;               // rx_acc_b, free by now
+layout(set = 0, binding = 3, rgba16f) uniform image2D pyrI;              // rx_acc_a, free by now: levels side by side
+layout(set = 0, binding = 4, r16ui) readonly uniform uimage2D refI;       // the reference frame (Bayer)
+layout(push_constant) uniform P {
+    int op, w, h, cfa;
+    vec4 black;
+    ivec2 srcAt, srcSize, dstAt, dstSize;   // pyramid level read / written: its corner in pyrI and its size
+    float white;
+} p;
+
+const int RADIUS = 6;
+
+float brightest(vec3 c) { return max(c.r, max(c.g, c.b)); }
+float clippedAt(vec3 c) { return smoothstep(0.95, 0.99, brightest(c)); }
+float shortPeak(ivec2 q) { return brightest(rxUnpackRgb9e5(imageLoad(shortI, q).r)); }
+// at white in the merge, dark in the short frames (or not seen by them)
+bool missedAt(ivec2 q) { return clippedAt(imageLoad(outI, q).rgb) > 0.5 && shortPeak(q) < 0.7; }
+// within RADIUS (Euclidean) of a miss
+bool nearMiss(ivec2 q) {
+    for (int dy = -RADIUS; dy <= RADIUS; ++dy) {
+        const ivec2 r = q + ivec2(0, dy);
+        if (r.y < 0 || r.y >= p.h) continue;
+        const float d = imageLoad(distI, r).r;
+        if (d * d + float(dy * dy) <= float(RADIUS * RADIUS)) return true;
+    }
+    return false;
+}
+// The reference's colour at q: per colour, the mean of its samples in the 3 x 3 around q.
+vec3 referenceAt(ivec2 q) {
+    vec3 sum = vec3(0.0), n = vec3(0.0);
+    for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx) {
+            const ivec2 r = q + ivec2(dx, dy);
+            if (any(lessThan(r, ivec2(0))) || any(greaterThanEqual(r, ivec2(p.w, p.h)))) continue;
+            const float v = rxNormFromRaw(float(imageLoad(refI, r).r), r, p.black, p.white);
+            const int c = rxChannel(r, rxBayerCfa(p.cfa));
+            if (c == 0) { sum.r += v; n.r += 1.0; }
+            else if (c == 1) { sum.g += v; n.g += 1.0; }
+            else { sum.b += v; n.b += 1.0; }
+        }
+    return sum / max(n, vec3(1.0));
+}
+// Level src, bilinearly upsampled 2x at pixel q of the level below: rgb = sum over its filled cells, a = their weight.
+vec4 upsampled(ivec2 q) {
+    const vec2 at = vec2(q) * 0.5 - 0.25;
+    const ivec2 i0 = ivec2(floor(at));
+    const vec2 f = at - vec2(i0);
+    vec4 sum = vec4(0.0);
+    for (int j = 0; j < 2; ++j)
+        for (int i = 0; i < 2; ++i) {
+            const vec4 v = imageLoad(pyrI, p.srcAt + clamp(i0 + ivec2(i, j), ivec2(0), p.srcSize - 1));
+            const float w = (i == 0 ? 1.0 - f.x : f.x) * (j == 0 ? 1.0 - f.y : f.y) * v.a;
+            sum += vec4(w * v.rgb, w);
+        }
+    return sum;
+}
+
+void main() {
+    const ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 size = ivec2(p.w, p.h);
+    if (p.op == 0) {
+        if (any(greaterThanEqual(q, size))) return;
+        float d = 255.0;
+        if (missedAt(q)) d = 0.0;
+        else
+            for (int dx = 1; dx <= RADIUS; ++dx)
+                if ((q.x - dx >= 0 && missedAt(q - ivec2(dx, 0))) || (q.x + dx < p.w && missedAt(q + ivec2(dx, 0)))) {
+                    d = float(dx);
+                    break;
+                }
+        imageStore(distI, q, vec4(d));
+        return;
+    }
+    if (any(greaterThanEqual(q, p.dstSize))) return;
+    if (p.op == 1 || p.op == 2) {
+        vec4 sum = vec4(0.0);
+        for (int j = 0; j < 2; ++j)
+            for (int i = 0; i < 2; ++i) {
+                if (p.op == 1) {
+                    const ivec2 r = min(2 * q + ivec2(i, j), size - 1);
+                    const vec3 c = imageLoad(outI, r).rgb;
+                    if (clippedAt(c) > 0.5 && shortPeak(r) >= 0.9 && !nearMiss(r)) sum += vec4(c, 1.0);
+                } else {
+                    const vec4 v = imageLoad(pyrI, p.srcAt + min(2 * q + ivec2(i, j), p.srcSize - 1));
+                    sum += vec4(v.a * v.rgb, v.a);
+                }
+            }
+        imageStore(pyrI, p.dstAt + q, sum.a > 0.0 ? vec4(sum.rgb / sum.a, 1.0) : vec4(0.0));
+        return;
+    }
+    if (p.op == 3) {
+        if (imageLoad(pyrI, p.dstAt + q).a > 0.0) return;
+        const vec4 up = upsampled(q);
+        if (up.a > 1e-3) imageStore(pyrI, p.dstAt + q, vec4(up.rgb / up.a, 1.0));
+        return;
+    }
+    const vec4 own = imageLoad(outI, q);
+    const float clipped = clippedAt(own.rgb);
+    if (!(clipped > 0.0) || !nearMiss(q)) return;
+    const vec4 up = upsampled(q);
+    if (!(up.a > 1e-3)) return;   // nothing measured within reach
+    const vec3 fill = up.rgb / up.a;
+    const vec3 ref = referenceAt(q);
+    const vec3 lost = smoothstep(vec3(0.90), vec3(0.97), ref);
+    // Where every colour the reference clipped reads clearly above white, the short frames did measure the pixel: it stays
+    // (next to a hole in a thin bright rail, the neighbours' average would otherwise overwrite what was measured there).
+    const vec3 atClip = mix(vec3(16.0), own.rgb, lost);
+    const float measured = smoothstep(1.05, 1.5, min(atClip.r, min(atClip.g, atClip.b)));
+    const vec3 kept = 1.0 - lost;
+    const float n = kept.r + kept.g + kept.b;
+    const vec3 ratio = log(max(ref, vec3(1e-3)) / max(fill, vec3(1e-3)));
+    const float k = n > 1e-3 ? min(exp(dot(kept, ratio) / n), 1.0) : 1.0;
+    const vec3 value = own.rgb + lost * (max(fill * k, own.rgb) - own.rgb);
+    imageStore(outI, q, vec4(mix(own.rgb, value, clipped * (1.0 - measured)), own.a));
+}

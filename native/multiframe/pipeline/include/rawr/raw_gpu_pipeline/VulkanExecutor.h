@@ -76,6 +76,17 @@ enum class ShaderId : std::uint32_t {
     RxFinalizeQuad,
     RxMergedCfaQuad,
     RxFbFlagsQuad,
+    RxFramePrepLadder,
+    RxRobustLadder,
+    RxAccumulateLadder,
+    RxFinalizeLadder,
+    RxMergedCfaLadder,
+    RxEvenLadder,
+    RxKernelCovLadder,
+    RxMovingLadder,
+    RxLadderAlign,
+    RxShortResolve,
+    RxHighlightFill,
     Count
 };
 struct ImageBinding {

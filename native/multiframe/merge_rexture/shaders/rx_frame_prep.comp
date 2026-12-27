@@ -45,7 +45,12 @@ shared vec4 sGuide[G_T * G_T];                  // (R, G, B, base-only GAT grey)
 
 float normalizedRaw(ivec2 q, ivec2 size) {
     q = clamp(q, ivec2(0), size - 1);
+#ifdef RX_LADDER
+    const float x = p.gain * rxNormFromRaw(float(imageLoad(rawU16, q).x), q, p.black, p.white);
+    return p.gain > 1.0 ? min(x, RX_CLIP_NORM) : x;
+#else
     return p.gain * rxNormFromRaw(float(imageLoad(rawU16, q).x), q, p.black, p.white);
+#endif
 }
 
 float gat(float x) {

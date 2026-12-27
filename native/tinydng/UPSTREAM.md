@@ -26,7 +26,7 @@ through a C-compatible helper; validation remains at both input boundaries.
 Local writer extensions (Rawr full-DNG parity, same MIT file): `tinydng_write.c`
 additionally emits ActiveArea/DefaultCrop/DefaultScale, UniqueCameraModel,
 rational BlackLevel, BackwardVersion, dual-illuminant color + forward +
-calibration matrices, AnalogBalance, BaselineExposure, DefaultBlackRender, LensInfo, serials,
+calibration matrices, AnalogBalance, BaselineExposure, ShadowScale, DefaultBlackRender, LensInfo, serials,
 RawDataUniqueID, NoiseProfile, DNG camera profile tags (HueSatMap 1/2, LookTable,
 ProfileToneCurve, encodings, ProfileCopyright, BaselineExposureOffset), OpcodeList1/2/3 (re-serialized from generic
 opcodes), DNGPrivateData, IFD0 descriptive tags, Orientation, and a staged

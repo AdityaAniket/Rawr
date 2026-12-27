@@ -38,6 +38,10 @@ layout(set = 0, binding = 12, r16ui) readonly uniform uimage2D mcfaI;
 // Quad (RX_QUAD variants, cfa has RX_CFA_QUAD): the base frame remosaiced to Bayer. The merged own-site CFA is Bayer, and where a colour's merge is not
 // certain it takes this frame's value. Bayer bursts bind the base frame here.
 layout(set = 0, binding = 13, r16ui) readonly uniform uimage2D bayerBaseI;
+#if defined(RX_LADDER) && !defined(RX_MERGED_CFA)
+layout(set = 0, binding = 14, r32ui) readonly uniform uimage2D shortI;    // the short frames' mean colour (rx_short_resolve)
+#include "rx_rgb9e5.glsl"
+#endif
 layout(push_constant) uniform P {
     vec4 black;
     float white;
@@ -48,7 +52,8 @@ layout(push_constant) uniform P {
                              // 0: rcdI is already exported and bounded (verification build, whole-frame RCD)
     vec4 rcdBalance;         // RCD's fixed balance (R, G, B, 1), as in rx_rcd_common.glsl
     int mcfaY0, mcfaRows;    // rows held by the merged own-site CFA
-    int pad0, pad1;
+    float ladderClip;        // ladder whose shortest frame can clip: where its longest short frame clips (0: off)
+    int pad1;
 } p;
 
 #ifndef RX_MERGED_CFA
@@ -183,6 +188,52 @@ Sums sumsAt(ivec2 q0) {
 }
 
 #ifndef RX_MERGED_CFA
+#ifdef RX_LADDER
+// The short frames are few and dim, so their colour is noisy (a recovered sky showed about four times the colour noise of
+// the sky beside it). Colour varies slowly where they are used: it is taken over a 17 x 17 window from pixels of similar
+// brightness; green, which carries the detail, stays the pixel's own.
+vec3 smoothShortColour(ivec2 q0, vec3 own) {
+    vec3 sum = own;
+    float green = own.g;
+    for (int dy = -2; dy <= 2; ++dy)
+        for (int dx = -2; dx <= 2; ++dx) {
+            const ivec2 q = q0 + 4 * ivec2(dx, dy);
+            if ((dx == 0 && dy == 0) || any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(p.w, p.h)))) continue;
+            const uint packed = imageLoad(shortI, q).r;
+            if (packed == 0u) continue;
+            const vec3 v = rxUnpackRgb9e5(packed);
+            const float off = (v.g - own.g) / max(0.15 * own.g, 1e-3);
+            const float w = exp(-off * off - 0.5 * float(dx * dx + dy * dy));
+            sum += w * v;
+            green += w * v.g;
+        }
+    return green > 0.0 ? sum * (own.g / green) : own;
+}
+
+// rgb is the normal frames' merge, which holds min(scene, white). Where it is at white the short frames' own value takes
+// over, by one amount for all three colours: mixing the two colour by colour tints edges where they disagree. Anywhere
+// darker the result is the ordinary merge's, so shadows and edges there are too.
+vec3 takeShorts(ivec2 q0, vec3 rgb) {
+    const vec3 shorts = rxUnpackRgb9e5(imageLoad(shortI, q0).r);   // (0: none, which takes nothing)
+    // (short frames that read nothing above white here are a pixel off the normal ones: keep the normal value)
+    const float take = smoothstep(0.80, 0.97, max(rgb.r, max(rgb.g, rgb.b))) *
+                       smoothstep(1.0, 1.3, max(shorts.r, max(shorts.g, shorts.b)));
+    if (take > 0.0) rgb = mix(rgb, smoothShortColour(q0, shorts), take);
+    // Where no short frame measured anything above sensor white, green at white in the base is only known to be at least that
+    // much, and left there a warm lamp's rim turns purple. It is raised to between red and blue (their geometric mean, after
+    // white balance; rcdBalance is the white balance), never above the larger of them: a red light stays red.
+    const vec3 balanced = rgb * p.rcdBalance.rgb;
+    const float floored = smoothstep(0.90, RX_CLIP_NORM, rgb.g) * (1.0 - smoothstep(1.05, 1.3, max(rgb.r, max(rgb.g, rgb.b))));
+    rgb.g = mix(rgb.g, max(rgb.g, sqrt(max(balanced.r * balanced.b, 0.0)) / p.rcdBalance.g), floored);
+    // Where every short frame clips (a sun), green is a mix of the steps' own clip levels, below red and blue after
+    // white balance, and turns purple. Above the first step's clip level it is raised the same way, fading in.
+    if (p.ladderClip > 0.0)
+        rgb.g = mix(rgb.g, max(rgb.g, sqrt(max(balanced.r * balanced.b, 0.0)) / p.rcdBalance.g),
+                    smoothstep(0.75 * p.ladderClip, p.ladderClip, rgb.g));
+    return rgb;
+}
+#endif
+
 Fin finalizeAt(ivec2 q0) {
     const Sums sums = sumsAt(q0);
     const vec3 total = sums.total, merged = sums.merged;
@@ -203,6 +254,9 @@ Fin finalizeAt(ivec2 q0) {
     for (int c = 0; c < 3; ++c)
         if (isnan(f.rgb[c]) || isinf(f.rgb[c])) f.rgb[c] = (isnan(base[c]) || isinf(base[c])) ? 0.0 : base[c];
     if (isnan(conf)) conf = 0.0;
+#ifdef RX_LADDER
+    f.rgb = takeShorts(q0, f.rgb);
+#endif
     f.conf = conf;
     f.neff = min(neff.x, min(neff.y, neff.z));
     f.neffOwn = neff[rxChannel(q0, p.cfa)];

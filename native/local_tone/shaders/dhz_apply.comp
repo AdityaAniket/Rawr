@@ -2,7 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 // Standalone dehaze recovery in place (when the local Laplacian is off; otherwise it is fused into the
 // local Laplacian's full-size passes). Mode bit 0: debug transmission; bit 1: also recover the second target
-// with the first target's transmission.
+// by the first target's ratio.
 layout(local_size_x = 16, local_size_y = 16) in;
 layout(binding = 5, rgba16f) uniform image2D target;
 layout(binding = 7, rgba16f) uniform image2D target2;  // mode bit 1
@@ -18,7 +18,7 @@ void main() {
     imageStore(target, q, vec4(o, px.a));
     if ((pc.mode & 2u) != 0u) {
         vec4 p2 = imageLoad(target2, q);
-        imageStore(target2, q, vec4(dhzRecoverWith(p2.rgb, t, pc.invExposure, st.A.rgb), p2.a));
+        imageStore(target2, q, vec4(dhzRecoverCompanion(p2.rgb, px.rgb, o), p2.a));
     }
     if ((pc.mode & 1u) != 0u) dbg[uint(q.y) * pc.w + uint(q.x)] = t;
 }

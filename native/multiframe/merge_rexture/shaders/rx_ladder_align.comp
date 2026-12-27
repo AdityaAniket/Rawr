@@ -1,0 +1,844 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Exposure ladder: alignment and brightness of one short frame against the light measured so far (the base, then the
+// longer short frames). The base alone cannot be the reference: it is clipped where the short frames carry signal and they
+// are noise everywhere else. One dispatch per step (p.op), per 16 x 16 tile; matching runs on the half-resolution greens.
+// The running average is its own: the merge's accumulators weigh samples for the output, which reads low as a measure.
+//   INIT    the base starts the running average (once)
+//   FRAME   greens of the short frame (own units) and whether their surroundings are unclipped
+//   MERGED  the running average (base white = 1) and whether a frame measured it unclipped
+//   BLOWN   tiles with a clipped base sample
+//   SEED    the frame's flow from the base alignment as the prediction (the longest short frames)
+//   MATCH   per tile: whole-pixel search by normalised correlation, then Gauss-Newton on shift and brightness
+//   GLOBAL  the camera's shift in this frame, from all matched tiles: replaces wild predictions of tiles that never matched.
+//           Also its motion with roll and scale, which says where an edge moved along itself
+//   SMOOTH  unsure tiles take their neighbours' shift, a straight edge takes the direction along itself from them;
+//           writes the flow image
+//   SUMS    per tile: how much light the aligned frame carries against the merge
+//   OFF     tiles whose lamp was off in this frame (mains flicker)
+//   SCALE   the longest short frames: one factor for the whole frame, what its exposure really was
+//   BRIGHT  brightness correction and trust per tile, and the prediction for the next frame
+//   REFINE  unmatched tiles along clipped areas: the flow that lays the frame, cut off at white, onto the base
+//   ADD     the aligned frame joins the running average
+#include "rx_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, r16ui) readonly uniform uimage2D rawU16;   // the short frame; the base for INIT and BLOWN
+layout(set = 0, binding = 1, rg32f) uniform image2D sumI;     // half resolution: (sum of weight x green, sum of weight)
+layout(set = 0, binding = 2, rg32f) uniform image2D flowI;
+layout(set = 0, binding = 3, rg32f) uniform image2D brightI;
+layout(set = 0, binding = 4, rg16f) uniform image2D frameI;    // half resolution: (green, unclipped)
+layout(set = 0, binding = 5, rg16f) uniform image2D mergedI;   // half resolution: (green, measured)
+layout(set = 0, binding = 6, rgba32f) uniform image2D tileA;   // MATCH: (shift x, shift y, confidence, shape); SUMS: (judged, dark, merged, frame)
+layout(set = 0, binding = 7, rgba32f) uniform image2D tileB;   // (steady, lamp off, has matched)
+layout(set = 0, binding = 8, rg32f) uniform image2D predictI;  // where the next frame's search starts
+layout(set = 0, binding = 9, r32f) uniform image2D blownI;
+layout(set = 0, binding = 10, r16f) uniform image2D baseI;     // half resolution: the base's green, cut off at white
+
+layout(push_constant) uniform P {
+    vec4 black;
+    float white;
+    int w, h, cfa, op;
+    float gain;      // reference exposure / frame exposure
+    int longFrame;   // as long as the longest short frame: its mains flicker averages out
+} p;
+
+const int OP_FRAME = 0, OP_MERGED = 1, OP_BLOWN = 2, OP_SEED = 3, OP_MATCH = 4, OP_SMOOTH = 5, OP_SUMS = 6, OP_OFF = 7, OP_BRIGHT = 8, OP_INIT = 9, OP_ADD = 10, OP_GLOBAL = 11, OP_SCALE = 12, OP_REFINE = 13;
+// SCALE: merged light (base white = 1, summed over half-resolution pixels) from which a frame's own measure is used.
+const float SCALE_SIGNAL = 100.0;
+const int BINS = 256;   // GLOBAL: 2 px histogram bins of one axis
+// A confidence this low is noise, one this high a match of the tile's own.
+const float CONF_FLOOR = 0.01, CONF_OWN = 0.1;
+// GLOBAL: a prediction this far (px) from the camera's shift starts, and fully is, stray.
+const float NEAR = 4.0, STRAY = 12.0;
+// A handheld burst does not move this far (full-resolution pixels) from the frame's common shift: such a match is a false one.
+const float FAR = 32.0;
+const int SEARCH = 3, HALF = 12, WIN = 2 * HALF, CANDIDATES = (2 * SEARCH + 1) * (2 * SEARCH + 1);
+const int MARGIN = 7, REGION = WIN + 2 * MARGIN;   // the search, one pixel of refinement, bilinear and gradient
+
+shared float sA[WIN * WIN];          // merged green where usable, else 0
+shared float sB[REGION * REGION];    // frame green x gain around the predicted position
+shared uint sOk[(REGION * REGION + 31) / 32];
+shared float sCost[CANDIDATES], sAA[CANDIDATES], sAB[CANDIDATES];
+shared float sPart[64 * 9];
+shared vec4 sStep;                   // (u y, u x, scale, stop)
+shared vec3 sTensor;                 // MATCH: what the gradients say about the shift (xx, xy, yy)
+shared uint sHist[2 * BINS];         // GLOBAL: matched shifts, x then y
+shared vec4 sFit[64 * 5];            // GLOBAL: each lane's normal equations of the camera motion (4 columns, right side)
+shared vec4 sModel;                  // GLOBAL: (shift x, shift y, scale, roll)
+
+float level() { return max(0.3, 0.002 * p.gain); }   // what this frame still reads above its noise
+
+float sampleRaw(ivec2 q) {
+    return rxNormFromRaw(float(imageLoad(rawU16, q).x), q, p.black, p.white);
+}
+
+// The two greens of the 2 x 2 quad at half position q, and the largest sample of its four.
+void quad(ivec2 q, out float green, out float peak) {
+    float sum = 0.0;
+    peak = -1.0;
+    for (int k = 0; k < 4; ++k) {
+        const ivec2 site = q * 2 + ivec2(k & 1, k >> 1);
+        const float v = sampleRaw(site);
+        peak = max(peak, v);
+        if (rxChannel(site, p.cfa) == 1) sum += v;
+    }
+    green = 0.5 * sum;
+}
+
+// Green of the frame bound to binding 0 at half position q, 3 x 3 tent, and whether the 6 x 6 around it is unclipped.
+vec2 tentGreen(ivec2 q) {
+    const ivec2 last = imageSize(frameI) - 1;
+    float green = 0.0, peak = -1.0;
+    for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx) {
+            float g, m;
+            quad(clamp(q + ivec2(dx, dy), ivec2(0), last), g, m);
+            green += g * (dx == 0 ? 0.5 : 0.25) * (dy == 0 ? 0.5 : 0.25);
+            peak = max(peak, m);
+        }
+    return vec2(green, peak < 0.9 ? 1.0 : 0.0);
+}
+
+// tentGreen for a workgroup's 8 x 8, its 10 x 10 quads read once (36 loads a pixel otherwise).
+void opFrame(ivec2 q) {
+    const int lane = int(gl_LocalInvocationIndex);
+    const ivec2 last = imageSize(frameI) - 1, origin = ivec2(gl_WorkGroupID.xy) * 8 - 1;
+    for (int i = lane; i < 100; i += 64) {
+        float g, m;
+        quad(clamp(origin + ivec2(i % 10, i / 10), ivec2(0), last), g, m);
+        sA[i] = g;
+        sB[i] = m;
+    }
+    barrier();
+    if (any(greaterThan(q, last))) return;
+    const ivec2 at = q - origin;
+    float green = 0.0, peak = -1.0;
+    for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx) {
+            const int i = (at.y + dy) * 10 + at.x + dx;
+            green += sA[i] * (dx == 0 ? 0.5 : 0.25) * (dy == 0 ? 0.5 : 0.25);
+            peak = max(peak, sB[i]);
+        }
+    imageStore(frameI, q, vec4(green, peak < 0.9 ? 1.0 : 0.0, 0.0, 0.0));
+}
+
+// The two greens of the quad at half position q, each scaled by k and then cut off at white.
+float cutQuad(ivec2 q, float k) {
+    float sum = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        const ivec2 site = q * 2 + ivec2(i & 1, i >> 1);
+        if (rxChannel(site, p.cfa) == 1) sum += min(sampleRaw(site) * k, RX_CLIP_NORM);
+    }
+    return 0.5 * sum;
+}
+
+// A clipped pixel says "at least this much" with a very small weight, higher for a shorter frame.
+void opInit(ivec2 q) {
+    const vec2 g = tentGreen(q);
+    float cut = 0.0;
+    for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx)
+            cut += cutQuad(clamp(q + ivec2(dx, dy), ivec2(0), imageSize(frameI) - 1), 1.0) * (dx == 0 ? 0.5 : 0.25) * (dy == 0 ? 0.5 : 0.25);
+    imageStore(baseI, q, vec4(cut));
+    imageStore(sumI, q, g.y > 0.5 ? vec4(g.x, 1.0, 0.0, 0.0) : vec4(1e-3 * 0.9 * RX_CLIP_NORM, 1e-3, 0.0, 0.0));
+}
+
+void opMerged(ivec2 q) {
+    const vec2 sum = imageLoad(sumI, q).xy;
+    imageStore(mergedI, q, vec4(sum.x / max(sum.y, 1e-9), sum.y > 0.1 ? 1.0 : 0.0, 0.0, 0.0));
+}
+
+void opBlown(ivec2 tile) {
+    const ivec2 last = ivec2(p.w - 1, p.h - 1);
+    float peak = 0.0;
+    for (int y = -2; y < 18 && peak < RX_CLIP_NORM; ++y)   // MATCH adds the ring of tiles around
+        for (int x = -2; x < 18 && peak < RX_CLIP_NORM; ++x)
+            peak = max(peak, sampleRaw(clamp(tile * 16 + ivec2(x, y), ivec2(0), last)));
+    imageStore(blownI, tile, vec4(peak >= RX_CLIP_NORM ? 1.0 : 0.0));
+    imageStore(tileB, tile, vec4(0.0));
+}
+
+float regionAt(ivec2 q) { return sB[clamp(q.y, 0, REGION - 1) * REGION + clamp(q.x, 0, REGION - 1)]; }
+bool regionOk(ivec2 q) {
+    const int i = clamp(q.y, 0, REGION - 1) * REGION + clamp(q.x, 0, REGION - 1);
+    return (sOk[i >> 5] & (1u << (i & 31))) != 0u;
+}
+float regionLinear(vec2 at) {   // at = (x, y)
+    const ivec2 i = ivec2(floor(at));
+    const vec2 f = at - vec2(i);
+    return mix(mix(regionAt(i), regionAt(i + ivec2(1, 0)), f.x), mix(regionAt(i + ivec2(0, 1)), regionAt(i + ivec2(1, 1)), f.x), f.y);
+}
+
+// A straight edge fixes the shift across itself and says nothing about the shift along it (the aperture problem). The
+// tile's shape, in one float: the whole part is how much the weaker direction counts (of 255), the fraction is the angle of
+// the stronger one over half a turn.
+const float PI = 3.14159265;
+float shapeCode(vec3 t) {
+    const float mean = 0.5 * (t.x + t.z), spread = length(vec2(0.5 * (t.x - t.z), t.y));
+    const float ratio = max(mean - spread, 0.0) / max(mean + spread, 1e-20);
+    const float angle = 0.5 * atan(2.0 * t.y, t.x - t.z);
+    return floor(255.0 * smoothstep(0.03, 0.25, ratio)) + 0.999 * fract(angle / PI);
+}
+float alongOf(float code) { return floor(code) / 255.0; }
+mat2 informationOf(float code) {
+    const float angle = fract(code) / 0.999 * PI, along = alongOf(code);
+    const vec2 n = vec2(cos(angle), sin(angle));
+    return mat2(along) + (1.0 - along) * outerProduct(n, n);
+}
+
+void opMatch(ivec2 tile) {
+    const uint lane = gl_LocalInvocationIndex;
+    const ivec2 halfSize = imageSize(mergedI);
+    const ivec2 corner = tile * 8 + 4 - HALF;
+    const ivec2 predicted = ivec2(round(imageLoad(predictI, tile).xy / 2.0));
+    const ivec2 start = corner + predicted - SEARCH;
+    bool run = imageLoad(blownI, tile).x > 0.5;
+    if (!run) {   // dilated by one tile
+        const ivec2 tiles = imageSize(blownI);
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx)
+                run = run || imageLoad(blownI, clamp(tile + ivec2(dx, dy), ivec2(0), tiles - 1)).x > 0.5;
+    }
+    run = run && all(greaterThanEqual(corner, ivec2(0))) && all(greaterThanEqual(start, ivec2(0))) &&
+          all(lessThanEqual(corner + WIN, halfSize)) && all(lessThanEqual(start + 2 * (HALF + SEARCH), halfSize));
+    if (!run) {
+        if (lane == 0u) imageStore(tileA, tile, vec4(0.0));
+        return;
+    }
+    if (lane < uint(sOk.length())) sOk[lane] = 0u;
+    if (lane == 0u) sTensor = vec3(0.0);
+    barrier();
+    const ivec2 origin = corner + predicted - MARGIN;
+    for (int i = int(lane); i < WIN * WIN; i += 64) {
+        const vec2 m = imageLoad(mergedI, corner + ivec2(i % WIN, i / WIN)).xy;
+        sA[i] = m.y > 0.5 && m.x > 0.3 ? m.x : 0.0;
+    }
+    for (int i = int(lane); i < REGION * REGION; i += 64) {
+        const vec2 f = imageLoad(frameI, clamp(origin + ivec2(i % REGION, i / REGION), ivec2(0), halfSize - 1)).xy;
+        sB[i] = f.x * p.gain;
+        if (f.y > 0.5) atomicOr(sOk[i >> 5], 1u << (i & 31));
+    }
+    barrier();
+    if (lane == 0u) {
+        int signal = 0;
+        for (int i = 0; i < WIN * WIN; ++i) signal += int(sA[i] > level());
+        sStep = vec4(float(signal), 0.0, 0.0, 0.0);
+    }
+    barrier();
+    const float signal = sStep.x;
+    if (signal < 15.0) {
+        if (lane == 0u) imageStore(tileA, tile, vec4(0.0));
+        return;
+    }
+    if (lane < uint(CANDIDATES)) {
+        const ivec2 d = ivec2(int(lane) % (2 * SEARCH + 1), int(lane) / (2 * SEARCH + 1)) - SEARCH;
+        float aa = 0.0, ab = 0.0, bb = 0.0;
+        int n = 0;
+        for (int y = 0; y < WIN; ++y)
+            for (int x = 0; x < WIN; ++x) {
+                const float a = sA[y * WIN + x];
+                const ivec2 r = ivec2(x, y) + MARGIN + d;
+                if (a == 0.0 || !regionOk(r)) continue;
+                const float b = regionAt(r);
+                aa += a * a;
+                ab += a * b;
+                bb += b * b;
+                ++n;
+            }
+        const float top = max(ab, 0.0);
+        sCost[lane] = n < 50 || aa <= 0.0 ? 2.0 : 1.0 - (top / max(aa, 1e-20)) * (top / max(bb, 1e-20));
+        sAA[lane] = aa;
+        sAB[lane] = ab;
+    }
+    barrier();
+    int best = 0;
+    float bestScore = 1e9;
+    for (int k = 0; k < CANDIDATES; ++k) {
+        const ivec2 d = ivec2(k % (2 * SEARCH + 1), k / (2 * SEARCH + 1)) - SEARCH;
+        const float score = sCost[k] + 8e-4 * float(d.x * d.x + d.y * d.y);
+        if (score < bestScore) {
+            bestScore = score;
+            best = k;
+        }
+    }
+    const float cost = sCost[best];
+    if (cost > 0.5) {
+        if (lane == 0u) imageStore(tileA, tile, vec4(0.0));
+        return;
+    }
+    const int width = 2 * SEARCH + 1, bx = best % width, by = best / width;
+    vec2 sub = vec2(0.0), curve = vec2(0.0);   // (y, x)
+    const vec2 lo = vec2(sCost[max(by - 1, 0) * width + bx], sCost[by * width + max(bx - 1, 0)]);
+    const vec2 hi = vec2(sCost[min(by + 1, 2 * SEARCH) * width + bx], sCost[by * width + min(bx + 1, 2 * SEARCH)]);
+    for (int axis = 0; axis < 2; ++axis) {
+        const float k = lo[axis] + hi[axis] - 2.0 * cost;
+        if (k > 1e-6) {
+            sub[axis] = clamp(0.5 * (lo[axis] - hi[axis]) / k, -0.5, 0.5);
+            curve[axis] = k;
+        }
+    }
+    const vec2 first = vec2(float(by - SEARCH) + sub.x, float(bx - SEARCH) + sub.y);   // (y, x) from the prediction
+    if (lane == 0u) sStep = vec4(first, 1.0 / max(sAB[best] / max(sAA[best], 1e-20), 1e-9), 0.0);
+    barrier();
+    for (int iteration = 0; iteration < 2; ++iteration) {
+        const vec4 state = sStep;
+        const vec2 u = state.xy;
+        const float scale = state.z;
+        float part[9] = float[9](0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);   // J'J (00 01 02 11 12 22), J'r
+        if (state.w == 0.0)
+            for (int i = int(lane); i < WIN * WIN; i += 64) {
+                const float a = sA[i];
+                if (a == 0.0) continue;
+                const vec2 at = vec2(float(i % WIN) + u.y, float(i / WIN) + u.x) + float(MARGIN);
+                if (!regionOk(ivec2(round(at)))) continue;
+                const float f0 = regionLinear(at);
+                const float gy = 0.5 * (regionLinear(at + vec2(0.0, 1.0)) - regionLinear(at - vec2(0.0, 1.0)));
+                const float gx = 0.5 * (regionLinear(at + vec2(1.0, 0.0)) - regionLinear(at - vec2(1.0, 0.0)));
+                const vec3 j = vec3(scale * gy, scale * gx, f0);
+                const float r = a - scale * f0;
+                part[0] += j.x * j.x;
+                part[1] += j.x * j.y;
+                part[2] += j.x * j.z;
+                part[3] += j.y * j.y;
+                part[4] += j.y * j.z;
+                part[5] += j.z * j.z;
+                part[6] += j.x * r;
+                part[7] += j.y * r;
+                part[8] += j.z * r;
+            }
+        // one by one: Adreno's compiler crashes on a local array indexed by a loop counter
+        sPart[int(lane) * 9 + 0] = part[0];
+        sPart[int(lane) * 9 + 1] = part[1];
+        sPart[int(lane) * 9 + 2] = part[2];
+        sPart[int(lane) * 9 + 3] = part[3];
+        sPart[int(lane) * 9 + 4] = part[4];
+        sPart[int(lane) * 9 + 5] = part[5];
+        sPart[int(lane) * 9 + 6] = part[6];
+        sPart[int(lane) * 9 + 7] = part[7];
+        sPart[int(lane) * 9 + 8] = part[8];
+        barrier();
+        if (lane == 0u && state.w == 0.0) {
+            float s[9] = float[9](0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+            for (int i = 0; i < 64; ++i) {
+                s[0] += sPart[i * 9 + 0];
+                s[1] += sPart[i * 9 + 1];
+                s[2] += sPart[i * 9 + 2];
+                s[3] += sPart[i * 9 + 3];
+                s[4] += sPart[i * 9 + 4];
+                s[5] += sPart[i * 9 + 5];
+                s[6] += sPart[i * 9 + 6];
+                s[7] += sPart[i * 9 + 7];
+                s[8] += sPart[i * 9 + 8];
+            }
+            const float g = 1.0 / max(s[5], 1e-20);
+            sTensor = vec3(s[3] - s[4] * s[4] * g, s[1] - s[2] * s[4] * g, s[0] - s[2] * s[2] * g);
+            // Cholesky of the damped 3 x 3 normal equations
+            const float l00 = sqrt(max(s[0] * 1.001, 1e-20));
+            const float l10 = s[1] / l00, l20 = s[2] / l00;
+            const float d11 = s[3] * 1.001 - l10 * l10;
+            const float l11 = sqrt(max(d11, 1e-20));
+            const float l21 = (s[4] - l20 * l10) / l11;
+            const float d22 = s[5] * 1.001 - l20 * l20 - l21 * l21;
+            const float l22 = sqrt(max(d22, 1e-20));
+            if (d11 > 1e-6 * s[3] && d22 > 1e-6 * s[5]) {
+                const float z0 = s[6] / l00, z1 = (s[7] - l10 * z0) / l11, z2 = (s[8] - l20 * z0 - l21 * z1) / l22;
+                const float x2 = z2 / l22, x1 = (z1 - l21 * x2) / l11, x0 = (z0 - l10 * x1 - l20 * x2) / l00;
+                sStep = vec4(clamp(u + vec2(x0, x1), first - 1.0, first + 1.0), scale + x2, 0.0);
+            } else
+                sStep.w = 1.0;
+        }
+        barrier();
+    }
+    if (lane == 0u) {
+        const float sure = 1.0 - cost;
+        const float confidence = min(signal / 150.0, 1.0) * sure * sure * sure * sure * min(max(curve.x, curve.y) / 0.08, 1.0);
+        imageStore(tileA, tile, vec4(2.0 * (vec2(predicted) + sStep.yx), confidence, shapeCode(sTensor)));
+    }
+}
+
+// Normalised Gaussian weights of a window cut at two sigma. The sum is taken once per window: inside gauss1 it was most of
+// the brightness step (the wide fallback window asks for thousands of weights per tile).
+float gaussSum(float sigma, int radius) {
+    float norm = 0.0;
+    for (int i = -radius; i <= radius; ++i) norm += exp(-0.5 * float(i * i) / (sigma * sigma));
+    return norm;
+}
+float gauss1(int k, float sigma, float norm) { return exp(-0.5 * float(k * k) / (sigma * sigma)) / norm; }
+
+// Confidence-weighted normal equations of the matched shifts around the tile.
+void shiftSums(ivec2 tile, float sigma, int radius, out mat2 information, out vec2 num, out float den) {
+    const ivec2 tiles = imageSize(tileA);
+    information = mat2(0.0);
+    num = vec2(0.0);
+    den = 0.0;
+    const float norm = gaussSum(sigma, radius);
+    for (int dy = -radius; dy <= radius; ++dy) {
+        const float gy = gauss1(dy, sigma, norm);
+        for (int dx = -radius; dx <= radius; ++dx) {
+            const ivec2 q = tile + ivec2(dx, dy);
+            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, tiles))) continue;
+            const vec4 v = imageLoad(tileA, q);
+            if (v.z <= 0.0) continue;
+            const float w = gy * gauss1(dx, sigma, norm) * v.z * smoothstep(0.5 * CONF_FLOOR, 2.0 * CONF_FLOOR, v.z);
+            const mat2 shape = informationOf(v.w);
+            information += w * shape;
+            num += w * (shape * v.xy);
+            den += w;
+        }
+    }
+}
+
+// The shift those equations give, pulled lightly to `prior`: all there is in a direction no neighbour can see.
+const float PRIOR = 0.1;
+vec2 solveShift(mat2 information, vec2 num, float den, vec2 prior) {
+    return inverse(information + mat2(PRIOR * den)) * (num + PRIOR * den * prior);
+}
+
+// The weaker direction's share of the equations (1 = every direction as well seen as the other).
+float seenBothWays(mat2 m, float den) {
+    const float mean = 0.5 * (m[0][0] + m[1][1]), spread = length(vec2(0.5 * (m[0][0] - m[1][1]), m[0][1]));
+    return (mean - spread) / max(den, 1e-20);
+}
+
+// Camera motion as shift + scale + roll: shift at `tile` = model.xy + J (model.zw), positions about the frame's centre in
+// frame widths.
+mat4x2 motionBasis(ivec2 tile) {
+    const ivec2 tiles = imageSize(tileA);
+    const vec2 r = (vec2(tile) - 0.5 * vec2(tiles - 1)) / float(tiles.x);
+    return mat4x2(vec2(1.0, 0.0), vec2(0.0, 1.0), r, vec2(-r.y, r.x));
+}
+
+// Least squares over all matched tiles, each counting only in the directions it sees, false matches held down. Started
+// from the commonest shift.
+const int FIT_ROUNDS = 3;
+const float FIT_OUTLIER = 3.0;   // px of residual at which a tile counts half
+void fitMotion(vec2 shift) {
+    const int lane = int(gl_LocalInvocationIndex);
+    const ivec2 tiles = imageSize(tileA);
+    const int total = tiles.x * tiles.y;
+    if (lane == 0) sModel = vec4(shift, 0.0, 0.0);
+    barrier();
+    for (int round = 0; round < FIT_ROUNDS; ++round) {
+        const vec4 model = sModel;
+        mat4 a = mat4(0.0);
+        vec4 b = vec4(0.0);
+        for (int i = lane; i < total; i += 64) {
+            const ivec2 tile = ivec2(i % tiles.x, i / tiles.x);
+            const vec4 v = imageLoad(tileA, tile);
+            if (!(v.z > CONF_FLOOR) || distance(v.xy, shift) > FAR) continue;
+            const mat4x2 j = motionBasis(tile);
+            const mat2 shape = informationOf(v.w);
+            const vec2 miss = shape * (v.xy - j * model);
+            const float w = min(v.z, 1.0) / (1.0 + dot(miss, miss) / (FIT_OUTLIER * FIT_OUTLIER));
+            const mat2x4 jt = transpose(j);
+            a += w * (jt * (shape * j));
+            b += w * (jt * (shape * v.xy));
+        }
+        sFit[lane * 5] = a[0];
+        sFit[lane * 5 + 1] = a[1];
+        sFit[lane * 5 + 2] = a[2];
+        sFit[lane * 5 + 3] = a[3];
+        sFit[lane * 5 + 4] = b;
+        barrier();
+        if (lane == 0) {
+            a = mat4(0.0);
+            b = vec4(0.0);
+            for (int k = 0; k < 64; ++k) {
+                a += mat4(sFit[k * 5], sFit[k * 5 + 1], sFit[k * 5 + 2], sFit[k * 5 + 3]);
+                b += sFit[k * 5 + 4];
+            }
+            // a light pull to the plain shift keeps it solvable when little or only edges matched
+            const float ridge = 1e-3 * (a[0][0] + a[1][1]) + 1e-6;
+            const vec4 pull = ridge * vec4(1.0, 1.0, 0.1, 0.1);
+            a[0][0] += pull.x;
+            a[1][1] += pull.y;
+            a[2][2] += pull.z;
+            a[3][3] += pull.w;
+            sModel = inverse(a) * (b + pull * vec4(shift, 0.0, 0.0));
+        }
+        barrier();
+    }
+}
+
+void opGlobal() {
+    const int lane = int(gl_LocalInvocationIndex);
+    const ivec2 tiles = imageSize(tileA);
+    const int total = tiles.x * tiles.y;
+    for (int i = lane; i < 2 * BINS; i += 64) sHist[i] = 0u;
+    barrier();
+    for (int i = lane; i < total; i += 64) {
+        const vec3 v = imageLoad(tileA, ivec2(i % tiles.x, i / tiles.x)).xyz;
+        if (!(v.z > CONF_FLOOR)) continue;
+        // edges vote with little weight: along themselves their shift is a guess
+        const uint weight = uint(min(v.z, 1.0) * (0.05 + alongOf(imageLoad(tileA, ivec2(i % tiles.x, i / tiles.x)).w)) * 1024.0);
+        const ivec2 bin = clamp(ivec2(floor(v.xy * 0.5 + 0.5)) + BINS / 2, ivec2(0), ivec2(BINS - 1));
+        atomicAdd(sHist[bin.x], weight);
+        atomicAdd(sHist[BINS + bin.y], weight);
+    }
+    barrier();
+    if (lane == 0) {
+        // per axis: the commonest shift, refined by the mean around it
+        vec2 shift = vec2(0.0);
+        float found = 1.0;
+        for (int axis = 0; axis < 2; ++axis) {
+            const int base = axis * BINS;
+            uint best = 0u;
+            int at = 0;
+            for (int k = 2; k < BINS - 2; ++k) {
+                const uint around = sHist[base + k - 2] + sHist[base + k - 1] + sHist[base + k] + sHist[base + k + 1] + sHist[base + k + 2];
+                if (around > best) {
+                    best = around;
+                    at = k;
+                }
+            }
+            if (best == 0u) {
+                found = 0.0;
+                continue;
+            }
+            float num = 0.0;
+            for (int d = -2; d <= 2; ++d) num += float(sHist[base + at + d]) * float(at + d - BINS / 2);
+            shift[axis] = 2.0 * num / float(best);
+        }
+        sStep = vec4(shift, found, 0.0);
+    }
+    barrier();
+    const vec2 usual = sStep.z < 0.5 ? vec2(0.0) : sStep.xy;
+    fitMotion(usual);
+    // for SMOOTH; BRIGHT writes this image after it
+    if (lane == 0) {
+        imageStore(brightI, ivec2(0, 0), vec4(sModel.xy, 0.0, 0.0));
+        imageStore(brightI, ivec2(1, 0), vec4(sModel.zw, 0.0, 0.0));
+    }
+    if (sStep.z < 0.5) return;   // nothing matched: the prediction stays
+    const vec2 shift = sStep.xy;
+    // Where nothing has ever matched, the prediction is the base alignment's: good on texture, arbitrary inside a large
+    // clipped area (a sky).
+    for (int i = lane; i < total; i += 64) {
+        const ivec2 tile = ivec2(i % tiles.x, i / tiles.x);
+        const vec4 match = imageLoad(tileA, tile);
+        if (distance(match.xy, shift) > FAR) imageStore(tileA, tile, vec4(match.xy, 0.0, match.w));   // flat sky matches anything
+        const vec2 own = imageLoad(predictI, tile).xy;
+        if (imageLoad(tileB, tile).z > 0.5 && distance(own, shift) <= FAR) continue;
+        imageStore(predictI, tile, vec4(mix(own, shift, smoothstep(NEAR, STRAY, distance(own, shift))), 0.0, 0.0));
+    }
+}
+
+void opSmooth(ivec2 tile) {
+    mat2 information;
+    vec2 num;
+    float den;
+    shiftSums(tile, 1.5, 3, information, num, den);
+    vec2 flow = imageLoad(predictI, tile).xy;
+    const bool near = den > 1e-3;
+    // the camera's motion, then the wider surroundings where the near ones are missing or all edges one way
+    vec2 prior = motionBasis(tile) * vec4(imageLoad(brightI, ivec2(0, 0)).xy, imageLoad(brightI, ivec2(1, 0)).xy);
+    if (!near || seenBothWays(information, den) < 0.3) {
+        mat2 farInformation;
+        vec2 farNum;
+        float farDen;
+        shiftSums(tile, 6.0, 12, farInformation, farNum, farDen);
+        if (farDen > 1e-5) {
+            prior = solveShift(farInformation, farNum, farDen, prior);
+            if (!near) flow = prior;
+        }
+    }
+    if (near) flow = solveShift(information, num, den, prior);
+    imageStore(flowI, tile, vec4(flow, 0.0, 0.0));
+    const float matched = imageLoad(tileA, tile).z > CONF_OWN ? 1.0 : imageLoad(tileB, tile).z;
+    imageStore(tileB, tile, vec4(den > 2.5e-3 ? 1.0 : 0.0, 0.0, matched, 0.0));
+}
+
+// Bilinear flow at a half-resolution pixel, in half-resolution pixels.
+vec2 flowAt(ivec2 q) {
+    const ivec2 last = imageSize(flowI) - 1;
+    const vec2 at = clamp((vec2(q) + 0.5) / 8.0 - 0.5, vec2(0.0), vec2(last));
+    const ivec2 i = ivec2(floor(at)), j = min(i + 1, last);
+    const vec2 f = at - vec2(i);
+    return 0.5 * mix(mix(imageLoad(flowI, i).xy, imageLoad(flowI, ivec2(j.x, i.y)).xy, f.x),
+                     mix(imageLoad(flowI, ivec2(i.x, j.y)).xy, imageLoad(flowI, j).xy, f.x), f.y);
+}
+
+void opSums(ivec2 tile) {   // one workgroup per tile, one pixel per lane
+    const int lane = int(gl_LocalInvocationIndex);
+    const ivec2 last = imageSize(frameI) - 1, q = tile * 8 + ivec2(gl_LocalInvocationID.xy);
+    float judged = 0.0, seen = 0.0, expected = 0.0, have = 0.0, got = 0.0;
+    if (all(lessThanEqual(q, last))) {
+        const vec2 at = clamp(vec2(q) + flowAt(q), vec2(0.0), vec2(last));
+        const vec2 m = imageLoad(mergedI, q).xy;
+        if (imageLoad(frameI, ivec2(round(at))).y >= 0.5 && m.x > level()) {
+            const ivec2 i = ivec2(floor(at)), j = min(i + 1, last);
+            const vec2 f = at - vec2(i);
+            const float moved = p.gain * mix(mix(imageLoad(frameI, i).x, imageLoad(frameI, ivec2(j.x, i.y)).x, f.x),
+                                             mix(imageLoad(frameI, ivec2(i.x, j.y)).x, imageLoad(frameI, j).x, f.x), f.y);
+            judged = 1.0;
+            seen = moved;
+            expected = m.x;
+            if (m.y > 0.5) {
+                have = m.x;
+                got = moved;
+            }
+        }
+    }
+    sPart[lane * 5] = judged;
+    sPart[lane * 5 + 1] = seen;
+    sPart[lane * 5 + 2] = expected;
+    sPart[lane * 5 + 3] = have;
+    sPart[lane * 5 + 4] = got;
+    barrier();
+    if (lane != 0) return;
+    float n = 0.0, s = 0.0, e = 0.0, h = 0.0, g = 0.0;
+    for (int i = 0; i < 64; ++i) {
+        n += sPart[i * 5];
+        s += sPart[i * 5 + 1];
+        e += sPart[i * 5 + 2];
+        h += sPart[i * 5 + 3];
+        g += sPart[i * 5 + 4];
+    }
+    const bool can = n >= 2.0;
+    imageStore(tileA, tile, vec4(can ? 1.0 : 0.0, can && s < 0.4 * e ? 1.0 : 0.0, h, g));
+}
+
+// Share of dark tiles among the judged ones around the tile.
+void darkSums(ivec2 tile, float sigma, int radius, out float num, out float den) {
+    const ivec2 tiles = imageSize(tileA);
+    num = 0.0;
+    den = 0.0;
+    const float norm = gaussSum(sigma, radius);
+    for (int dy = -radius; dy <= radius; ++dy) {
+        const float gy = gauss1(dy, sigma, norm);
+        for (int dx = -radius; dx <= radius; ++dx) {
+            const ivec2 q = tile + ivec2(dx, dy);
+            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, tiles))) continue;
+            const vec2 v = imageLoad(tileA, q).xy;   // (judged, dark)
+            if (v.x < 0.5) continue;
+            const float w = gy * gauss1(dx, sigma, norm);
+            num += w * v.y;
+            den += w;
+        }
+    }
+}
+
+void opOff(ivec2 tile) {
+    const vec2 own = imageLoad(tileA, tile).xy;
+    bool off = own.y > 0.5;
+    if (own.x < 0.5) {
+        float num, den;
+        darkSums(tile, 1.5, 3, num, den);
+        if (!(den > 1e-3)) darkSums(tile, 6.0, 12, num, den);
+        off = den > 0.0 && num / den > 0.5;
+    }
+    vec4 b = imageLoad(tileB, tile);
+    b.y = p.longFrame == 0 && off ? 1.0 : 0.0;
+    imageStore(tileB, tile, b);
+}
+
+// Light of the merge and of the frame pooled over the tiles with the lamp on.
+vec2 lightSums(ivec2 tile, float sigma, int radius) {
+    const ivec2 tiles = imageSize(tileA);
+    vec2 sum = vec2(0.0);
+    const float norm = gaussSum(sigma, radius);
+    for (int dy = -radius; dy <= radius; ++dy) {
+        const float gy = gauss1(dy, sigma, norm);
+        for (int dx = -radius; dx <= radius; ++dx) {
+            const ivec2 q = tile + ivec2(dx, dy);
+            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, tiles))) continue;
+            if (imageLoad(tileB, q).y > 0.5) continue;
+            sum += gy * gauss1(dx, sigma, norm) * imageLoad(tileA, q).zw;
+        }
+    }
+    return sum;
+}
+
+// A report of a short exposure can be off, and these frames' flicker averages out: their light against the merge over all
+// tiles says what the exposure was.
+void opScale() {
+    const int lane = int(gl_LocalInvocationIndex);
+    const ivec2 tiles = imageSize(tileA);
+    const int total = tiles.x * tiles.y;
+    vec2 sum = vec2(0.0);
+    for (int i = lane; i < total; i += 64) {
+        const ivec2 tile = ivec2(i % tiles.x, i / tiles.x);
+        if (imageLoad(tileB, tile).y < 0.5) sum += imageLoad(tileA, tile).zw;
+    }
+    sPart[2 * lane] = sum.x;
+    sPart[2 * lane + 1] = sum.y;
+    barrier();
+    if (lane == 0) {
+        sum = vec2(0.0);
+        for (int i = 0; i < 64; ++i) sum += vec2(sPart[2 * i], sPart[2 * i + 1]);
+        const bool enough = sum.x > SCALE_SIGNAL && sum.y > 0.0;
+        sStep = vec4(enough ? clamp(sum.x / sum.y, 0.5, 2.0) : 1.0, 0.0, 0.0, 0.0);
+    }
+    barrier();
+    const float factor = sStep.x;
+    for (int i = lane; i < total; i += 64) {
+        const ivec2 tile = ivec2(i % tiles.x, i / tiles.x);
+        imageStore(tileB, tile, vec4(imageLoad(tileB, tile).xyz, factor));
+    }
+}
+
+void opBright(ivec2 tile) {
+    const vec4 state = imageLoad(tileB, tile);
+    const bool off = state.y > 0.5;
+    vec2 bright = vec2(state.w, 1.0);
+    if (p.longFrame == 0) {
+        vec2 sums = lightSums(tile, 2.0, 4);
+        if (!(sums.x > 1e-3)) sums = lightSums(tile, 8.0, 16);
+        const float factor = sums.y > 1e-3 * max(sums.x, 1e-9) ? sums.x / max(sums.y, 1e-9) : 1.0;
+        bright = vec2(clamp(factor, 0.4, 4.0), factor > 0.4 && factor < 2.8 && !off ? 1.0 : 0.0);
+    }
+    imageStore(brightI, tile, vec4(bright, 0.0, 0.0));
+    // a frame with its lamp off has nothing to match: it must not steer the frames after it
+    if (state.x > 0.5 && !off) imageStore(predictI, tile, imageLoad(flowI, tile));
+}
+
+// Matching at MATCH's pixels leaves out the strongest edge there is around a clipped area, where the area begins: the base
+// has no value inside and the dark side is noise in a short frame. So a leaf against a blown sky takes the camera's motion
+// and leaves a second, dimmer edge next to its own. Both images cut off at white hold that edge: search REFINE_STEPS half
+// steps of half a half-resolution pixel around the flow. Only for tiles MATCH never had enough to go on (a lamp's glow
+// matches, and a search per tile along a thin wire bends it), and only where it explains clearly more of the difference;
+// the distance term keeps it still along a straight edge.
+const int REFINE_WIN = 16, REFINE_STEPS = 4, REFINE_SIDE = 2 * REFINE_STEPS + 1;
+const int REFINE_MARGIN = 3, REFINE_REGION = REFINE_WIN + 2 * REFINE_MARGIN, REFINE_QUADS = REFINE_REGION + 2;
+void opRefine(ivec2 tile) {
+    const int lane = int(gl_LocalInvocationIndex);
+    const vec2 bright = imageLoad(brightI, tile).xy;
+    const ivec2 halfSize = imageSize(mergedI), corner = tile * 8 + 4 - REFINE_WIN / 2;
+    const vec2 flow = imageLoad(flowI, tile).xy;
+    const ivec2 whole = ivec2(floor(flow / 2.0));
+    const vec2 part = flow / 2.0 - vec2(whole);
+    if (!(imageLoad(blownI, tile).x > 0.5) || !(bright.y > 0.0) || imageLoad(tileB, tile).z > 0.5 ||   // z: has matched
+        any(lessThan(corner, ivec2(0))) || any(greaterThan(corner + REFINE_WIN, halfSize)))
+        return;
+    const ivec2 origin = corner + whole - REFINE_MARGIN - 1;   // of the quads
+    // sA: the base. sB: the frame's quads, then (from QUADS^2 on) their 3 x 3 tent.
+    for (int i = lane; i < REFINE_WIN * REFINE_WIN; i += 64) sA[i] = sqrt(imageLoad(baseI, corner + ivec2(i % REFINE_WIN, i / REFINE_WIN)).x);
+    barrier();
+    if (lane == 0) {   // a flat window (deep inside a clipped sky) holds no edge to line up
+        float lo = sA[0], hi = sA[0];
+        for (int i = 1; i < REFINE_WIN * REFINE_WIN; ++i) {
+            lo = min(lo, sA[i]);
+            hi = max(hi, sA[i]);
+        }
+        sStep = vec4(hi - lo);
+    }
+    barrier();
+    if (sStep.x < 0.05) return;
+    for (int i = lane; i < REFINE_QUADS * REFINE_QUADS; i += 64)
+        sB[i] = cutQuad(clamp(origin + ivec2(i % REFINE_QUADS, i / REFINE_QUADS), ivec2(0), halfSize - 1), p.gain * bright.x);
+    barrier();
+    const int tent = REFINE_QUADS * REFINE_QUADS;
+    for (int i = lane; i < REFINE_REGION * REFINE_REGION; i += 64) {
+        const ivec2 c = ivec2(i % REFINE_REGION, i / REFINE_REGION) + 1;
+        float v = 0.0;
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx)
+                v += sB[(c.y + dy) * REFINE_QUADS + c.x + dx] * (dx == 0 ? 0.5 : 0.25) * (dy == 0 ? 0.5 : 0.25);
+        sB[tent + i] = sqrt(v);
+    }
+    barrier();
+    for (int k = lane; k < REFINE_SIDE * REFINE_SIDE; k += 64) {
+        const vec2 d = 0.5 * vec2(k % REFINE_SIDE - REFINE_STEPS, k / REFINE_SIDE - REFINE_STEPS);
+        const vec2 at = part + d + float(REFINE_MARGIN);
+        const ivec2 a = ivec2(floor(at));
+        const vec2 f = at - vec2(a);
+        float sum = 0.0;
+        for (int y = 0; y < REFINE_WIN; ++y)
+            for (int x = 0; x < REFINE_WIN; ++x) {
+                const int j = tent + (y + a.y) * REFINE_REGION + x + a.x;
+                const float v = mix(mix(sB[j], sB[j + 1], f.x), mix(sB[j + REFINE_REGION], sB[j + REFINE_REGION + 1], f.x), f.y);
+                const float e = sA[y * REFINE_WIN + x] - v;
+                sum += e * e;
+            }
+        sPart[k] = sum / float(REFINE_WIN * REFINE_WIN);
+    }
+    barrier();
+    if (lane != 0) return;
+    int best = 0;
+    float bestScore = 1e9;
+    for (int k = 0; k < REFINE_SIDE * REFINE_SIDE; ++k) {
+        const vec2 d = 0.5 * vec2(k % REFINE_SIDE - REFINE_STEPS, k / REFINE_SIDE - REFINE_STEPS);
+        const float score = sPart[k] + 1e-4 * dot(d, d);
+        if (score < bestScore) {
+            bestScore = score;
+            best = k;
+        }
+    }
+    const float still = sPart[(REFINE_SIDE * REFINE_SIDE) / 2], cost = sPart[best];
+    if (!(cost < 0.6 * still && still - cost > 2e-4)) return;
+    const int bx = best % REFINE_SIDE, by = best / REFINE_SIDE;
+    vec2 sub = vec2(0.0);
+    const vec2 lo = vec2(sPart[by * REFINE_SIDE + max(bx - 1, 0)], sPart[max(by - 1, 0) * REFINE_SIDE + bx]);
+    const vec2 hi = vec2(sPart[by * REFINE_SIDE + min(bx + 1, REFINE_SIDE - 1)], sPart[min(by + 1, REFINE_SIDE - 1) * REFINE_SIDE + bx]);
+    for (int axis = 0; axis < 2; ++axis) {
+        const float k = lo[axis] + hi[axis] - 2.0 * cost;
+        if (k > 1e-6) sub[axis] = clamp(0.5 * (lo[axis] - hi[axis]) / k, -0.5, 0.5);
+    }
+    imageStore(flowI, tile, vec4(flow + 2.0 * 0.5 * (vec2(bx - REFINE_STEPS, by - REFINE_STEPS) + sub), 0.0, 0.0));
+}
+
+void opAdd(ivec2 q) {
+    const ivec2 last = imageSize(frameI) - 1, lastTile = imageSize(brightI) - 1;
+    const vec2 at = clamp(vec2(q) + flowAt(q), vec2(0.0), vec2(last));
+    const ivec2 i = ivec2(floor(at)), j = min(i + 1, last);
+    const vec2 f = at - vec2(i);
+    const float moved = p.gain * mix(mix(imageLoad(frameI, i).x, imageLoad(frameI, ivec2(j.x, i.y)).x, f.x),
+                                     mix(imageLoad(frameI, ivec2(i.x, j.y)).x, imageLoad(frameI, j).x, f.x), f.y);
+    const bool unclipped = imageLoad(frameI, ivec2(round(at))).y > 0.5;
+    const vec2 t = clamp((vec2(q) + 0.5) / 8.0 - 0.5, vec2(0.0), vec2(lastTile));
+    const ivec2 a = ivec2(floor(t)), b = min(a + 1, lastTile);
+    const vec2 w = t - vec2(a);
+    const vec2 bright = mix(mix(imageLoad(brightI, a).xy, imageLoad(brightI, ivec2(b.x, a.y)).xy, w.x),
+                            mix(imageLoad(brightI, ivec2(a.x, b.y)).xy, imageLoad(brightI, b).xy, w.x), w.y);
+    vec2 sum = imageLoad(sumI, q).xy;
+    if (unclipped)
+        sum += bright.y * vec2(max(moved * bright.x, 0.0), 1.0);
+    else if (bright.y > 0.5) {
+        const float floorWeight = 1e-3 * clamp(p.gain / 256.0, 0.125, 8.0);
+        sum += floorWeight * vec2(RX_CLIP_NORM * p.gain * bright.x, 1.0);
+    }
+    imageStore(sumI, q, vec4(sum, 0.0, 0.0));
+}
+
+void main() {
+    const ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (p.op == OP_FRAME) {
+        opFrame(q);
+        return;
+    }
+    if (p.op == OP_SUMS) {   // one workgroup per tile
+        const ivec2 tile = ivec2(gl_WorkGroupID.xy);
+        if (all(lessThan(tile, imageSize(tileA)))) opSums(tile);
+        return;
+    }
+    if (p.op == OP_MERGED || p.op == OP_INIT || p.op == OP_ADD) {
+        if (!all(lessThan(q, imageSize(mergedI)))) return;
+        if (p.op == OP_MERGED) opMerged(q);
+        else if (p.op == OP_INIT) opInit(q);
+        else opAdd(q);
+        return;
+    }
+    if (p.op == OP_MATCH) {   // one workgroup per tile
+        const ivec2 tile = ivec2(gl_WorkGroupID.xy);
+        if (all(lessThan(tile, imageSize(tileA)))) opMatch(tile);
+        return;
+    }
+    if (p.op == OP_REFINE) {   // one workgroup per tile
+        const ivec2 tile = ivec2(gl_WorkGroupID.xy);
+        if (all(lessThan(tile, imageSize(tileA)))) opRefine(tile);
+        return;
+    }
+    if (p.op == OP_GLOBAL || p.op == OP_SCALE) {   // one workgroup
+        if (p.op == OP_GLOBAL) opGlobal();
+        else opScale();
+        return;
+    }
+    if (!all(lessThan(q, imageSize(tileA)))) return;
+    if (p.op == OP_BLOWN) opBlown(q);
+    else if (p.op == OP_SEED) imageStore(predictI, q, imageLoad(flowI, q));
+    else if (p.op == OP_SMOOTH) opSmooth(q);
+    else if (p.op == OP_OFF) opOff(q);
+    else opBright(q);
+}

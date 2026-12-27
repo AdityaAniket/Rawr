@@ -21,6 +21,7 @@ layout(push_constant) uniform P {
     uint siteChromaCfa;   // CFA of the site-chroma rebuild, or > 3: off (see SiteChromaParams)
     float wbR, wbB;
     float noiseSlope, noiseOffset;   // merged noise variance: slope * x + offset (normalised x)
+    float valueScale;                // stored = merged x this; below 1 for a merge holding values above white
 } p;
 #include "cfa_common.glsl"
 
@@ -196,7 +197,7 @@ void main() {
         for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) {
             const ivec2 c = q + ivec2(x, y);
             if (c.x >= int(p.width) || c.y >= int(p.height)) continue;
-            vec3 v = imageLoad(mergedRgb, c).rgb;
+            vec3 v = imageLoad(mergedRgb, c).rgb * p.valueScale;
             bvec3 invalid = bvec3(isnan(v.x) || isinf(v.x), isnan(v.y) || isinf(v.y), isnan(v.z) || isinf(v.z));
             if (invalid.r || v.r >= .995) mask |= 1u;
             if (invalid.g || v.g >= .995) mask |= 6u;
@@ -219,5 +220,16 @@ void main() {
             v = mix(v, colourAmount(b, gCell, den) < colourAmount(a, gCell, den) ? b : a, c.x);
         }
     }
-    imageStore(outRgb, q, vec4(clamp(v, 0.0, 1.0) * gainAt(q), 1));
+    vec3 stored = v * p.valueScale;
+    // A bracketed merge ends at the same level in all three camera channels, so after white balance its top is short of
+    // green: the middle of a lamp reads pink and darker than its rim. Near that ceiling there is no colour left to keep,
+    // so fade to white, at the brightest of the three.
+    if (p.valueScale < 1.0) {
+        const float top = smoothstep(0.75, 0.95, stored.g);
+        if (top > 0.0) {
+            const float m = min(max(stored.g, max(stored.r * p.wbR, stored.b * p.wbB)), 1.0);
+            stored = mix(stored, vec3(m / p.wbR, m, m / p.wbB), top);
+        }
+    }
+    imageStore(outRgb, q, vec4(clamp(stored, 0.0, 1.0) * gainAt(q), 1));
 }

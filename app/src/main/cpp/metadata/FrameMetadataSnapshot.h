@@ -54,6 +54,9 @@ struct FrameMetadataSnapshot {
     bool hidePreview = false;
     // Transient request provenance. Late LOFIC still results must not meter the restored preview.
     bool loficExposureTransient = false;
+    // Not presented either, but still developed into the multiframe ring: the
+    // ladder capture's off-exposure frames. Omitted from capture journals.
+    bool ringOnly = false;
     CameraContextMetadataPtr cameraContext;
     uint64_t frameOrdinal = 0;
     uint64_t timestampNs = 0;  // SENSOR_TIMESTAMP; AImage/CaptureResult pairing key.

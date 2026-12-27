@@ -31,6 +31,8 @@ VkFormat pixelStorageFormat(PixelStorage s) {
             return VK_FORMAT_R16_UINT;
         case PixelStorage::R16Float:
             return VK_FORMAT_R16_SFLOAT;
+        case PixelStorage::R32Uint:
+            return VK_FORMAT_R32_UINT;
         case PixelStorage::R32Float:
             return VK_FORMAT_R32_SFLOAT;
         case PixelStorage::RG32Float:

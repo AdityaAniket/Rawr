@@ -393,6 +393,10 @@ std::optional<TinyDngWriteParams> makeTinyDngWriteParams(const rawrcam::imaging:
             raw.default_black_render = 1;  // None
             raw.has_default_black_render = 1;
         }
+    if (captureContext.shadowScale && *captureContext.shadowScale > 0.0f) {
+        raw.shadow_scale = *captureContext.shadowScale;
+        raw.has_shadow_scale = 1;
+    }
     }
 
     // Lens (IFD0 LensInfo; the EXIF LensSpecification lives in DngExif).
@@ -402,6 +406,10 @@ std::optional<TinyDngWriteParams> makeTinyDngWriteParams(const rawrcam::imaging:
     }
 
     bool noiseMeasured = false;
+    // Data stored below a BaselineExposure lift: measure in normal-white units (the fit ignores the darkest levels),
+    // then express the profile in the stored units.
+    const double storedScale =
+        captureContext.shadowScale && *captureContext.shadowScale > 0.0f ? *captureContext.shadowScale : 1.0;
     if (captureContext.measureNoiseProfile && gm->activeRight > gm->activeLeft &&
         gm->activeBottom > gm->activeTop && frame.packedRowStrideBytes >= frame.width * 2u &&
         frame.raw16.size() >= size_t(frame.packedRowStrideBytes) * frame.height) {
@@ -413,9 +421,10 @@ std::optional<TinyDngWriteParams> makeTinyDngWriteParams(const rawrcam::imaging:
         input.rowStrideBytes = frame.packedRowStrideBytes;
         input.colors = rawrcam::geometry::cfaColorIndices(activePattern);
         input.black = rawrcam::geometry::reorderRggbByCode(frame.metadata.blackLevelPhysicalRggb, activePattern);
-        input.white = frame.metadata.effectiveWhiteLevel;
+        input.white = float(input.black[0] + (frame.metadata.effectiveWhiteLevel - input.black[0]) * storedScale);
         if (const auto measured = measureCfaNoiseProfile(input)) {
-            for (size_t i = 0; i < 6; ++i) raw.noise_profile[i] = (*measured)[i];
+            for (size_t i = 0; i < 6; ++i)
+                raw.noise_profile[i] = (*measured)[i] * (i % 2 == 0 ? storedScale : storedScale * storedScale);
             raw.noise_profile_count = 6;
             noiseMeasured = true;
         }
@@ -457,6 +466,8 @@ std::optional<TinyDngWriteParams> makeTinyDngWriteParams(const rawrcam::imaging:
         raw.noise_profile[3] = (physical[1][1] + physical[2][1]) * 0.5;
         raw.noise_profile[4] = physical[3][0];
         raw.noise_profile[5] = physical[3][1];
+        for (size_t i = 0; i < 6; ++i)
+            raw.noise_profile[i] *= i % 2 == 0 ? storedScale : storedScale * storedScale;
         raw.noise_profile_count = 6;
     }
 

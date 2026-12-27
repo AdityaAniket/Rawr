@@ -21,6 +21,7 @@ class CameraRequestPipeline final {
     struct BracketExposure {
         int64_t exposureTimeNs = 0;
         int32_t sensitivity = 0;  // request coordinate
+        int64_t minFrameDurationNs = 0;  // 0: the preview cadence
     };
     // prepare (optional) adjusts each copy before submit, e.g. full-size still
     // targets and keys; false aborts the burst.

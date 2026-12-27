@@ -57,7 +57,7 @@ void setPipelineDiagnostic(EngineHandle handle, uint32_t mode) noexcept;
 void setPersistentDiagnosticsEnabled(EngineHandle handle, bool enabled) noexcept;
 void setPersistZslRingEnabled(EngineHandle handle, bool enabled) noexcept;
 uint32_t prepareExperimentalMultiframe(EngineHandle handle, uint32_t maxFrames, uint32_t longFrames,
-                                       bool rextureLongFrame, bool quadMerge = false) noexcept;
+                                       bool bracket, bool quadMerge = false) noexcept;
 void setFlashMode(EngineHandle handle, int mode) noexcept;
 bool stopLongExposureBurst(EngineHandle handle) noexcept;
 uint64_t startPreparedMultiframeCapture(EngineHandle handle, rawrcam::encoding::dng::DngCaptureContext baseDng,
@@ -68,6 +68,8 @@ uint64_t startPreparedMultiframeCapture(EngineHandle handle, rawrcam::encoding::
 void cancelPreparedMultiframeCapture(EngineHandle handle) noexcept;
 void setInternalTraceCaptureEnabled(EngineHandle handle, bool enabled) noexcept;
 void setExperimentalZeroCopy(EngineHandle handle, bool enabled) noexcept;
+uint32_t preparedBracketFrameCount(EngineHandle handle) noexcept;
+void setRextureBracketEnabled(EngineHandle handle, bool enabled) noexcept;
 void setExperimentalMultiframeEnabled(EngineHandle handle, bool enabled) noexcept;
 // HDR+ Bracketed: most ZSL highlight headroom in EV (< 0), or 0 when off.
 void setHdrPlusHeadroomMaxEv(EngineHandle handle, float maxEv) noexcept;

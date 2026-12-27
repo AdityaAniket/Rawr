@@ -77,5 +77,7 @@ struct DngCaptureContext {
     // the legacy byte layout. Wired to the capture settings UI (follow-up);
     // JNI still constructs the default until then.
     DngCompression compression = DngCompression::LosslessJpeg;
+    // DNG ShadowScale, for data stored below a BaselineExposure lift. Not persisted.
+    std::optional<float> shadowScale;
 };
 }  // namespace rawrcam::encoding::dng

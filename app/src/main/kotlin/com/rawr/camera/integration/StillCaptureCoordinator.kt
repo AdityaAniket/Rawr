@@ -190,7 +190,7 @@ class StillCaptureCoordinator(
         if (BuildConfig.DEBUG) Log.i(TAG, "CAPTURE_TIMING stage=worker_start token=${input.requestedAtNs} " +
             "clickElapsedMs=${(workerStartedNs - input.requestedAtNs) / 1e6} monoMs=${System.nanoTime() / 1e6}")
         // Night (from apos-fandango's rawr-xiaomi14u): an armed Night run takes its planned frame count, merged whatever
-        // the merge setting (HDR+ Bracketed's darker after-shutter frames and Rexture's long frames sit it out).
+        // the merge setting (HDR+ Bracketed's darker after-shutter frames and Rexture's Bracket sit it out).
         val nightShot = com.rawr.camera.night.NightRun.takeShot()
         val nightFrames = nightShot?.frames
         val current = try { CaptureRecipe.freezeAssets(application, input.settings) }
@@ -201,7 +201,7 @@ class StillCaptureCoordinator(
                     val t = v.activeMultiframeTuning
                     v.copy(
                         experimentalMultiframeEnabled = true,
-                        multiframeRextureLongFrame = false,
+                        multiframeRextureBracket = false,
                         multiframeTuningByLens = v.lastLensId?.let { v.multiframeTuningByLens - it } ?: v.multiframeTuningByLens,
                         multiframeTuning = t.copy(
                             maxFrames = nightFrames.coerceIn(2, 30),
@@ -242,7 +242,7 @@ class StillCaptureCoordinator(
                 val tuning = current.activeMultiframeTuning
                 preview.prepareExperimentalMultiframe(
                     tuning.zslFrames(), tuning.allPostShutterFrames(),
-                    current.multiframeRextureLongFrame && tuning.mergeAlgorithm == MultiframeMergeAlgorithm.Rexture,
+                    current.multiframeRextureBracket && tuning.mergeAlgorithm == MultiframeMergeAlgorithm.Rexture,
                     current.multiframeQuadMerge && tuning.mergeAlgorithm == MultiframeMergeAlgorithm.Rexture
                 ).also { frames ->
                     check(frames >= 0) { "Full-resolution acquisition failed; no replacement capture was submitted" }
@@ -263,6 +263,7 @@ class StillCaptureCoordinator(
         val postShutterFrames =
             if (multiframeFrames > current.activeMultiframeTuning.zslFrames()) 0 else current.activeMultiframeTuning.allPostShutterFrames()
         val namedFrames = multiframeFrames + postShutterFrames
+        val bracketFrames = if (multiframe) preview.preparedBracketFrameCount() else 0
         if (current.experimentalMultiframeEnabled && !multiframe) {
             Log.i(TAG, "Multiframe ring unavailable; capturing a fresh single frame")
         }
@@ -274,6 +275,7 @@ class StillCaptureCoordinator(
                 now,
                 jpegEnabled,
                 if (multiframe) namedFrames else 0,
+                bracketFrames = bracketFrames,
                 dngEnabled = current.dngEnabled,
                 saveBaseDng = current.saveBaseDng,
                 filmFallback = current.filmSimEnabled,
@@ -371,7 +373,8 @@ class StillCaptureCoordinator(
                     deviceMake = Build.MANUFACTURER,
                     deviceModel = DeviceNames.marketingModel(),
                     baseDngDisplayName = output.jobName,
-                    mergedDngDisplayName = output.mergedDng?.displayName ?: "${output.baseName}_MF$namedFrames.dng",
+                    mergedDngDisplayName = output.mergedDng?.displayName
+                        ?: "${output.baseName}${com.rawr.camera.storage.multiframeSuffix(namedFrames, bracketFrames)}.dng",
                     jpegDisplayName = jpegDisplayName,
                     dumpRzslRequested = zslPersistRequested,
                     multiframeTuning = current.activeMultiframeTuning,

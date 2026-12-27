@@ -96,6 +96,17 @@
 #include "mf_rx_merged_cfa_prod.h"
 #include "mf_rx_hot_detect_prod.h"
 #include "mf_rx_hot_conceal_prod.h"
+#include "mf_rx_frame_prep_ladder_prod.h"
+#include "mf_rx_robust_ladder_prod.h"
+#include "mf_rx_accumulate_ladder_prod.h"
+#include "mf_rx_finalize_ladder_prod.h"
+#include "mf_rx_merged_cfa_ladder_prod.h"
+#include "mf_rx_even_ladder_prod.h"
+#include "mf_rx_kernel_cov_ladder_prod.h"
+#include "mf_rx_moving_ladder_prod.h"
+#include "mf_rx_ladder_align_prod.h"
+#include "mf_rx_short_resolve_prod.h"
+#include "mf_rx_highlight_fill_prod.h"
 namespace rawr::raw_gpu_pipeline {
 namespace {
 struct B {
@@ -121,6 +132,13 @@ const std::vector<B> kAccumulateImages = {
     {8, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {9, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {10, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {11, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE},
     {12, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {13, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {14, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {15, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE},
 };
+const std::vector<B> kAccumulateLadderImages = [] {
+    auto images = kAccumulateImages;
+    images.push_back({16, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE});   // brightness correction of the pass's frames
+    images.push_back({17, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE});
+    images.push_back({18, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE});   // short frames' own sums
+    return images;
+}();
 const std::array<Spec, static_cast<size_t>(ShaderId::Count)> specs{{{"noise_estimate",
                                    mf_noise_estimate_prod_spv,
                                    mf_noise_estimate_prod_spv_size,
@@ -353,6 +371,28 @@ const std::array<Spec, static_cast<size_t>(ShaderId::Count)> specs{{{"noise_esti
                                   {"rx_merged_cfa_quad", mf_rx_merged_cfa_quad_prod_spv, mf_rx_merged_cfa_quad_prod_spv_size, mf_rx_merged_cfa_quad_prod_spv, mf_rx_merged_cfa_quad_prod_spv_size,
                                    {{0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {7, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {8, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {9, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {10, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {11, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {12, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {13, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}}},
                                   {"rx_fb_flags_quad", mf_rx_fb_flags_quad_prod_spv, mf_rx_fb_flags_quad_prod_spv_size, mf_rx_fb_flags_quad_prod_spv, mf_rx_fb_flags_quad_prod_spv_size,
+                                   {{0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}}},
+                                  {"rx_frame_prep_ladder", mf_rx_frame_prep_ladder_prod_spv, mf_rx_frame_prep_ladder_prod_spv_size, mf_rx_frame_prep_ladder_prod_spv, mf_rx_frame_prep_ladder_prod_spv_size,
+                                   {{0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}}},
+                                  {"rx_robust_ladder", mf_rx_robust_ladder_prod_spv, mf_rx_robust_ladder_prod_spv_size, mf_rx_robust_ladder_prod_spv, mf_rx_robust_ladder_prod_spv_size,
+                                   kRobustImages},
+                                  {"rx_accumulate_ladder", mf_rx_accumulate_ladder_prod_spv, mf_rx_accumulate_ladder_prod_spv_size, mf_rx_accumulate_ladder_prod_spv, mf_rx_accumulate_ladder_prod_spv_size,
+                                   kAccumulateLadderImages},
+                                  {"rx_finalize_ladder", mf_rx_finalize_ladder_prod_spv, mf_rx_finalize_ladder_prod_spv_size, mf_rx_finalize_ladder_prod_spv, mf_rx_finalize_ladder_prod_spv_size,
+                                   {{0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {7, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {8, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {9, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {10, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {11, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {12, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {13, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {14, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}}},
+                                  {"rx_merged_cfa_ladder", mf_rx_merged_cfa_ladder_prod_spv, mf_rx_merged_cfa_ladder_prod_spv_size, mf_rx_merged_cfa_ladder_prod_spv, mf_rx_merged_cfa_ladder_prod_spv_size,
+                                   {{0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {7, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {8, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {9, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {10, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {11, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {12, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {13, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}}},
+                                  {"rx_even_ladder", mf_rx_even_ladder_prod_spv, mf_rx_even_ladder_prod_spv_size, mf_rx_even_ladder_prod_spv, mf_rx_even_ladder_prod_spv_size,
+                                   {{0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}}},
+                                  {"rx_kernel_cov_ladder", mf_rx_kernel_cov_ladder_prod_spv, mf_rx_kernel_cov_ladder_prod_spv_size, mf_rx_kernel_cov_ladder_prod_spv, mf_rx_kernel_cov_ladder_prod_spv_size,
+                                   {{0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}}},
+                                  {"rx_moving_ladder", mf_rx_moving_ladder_prod_spv, mf_rx_moving_ladder_prod_spv_size, mf_rx_moving_ladder_prod_spv, mf_rx_moving_ladder_prod_spv_size,
+                                   {{0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}}},
+                                  {"rx_ladder_align", mf_rx_ladder_align_prod_spv, mf_rx_ladder_align_prod_spv_size, mf_rx_ladder_align_prod_spv, mf_rx_ladder_align_prod_spv_size,
+                                   {{0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {7, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {8, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {9, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {10, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}}},
+                                  {"rx_short_resolve", mf_rx_short_resolve_prod_spv, mf_rx_short_resolve_prod_spv_size, mf_rx_short_resolve_prod_spv, mf_rx_short_resolve_prod_spv_size,
+                                   {{0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}}},
+                                  {"rx_highlight_fill", mf_rx_highlight_fill_prod_spv, mf_rx_highlight_fill_prod_spv_size, mf_rx_highlight_fill_prod_spv, mf_rx_highlight_fill_prod_spv_size,
                                    {{0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}}}}};
 void ck(VkResult r, const char* w) {
     if (r != VK_SUCCESS) throw std::runtime_error(std::string(w) + " VkResult=" + std::to_string(r));
@@ -448,6 +488,17 @@ void VulkanExecutor::initialize(VkDevice d, bool wantTrace) {
         "rx_finalize_quad",
         "rx_merged_cfa_quad",
         "rx_fb_flags_quad",
+        "rx_frame_prep_ladder",
+        "rx_robust_ladder",
+        "rx_accumulate_ladder",
+        "rx_finalize_ladder",
+        "rx_merged_cfa_ladder",
+        "rx_even_ladder",
+        "rx_kernel_cov_ladder",
+        "rx_moving_ladder",
+        "rx_ladder_align",
+        "rx_short_resolve",
+        "rx_highlight_fill",
     };
     static_assert(sizeof(kOrder) / sizeof(kOrder[0]) == static_cast<size_t>(ShaderId::Count),
                   "executor spec order table out of sync with ShaderId");
@@ -482,7 +533,7 @@ void VulkanExecutor::initialize(VkDevice d, bool wantTrace) {
         const auto shader = static_cast<ShaderId>(i);
         if (shader != ShaderId::RxAccumulateLeanFit && shader != ShaderId::RxRobustShadow && shader != ShaderId::RxAccumulateShadow &&
             shader != ShaderId::RxFramePrepQuad && shader != ShaderId::RxFinalizeQuad && shader != ShaderId::RxMergedCfaQuad &&
-            shader != ShaderId::RxFbFlagsQuad)
+            shader != ShaderId::RxFbFlagsQuad && shader < ShaderId::RxFramePrepLadder)
             p.prod = makePipeline(d, p.layout, s.prod, s.prodN);
         if (wantTrace) p.trace = makePipeline(d, p.layout, s.trace, s.traceN);
         std::vector<VkDescriptorPoolSize> ps;

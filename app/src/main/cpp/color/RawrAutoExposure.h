@@ -629,6 +629,8 @@ class ExposureFilter {
     // Rate of change of value() (log exposure per second) at the last update.
     [[nodiscard]] double velocity() const noexcept { return v_; }
     [[nodiscard]] bool settled() const noexcept { return primed_ && !moving_; }
+    // How far the smoothed target still is from the metered one (EV).
+    [[nodiscard]] double pendingEv() const noexcept { return primed_ ? measured_ - x_ : 0.0; }
     void reset() noexcept { *this = ExposureFilter{}; }
     // The measurement (short EMA of the desired exposure), before the eased approach.
     [[nodiscard]] double measured() const noexcept { return measured_; }
@@ -826,6 +828,8 @@ class Controller {
     }
     [[nodiscard]] const std::optional<Step>& last() const noexcept { return last_; }
     [[nodiscard]] bool primed() const noexcept { return filter_.primed(); }
+    [[nodiscard]] bool settled() const noexcept { return filter_.settled(); }
+    [[nodiscard]] double pendingEv() const noexcept { return filter_.pendingEv(); }
     void reset() noexcept { *this = Controller{}; }
 
     static constexpr float kMinResidualEv = -2.0f, kMaxResidualEv = 4.0f;

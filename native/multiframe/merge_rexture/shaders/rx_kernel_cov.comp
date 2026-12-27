@@ -69,6 +69,20 @@ void main() {
     k1 = max(k1, fl);
     k2 = max(k2, fl);
     float s1 = k1 * k1, s2 = k2 * k2;
+#ifdef RX_LADDER
+    // Alpha: whether short frames may contribute here at all. Only within a few pixels of a near-clipped base, so their
+    // noise (scaled up by thousands) never reaches the rest of the picture.
+    float near = 0.0;
+    for (int dy = -2; dy <= 2; ++dy)
+        for (int dx = -2; dx <= 2; ++dx) {
+            const vec3 v = imageLoad(baseMeanI, clamp(q + ivec2(dx, dy), ivec2(0), imageSize(baseMeanI) - 1)).xyz;
+            near = max(near, max(v.r, max(v.g, v.b)));
+        }
+    const float here = imageLoad(baseMeanI, clamp(q, ivec2(0), imageSize(baseMeanI) - 1)).g;
+    imageStore(covI, q, vec4(s1 * e1x * e1x + s2 * e2x * e2x, s1 * e1x * e1y + s2 * e2x * e2y, s1 * e1y * e1y + s2 * e2y * e2y,
+                             smoothstep(0.50, 0.70, near) + (here > 0.95 ? 2.0 : 0.0)));   // + 2: the base is at white here
+#else
     imageStore(covI, q, vec4(s1 * e1x * e1x + s2 * e2x * e2x, s1 * e1x * e1y + s2 * e2x * e2y,
                              s1 * e1y * e1y + s2 * e2y * e2y, 0.0));
+#endif
 }

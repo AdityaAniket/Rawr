@@ -294,6 +294,10 @@ void sensitivityEndpoints() {
     observed.sensitivity = 12800;
     results.observe(state, observed, {}, &request, 1, true);
     assert(results.sensitivityReportedPerRequest() == 8);
+    request.requestedSensitivity = 1464;
+    observed.sensitivity = 3200;  // Capped by the sensor mode: must not become the mapping.
+    results.observe(state, observed, {}, &request, 1, true);
+    assert(results.sensitivityReportedPerRequest() == 8);
     request.requestedSensitivity = 800;
     observed.sensitivity = 6400;  // Report coordinate exceeds manual request max.
     results.observe(state, observed, {}, &request, 1, true);

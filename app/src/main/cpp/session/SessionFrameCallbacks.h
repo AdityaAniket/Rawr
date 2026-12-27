@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include "color/AutoKeyExposure.h"
 #include "color/ExposureNormalizer.h"
 #include "color/HdrHeadroomMeter.h"
@@ -51,6 +52,11 @@ class SessionFrameCallbacks final : public pipeline::FrameLifecyclePort,
     // Rawr AE's highlight headroom (<= 0 EV: how far under the shown exposure the sensor runs), nullopt when Rawr AE is
     // not driving the exposure.
     std::optional<float> rawrHeadroomEv() const;
+    // Ladder capture: rawr AE's state at the press, and a hold that keeps its request where it is.
+    bool rawrAeEngaged() const;
+    bool rawrAeSettled() const;
+    double rawrAePendingEv() const;
+    void setRawrAeHold(bool hold) { rawrAeHold_.store(hold, std::memory_order_relaxed); }
     void applyAutoKey(tonemap::TonemapParams& tone, const rawrcam::metadata::FrameMetadataSnapshot& metadata) override;
     void advanceStill() override;
     bool isStillCaptureRequested() override;
@@ -134,6 +140,7 @@ class SessionFrameCallbacks final : public pipeline::FrameLifecyclePort,
     std::uint32_t loficAeLogCounter_ = 0;
     std::uint32_t rawrAeLogCounter_ = 0;
     std::uint64_t rawrAeCameraGeneration_ = 0;
+    std::atomic<bool> rawrAeHold_{false};
     std::uint64_t firstFrameGeneration_ = 0;  // the lens whose first frame since the last switch was seen (rawrAeMutex_)
     // Rawr 17U fork: what the scene does to the look's Local tone now (rawrAeMutex_).
     float dayBlue_ = 0.0f, dayBlueShown_ = 0.0f;
@@ -146,7 +153,6 @@ class SessionFrameCallbacks final : public pipeline::FrameLifecyclePort,
     bool selectRawrAeLocked(std::uint64_t generation);
     std::optional<float> lastShownResidualEv_;  // guarded by rawrAeMutex_; the viewfinder's last Rawr AE lift
     std::uint64_t lastShownResidualNs_ = 0;     // its frame's sensor timestamp
-    bool rawrAeEngaged() const;
     // WB sampler: turns the measured sample into a Manual WB request. Rawr 17U fork.
     void updateWbPick(const image_scopes::SceneExposureStatsData* stats);
     void updateRawrAe(const image_scopes::SceneExposureStatsData* stats, float clipLuma, float meterScale,

@@ -12,6 +12,7 @@
 
 #include "camera/CameraControlTypes.h"
 #include "camera/CameraRouting.h"
+#include "capture/multiframe/LadderPlan.h"
 #include "metadata/CameraContextMetadata.h"
 #include "metadata/FrameMetadataSnapshot.h"
 
@@ -102,8 +103,13 @@ class NativeCameraController {
     // requestId; the viewfinder stalls until the last returns. False when not
     // needed or not submitted.
     bool captureLongExposure(uint64_t requestId, LongExposure* submitted, uint32_t count = 1);
+    // Bracketed capture: the exposures around [base] (the normal burst's), submitted as tagged one-shot frames
+    // that are kept off the viewfinder until endLadderCapture.
+    std::vector<capture::multiframe::LadderFrame> planLadderFrames(const metadata::FrameMetadataSnapshot& base,
+                                                                   uint32_t maxFrames);
+    bool captureLadderFrames(uint64_t requestId, const std::vector<capture::multiframe::LadderFrame>& frames);
+    void endLadderCapture();
     // A tagged same-ISO burst on the preview RAW stream, based on a frozen ZSL frame.
-    bool captureRextureLongFrames(uint64_t requestId, const metadata::FrameMetadataSnapshot& base, uint32_t count);
     // Flash (from apos-fandango's rawr-xiaomi14u) (Dec 5): 0 off, 1 auto, 2 on, 3 torch; whether a still fires it; the flash still itself.
     void setFlashMode(int mode);
     // From apos-fandango's rawr-xiaomi14u (Night): drops a long-exposure burst's frames still to come (stop and merge).

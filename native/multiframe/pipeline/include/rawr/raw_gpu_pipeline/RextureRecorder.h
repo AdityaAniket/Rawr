@@ -14,7 +14,7 @@ namespace rawr::raw_gpu_pipeline {
 // Image names of the Rexture arena (see makeRextureScratchLayout). "rx_base_*" live for the whole burst, "rx_alt_*" for
 // one companion frame.
 // debug = verification build: adds full-resolution debug images (never allocated in production).
-ScratchLayout makeRextureScratchLayout(const MultiframeGeometry&, bool debug = false, bool detail = true);
+ScratchLayout makeRextureScratchLayout(const MultiframeGeometry&, bool debug = false, bool detail = true, bool ladder = false);
 
 // Records the Rexture merge stages against ResourceArena. Each method leaves its results in the arena so the next one
 // may run in a later command buffer (same submission-safe contract as MultiframeRecorder).
@@ -47,7 +47,8 @@ class RextureRecorder final {
     void recordBurstClear(VkCommandBuffer) const;
     // Robustness of the aligned companion (after its last alignment level): fused motion prior + photometric test + 5 x 5
     // minimum + support / cover update.
-    void recordRobustness(VkCommandBuffer, bool debug, std::uint32_t slot, float gain, bool allowShadow) const;
+    void recordRobustness(VkCommandBuffer, bool debug, std::uint32_t slot, float gain, bool allowShadow,
+                          bool shortFrame = false) const;
     // A companion's detail fit motion weight (rx_fit op 3), after its robustness, same slot; nothing when the fit is off.
     void recordFitMotion(VkCommandBuffer, VkImageView rawU16, const MultiframeFrameParameters& f, float gain,
                          std::uint32_t slot = 0) const;
@@ -55,11 +56,21 @@ class RextureRecorder final {
     // Adds the aligned companion to the running per-pixel sums (after recordRobustness), scaled by gain (as in
     // recordPrepare); a companion exposed longer than the base (gain < 1) leaves its clipped samples out.
     void recordAccumulate(VkCommandBuffer, VkImageView rawU16, const MultiframeFrameParameters&, bool debug,
-                          float gain = 1.0f, bool allowShadow = true) const;
+                          float gain = 1.0f, bool allowShadow = true, float longerGain = 1.0f, int brightnessMask = 0,
+                          bool shortFrame = false) const;
+    // Exposure ladder, after the last short frame: keeps the short frames' mean colour (rx_short) and empties rx_acc_a (their
+    // sums) and rx_acc_c (the aligner's images) for the normal and long frames.
+    void recordShortResolve(VkCommandBuffer) const;
+    // Exposure ladder: flow (rx_flow_l3) and brightness (rx_bright) of one short frame against what is accumulated so far.
+    // Frames come in order of falling exposure; first: the first short frame of the burst. longFrame: exposed as long as the
+    // longest short frame, its flow from the base alignment is already in rx_flow_l3 and its brightness needs no correction.
+    void recordLadderAlign(VkCommandBuffer, VkImageView rawU16, const MultiframeFrameParameters&, VkImageView baseRawU16,
+                           const MultiframeFrameParameters& base, float gain, bool longFrame, bool first) const;
     // Two aligned companions (slots 0 and 1: fine flow + robustness kept apart) in one pass: the per-pixel state is read and
     // written once for both. The frames must share black / white levels.
     void recordAccumulatePair(VkCommandBuffer, VkImageView rawSlot0, VkImageView rawSlot1, const MultiframeFrameParameters&,
-                              float gain0 = 1.0f, float gain1 = 1.0f, int allowedShadowMask = 3) const;
+                              float gain0 = 1.0f, float gain1 = 1.0f, int allowedShadowMask = 3,
+                              float longer0 = 1.0f, float longer1 = 1.0f, int brightnessMask = 0) const;
 
     // Final pass (after the last companion): flags the 16 x 16 tiles that may need the fallback demosaic, then strip by strip
     // the merged own-site CFA and its RCD demosaic (near flagged tiles only) and the finalize into linear_output (RGBA16F), then the strip-wise
@@ -68,19 +79,24 @@ class RextureRecorder final {
     // Ordered parts of recordFinalize, split at existing compute barriers for live preview scheduling.
     void recordFinalImage(VkCommandBuffer, VkImageView baseRawU16, const MultiframeFrameParameters&, bool debug) const;
     void recordGrainPass(VkCommandBuffer) const;
+    // Ladder only, last: highlights no short frame could measure, filled from measured neighbours (rx_highlight_fill).
+    void recordHighlightFill(VkCommandBuffer, VkImageView baseRawU16, const MultiframeFrameParameters&) const;
     void recordRestoration(VkCommandBuffer, VkImageView baseRawU16, const MultiframeFrameParameters&) const;
     // Tests and tools only: rows per strip of the grain pass (0 = default). The output must not depend on it.
     static void setStripRowsForTesting(std::uint32_t rows) noexcept;
 
     static std::uint32_t finalImageMarks(std::uint32_t height, bool debug) noexcept;
     // Number of marks recordFinalize emits for the selected passes.
-    static std::uint32_t finalizeMarks(std::uint32_t height, bool debug, bool detail = false, bool moving = false) noexcept;
+    static std::uint32_t finalizeMarks(std::uint32_t height, bool debug, bool detail = false, bool moving = false,
+                                       bool ladder = false) noexcept;
 
     // Profiling: called with the stage name after each dispatch group of the companion stages (never set in production).
     using Mark = std::function<void(const char*)>;
     void setMark(Mark mark) const { mark_ = std::move(mark); }
     // Quad bursts (config.quad): the base frame remosaiced to Bayer, same size and levels as the raw frames.
     void setQuadBase(VkImageView bayerBase) { quadBase_ = bayerBase; }
+    // Exposure ladder without a guard step, whose highlights can clip in every short frame: the gain at which its longest short frame clips.
+    void setLadderClip(float gain) { ladderClip_ = gain; }
     // Number of marks recordAlignmentLevel emits for level l.
     static std::uint32_t alignmentMarks(std::uint32_t level) noexcept { return level == 0 ? 4u : 3u; }
     // Marks recordAlignmentLevel emits for level l of this arena: level 1 is also filled (two more marks) while its tile grid is
@@ -101,6 +117,7 @@ class RextureRecorder final {
     mutable Mark mark_;
     ResourceArena& arena_;
     VulkanExecutor& executor_;
+    float ladderClip_ = 0.0f;
     rawr::raw_merge_rexture_gpu::Config config_;
     void recordPyramid(VkCommandBuffer, bool base) const;
     void recordMovingRestore(VkCommandBuffer, VkImageView rawU16, const MultiframeFrameParameters& f) const;

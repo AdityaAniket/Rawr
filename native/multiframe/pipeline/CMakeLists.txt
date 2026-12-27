@@ -85,7 +85,10 @@ list(APPEND RAWR_MF_SHADER_SOURCES
   ${RAWR_MF_DIR}/merge_rexture/shaders/rx_fit.comp
   ${RAWR_MF_DIR}/merge_rexture/shaders/rx_moving.comp
   ${RAWR_MF_DIR}/merge_rexture/shaders/rx_hot_detect.comp
-  ${RAWR_MF_DIR}/merge_rexture/shaders/rx_hot_conceal.comp)
+  ${RAWR_MF_DIR}/merge_rexture/shaders/rx_hot_conceal.comp
+  ${RAWR_MF_DIR}/merge_rexture/shaders/rx_ladder_align.comp
+  ${RAWR_MF_DIR}/merge_rexture/shaders/rx_short_resolve.comp
+  ${RAWR_MF_DIR}/merge_rexture/shaders/rx_highlight_fill.comp)
 # Guide positions per workgroup edge of rx_frame_prep (shader RX_PG and the recorder's dispatch must agree).
 set(RAWR_RX_PREP_PG 16 CACHE STRING "rx_frame_prep workgroup tile edge")
 set(RAWR_MF_SPV_OUTPUTS)
@@ -134,7 +137,15 @@ set(RAWR_MF_VARIANTS
   rx_frame_prep:rx_frame_prep_quad:RX_QUAD=1
   rx_finalize:rx_finalize_quad:RX_QUAD=1
   rx_finalize:rx_merged_cfa_quad:RX_MERGED_CFA=1+RX_QUAD=1
-  rx_fb_flags:rx_fb_flags_quad:RX_QUAD=1)
+  rx_fb_flags:rx_fb_flags_quad:RX_QUAD=1
+  rx_frame_prep:rx_frame_prep_ladder:RX_LADDER=1
+  rx_robust:rx_robust_ladder:RX_LADDER=1
+  rx_accumulate:rx_accumulate_ladder:RX_LADDER=1+RX_LEAN=1
+  rx_finalize:rx_finalize_ladder:RX_LADDER=1
+  rx_finalize:rx_merged_cfa_ladder:RX_MERGED_CFA=1+RX_LADDER=1
+  rx_kernel_cov:rx_kernel_cov_ladder:RX_LADDER=1
+  rx_even:rx_even_ladder:RX_LADDER=1
+  rx_moving:rx_moving_ladder:RX_LADDER=1)
 file(GLOB RAWR_RX_GLSL_ALL ${RAWR_MF_DIR}/merge_rexture/shaders/*.glsl)
 foreach(RAWR_MF_VARIANT IN LISTS RAWR_MF_VARIANTS)
   string(REPLACE ":" ";" RAWR_MF_V ${RAWR_MF_VARIANT})

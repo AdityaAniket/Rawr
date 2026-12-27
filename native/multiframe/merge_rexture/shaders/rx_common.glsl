@@ -25,6 +25,23 @@ ivec2 rxRedOffset(int cfa) {
 // colour a few percent under it (V2562 35 mm red at about 0.978).
 const float RX_CLIP_NORM = 0.95;
 
+// Exposure ladder (RX_LADDER variants): shorter frames after an equal-exposure burst, for highlights far above the base's
+// clip. peak: the largest sample the frame reads for the pixel, normalised in its own frame (footprintPeak).
+// A sample fades out near its own clip; a short frame's sample only counts where the next longer exposure is near clipping
+// (longerGain: that exposure's gain to the base, 1 for the base's own). A clipped sample says the pixel is at least that
+// frame's clip level, so where nothing measured it the shortest clipped frame's level is kept, and it outweighs a short
+// frame that reads far below a longer frame's clip (a lamp that was off for that exposure).
+#ifdef RX_LADDER
+const float RX_LADDER_OUT_LO = 0.80, RX_LADDER_IN_LO = 0.20, RX_LADDER_IN_HI = 0.35, RX_LADDER_FLOOR = 5e-5, RX_LADDER_CLIPPED = 1e-3;
+float rxLadderWeight(float peak, float gain, float longerGain) {
+    float w = 1.0 - smoothstep(RX_LADDER_OUT_LO, RX_CLIP_NORM, peak);
+    if (gain <= 1.0) return w;   // the normal frames' clipped samples get no vote: thirty would outvote the few short ones
+    // A short frame keeps a trace of weight below its turn and a larger one when clipped, higher for a shorter frame.
+    return max(w * max(smoothstep(RX_LADDER_IN_LO, RX_LADDER_IN_HI, peak * gain / longerGain), RX_LADDER_FLOOR),
+               (1.0 - w) * RX_LADDER_CLIPPED * clamp(gain / 256.0, 0.5, 8.0));
+}
+#endif
+
 // At fixed ISO, scaling a longer frame by gain reduces its shot coefficient by gain and its read variance by gain².
 float rxShadowVarianceRatio(float x, float gain, float alpha, float beta) {
     float shot = alpha * max(x, 0.0);

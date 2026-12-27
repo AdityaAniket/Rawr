@@ -44,7 +44,7 @@ class MultiframeCaptureCoordinator final {
     bool multiframeWorkActive() const noexcept { return mfsrService_ && mfsrService_->isWorkerActive(); }
     // A started burst not yet saved still needs the camera (see MfsrCaptureService::spoolingActive).
     bool holdsCameraFrames() const noexcept { return mfsrService_ && mfsrService_->spoolingActive(); }
-    uint32_t prepareExperimentalMultiframeOnShutter(uint32_t maxFrames = 30u) noexcept;
+    uint32_t prepareExperimentalMultiframeOnShutter(uint32_t maxFrames = 30u, std::uint64_t beforeNs = 0) noexcept;
     uint64_t startPreparedMultiframeCapture(encoding::dng::DngCaptureContext baseDng,
                                             encoding::dng::DngCaptureContext mergedDng,
                                             rawrcam::capture::JpegCaptureRequest mergedJpeg, bool dumpRzslRequested,
@@ -78,8 +78,18 @@ class MultiframeCaptureCoordinator final {
     // up to maxFrames post-shutter frames tagged with its requestId, sized to
     // the free ring slots. Null when the ring cannot take a burst.
     std::shared_ptr<BracketCollector> armLongExposureBurst(std::uint32_t maxFrames) noexcept;
-    std::shared_ptr<BracketCollector> armRextureLongFrames(std::uint32_t maxFrames) noexcept;
-    bool appendRextureLongFrame(FrozenBurst frame, std::uint32_t maxFrames) noexcept;
+    // Bracketed Rexture capture: the setting gives the ring room for the extra frames. Arm after
+    // prepareExperimentalMultiframeOnShutter.
+    void setRextureBracketEnabled(bool enabled) noexcept;
+    std::uint32_t preparedBracketFrameCount() const noexcept;
+    // The newest ready frame in the ring, without freezing a burst.
+    std::optional<metadata::FrameMetadataSnapshot> newestRingMetadata() noexcept;
+    // Sensor timestamps of the prepared burst's frames, oldest first.
+    std::vector<std::uint64_t> preparedTimestampsNs() const;
+    std::uint32_t dropPreparedOffExposure(double toleranceEv) noexcept;
+    std::uint32_t ladderFreeSlots(std::uint32_t normalLimit) const noexcept;
+    std::shared_ptr<BracketCollector> armLadderFrames(std::uint32_t count) noexcept;
+    std::uint32_t attachLadderFrames(std::vector<FrozenBurst> frames, const std::vector<LadderFrame>& plan, double captureMs) noexcept;
     std::string pollMultiframeDngCompletion();
     std::string pollMultiframeJpegCompletion();
     void setFilmAssetManager(AAssetManager* assets) {
@@ -105,6 +115,8 @@ class MultiframeCaptureCoordinator final {
     bool fullSizeExpected_ = false;
     bool experimentalMultiframeEnabled_ = false;
     std::unique_ptr<MultiframeFrameRing> multiframeFrameRing_;
+    std::size_t ringCapacity_ = 0;
+    bool rextureBracketEnabled_ = false;
     std::unique_ptr<MfsrCaptureService> mfsrService_;
     std::unique_ptr<PendingMultiframeCapture> pendingMultiframeCapture_;
     // Collector awaiting tagged post-shutter frames, under the session lock like the ring.

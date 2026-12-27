@@ -32,8 +32,9 @@ struct ProjectionPush {
     std::uint32_t height;
     std::uint32_t cfa;
     float codeScale;
+    float valueScale;
 };
-static_assert(sizeof(ProjectionPush) == 36);
+static_assert(sizeof(ProjectionPush) == 40);
 
 // 1A RGB-prepare push block. Field order mirrors prepare_rgb.comp P{}:
 // 8 uints, black vec4, invRange vec4, threshold float, site-chroma CFA (or ~0u: off), white balance R / B and the merged
@@ -57,8 +58,9 @@ struct RgbPreparePush {
     float whiteBalanceB;
     float noiseSlope;
     float noiseOffset;
+    float valueScale;
 };
-static_assert(sizeof(RgbPreparePush) == 88);
+static_assert(sizeof(RgbPreparePush) == 92);
 static_assert(sizeof(RgbPreparePush) <= 128);
 
 }  // namespace
@@ -416,6 +418,7 @@ void MultiframeOutputAdapter::runProjection(VkImage mergedImage, VkImageView mer
     push.height = height_;
     push.cfa = parameters.cfa;
     push.codeScale = parameters.codeScale;
+    push.valueScale = parameters.valueScale;
     vkCmdBindPipeline(command_, VK_PIPELINE_BIND_POINT_COMPUTE, parameters.sourceIsCfaR32f ? pipelineF32_ : pipeline_);
     vkCmdBindDescriptorSets(command_, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout_, 0, 1, &descriptorSet_, 0,
                             nullptr);
@@ -433,19 +436,20 @@ void MultiframeOutputAdapter::runProjection(VkImage mergedImage, VkImageView mer
 
 void MultiframeOutputAdapter::prepareRgb(VkImageView mergedView, std::uint32_t lscWidth,
                                          std::uint32_t lscHeight, const std::vector<float>& lscGains,
-                                         const SensorClipParams& sensorClip, const SiteChromaParams& siteChroma) {
-    prepare(mergedView, lscWidth, lscHeight, lscGains, sensorClip, false, siteChroma);
+                                         const SensorClipParams& sensorClip, const SiteChromaParams& siteChroma,
+                                         float valueScale) {
+    prepare(mergedView, lscWidth, lscHeight, lscGains, sensorClip, false, siteChroma, valueScale);
 }
 
 void MultiframeOutputAdapter::preparePackedCfa(VkImageView mergedView, std::uint32_t lscWidth,
                                                std::uint32_t lscHeight, const std::vector<float>& lscGains,
-                                               const SensorClipParams& sensorClip) {
-    prepare(mergedView, lscWidth, lscHeight, lscGains, sensorClip, true, SiteChromaParams{});
+                                               const SensorClipParams& sensorClip, float valueScale) {
+    prepare(mergedView, lscWidth, lscHeight, lscGains, sensorClip, true, SiteChromaParams{}, valueScale);
 }
 
 void MultiframeOutputAdapter::prepare(VkImageView mergedView, std::uint32_t lscWidth, std::uint32_t lscHeight,
                                       const std::vector<float>& lscGains, const SensorClipParams& sensorClip,
-                                      bool packedCfa, const SiteChromaParams& siteChroma) {
+                                      bool packedCfa, const SiteChromaParams& siteChroma, float valueScale) {
     if (!device_ || !mergedView || rgb_) throw std::invalid_argument("multiframe RGB: invalid prepare");
     const auto setupBegin = std::chrono::steady_clock::now();
     check(vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX), "multiframe RGB prior fence");
@@ -579,6 +583,7 @@ void MultiframeOutputAdapter::prepare(VkImageView mergedView, std::uint32_t lscW
     RgbPreparePush push{};
     push.width = width_;
     push.height = height_;
+    push.valueScale = valueScale;
     push.lscWidth = pushLscW;
     push.lscHeight = pushLscH;
     push.refWidth = useSensorClip ? sensorClip.refWidth : 0u;

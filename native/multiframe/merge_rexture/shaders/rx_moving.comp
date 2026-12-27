@@ -119,7 +119,12 @@ void main() {
     const ivec2 n = ivec2(p.w - 1, p.h - 1);
     for (int i = tid; i < T * T; i += 256) {
         ivec2 t = clamp(wo - RT + ivec2(i % T, i / T), ivec2(0), n);
+#ifdef RX_LADDER
+        const float merged = imageLoad(outI, t).y;   // the base is clipped there: nothing of it to put back
+        sD[i] = merged > 0.9 ? 0.0 : baseGreen(t) - merged;
+#else
         sD[i] = baseGreen(t) - imageLoad(outI, t).y;
+#endif
     }
     barrier();
     float kw[R + 1];

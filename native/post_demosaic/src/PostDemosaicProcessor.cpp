@@ -1098,6 +1098,19 @@ void PostDemosaicProcessor::prepareColoropp() {
         width_, height_);
 }
 
+void PostDemosaicProcessor::recordDeferredColoroppTone(VkCommandBuffer cmd, float highlightCompression,
+                                                       float exposureGain) {
+    if (!coloroppActive_ || !coloropp_ || !deferColoroppTone_) return;
+    VkMemoryBarrier ready{};
+    ready.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    ready.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    ready.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &ready,
+                         0, nullptr, 0, nullptr);
+    coloropp_->recordTone(cmd, outputView(), highlightCompression, exposureGain);
+    deferColoroppTone_ = false;
+}
+
 VkImageView PostDemosaicProcessor::sdrOutputView() const noexcept {
     return coloroppActive_ && coloropp_ && !deferColoroppTone_ ? coloropp_->toneView() : outputView();
 }

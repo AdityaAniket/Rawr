@@ -32,7 +32,25 @@ struct MultiframeTuningView {
     std::uint32_t underFrames = 0;
     float underOutputEv = 0.0f;
     MultiframeBaseFrameMode baseFrameMode = MultiframeBaseFrameMode::Sharpest;
+    bool bracketed = false;
 };
+
+// A bracketed capture as the description shows it.
+struct BracketFrameView {
+    double atMs = 0.0;  // sensor time after the base frame
+    std::int64_t exposureTimeNs = 0;
+    std::int32_t sensitivity = 0;
+    double ev = 0.0;    // measured against the base frame
+    enum class Use { Unused, Long, Short } use = Use::Unused;
+};
+struct BracketView {
+    std::size_t normal = 0, planned = 0;
+    double captureMs = 0.0;  // shutter press to the bracket collected
+    float headroom = 1.0f;
+    float dngHeadroom = 1.0f;  // what the merged DNG keeps of it (ladderDngHeadroom)
+    std::vector<BracketFrameView> frames;  // as received; empty: not a bracketed capture
+};
+std::string formatBracketSection(const BracketView& bracket);
 
 // General-pipeline (non-multiframe) capture settings for the shared
 // PARAMETERS section, plus the multiframe noise-profile input. Filled in
@@ -49,6 +67,7 @@ using TonemapUiValues = encoding::ToneParameters;
 
 // Measured stage times (ms) feeding the TIMINGS sections.
 struct MultiframeStageTimings {
+    bool bracketed = false;  // the base is fixed: the last frame before the bracket
     double baseReadMs = 0.0;
     double sharpnessMs = 0.0;
     double initMs = 0.0;
@@ -106,7 +125,7 @@ std::string buildParametersBlock(const MultiframeTuningView& tuning, const Multi
 // sharpness scores, and the first frame's is shown relative to the base.
 std::string buildSharpnessSection(MultiframeBaseFrameMode mode, const std::vector<float>& scores,
                                   std::uint32_t referenceIndex, std::uint32_t frameCount, bool pressSelected = false,
-                                  bool pressWindowBase = false);
+                                  bool pressWindowBase = false, bool bracketed = false);
 
 // "Multiframe: T ms" + four stage lines + "Multiframe timings breakdown:"
 // eight detail lines. Shared string for DNG and (via context) JPEG.

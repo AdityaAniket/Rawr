@@ -40,6 +40,8 @@ struct RenderedStillContext {
     uint32_t height = 0;
     uint32_t presentationQuarterTurns = 0;
     std::array<float, 3> whiteBalanceRgb{1.0f, 1.0f, 1.0f};
+    // > 1: a bracketed merge holding highlights this far above sensor white (already folded into the gains).
+    float highlightHeadroom = 1.0f;
     std::array<float, 9> cameraToWorkingColumnMajor{};
     tonemap::TonemapParams tonemapParams = tonemap::TonemapPresets::NeutralBaseline().params;
     // Film simulation for stills. When enabled (and the film engine builds),
