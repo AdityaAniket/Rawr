@@ -89,8 +89,7 @@ internal fun LensButtonFace(
     state: CaptureUiState,
     modifier: Modifier = Modifier,
     outlined: Boolean = false,
-    moreVariants: Boolean = false,
-    maxWidth: androidx.compose.ui.unit.Dp? = null
+    moreVariants: Boolean = false
 ) {
     val shape = CapturePalette.shape()
     val filled = selected && !outlined
@@ -107,7 +106,7 @@ internal fun LensButtonFace(
     Box(
         modifier
             // One width for every lens (labels fit in 60 dp), so Rounded/Pill buttons are all the same capsule.
-            .widthIn(min = if (DockLayout.on && PanelPlace.sideways) 42.dp else (60.dp * scale).let { w -> maxWidth?.coerceAtMost(w) ?: w })
+            .widthIn(min = if (DockLayout.on && PanelPlace.sideways) 42.dp else (60.dp * scale))
             .height(44.dp * scale)
             .then(if (dock) Modifier.dockThumb(selected) else Modifier)
             .then(
@@ -127,7 +126,7 @@ internal fun LensButtonFace(
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(horizontal = if (tight || maxWidth != null && maxWidth < 60.dp * scale) 1.dp else 8.dp).uprightInLandscape(state.orientation)
+            modifier = Modifier.padding(horizontal = if (tight) 1.dp else 8.dp).uprightInLandscape(state.orientation)
         ) {
             Text(
                 tr(top),
@@ -286,18 +285,12 @@ internal fun LensGroupSelector(
     // for the screen scrolls instead.
     ZoomDialPopup()
     val rowScroll = rememberScrollState()
-    // With more buttons than fit, each gets narrower (down to 44 dp), so the row stays whole and the
-    // drag still opens the zoom dial.
-    val narrow = ownButtons && visibleIds.isNotEmpty() && !PanelPlace.sideways &&
-        visibleIds.size * (60 * state.lensBarSize.scale + 6) > maxWidthDp
-    val rowGap = if (narrow || DockLayout.on && PanelPlace.sideways) 2 else 6
-    val fitWidth = if (narrow) ((maxWidthDp - rowGap * (visibleIds.size - 1)) / visibleIds.size - 1).coerceAtLeast(44).dp else null
     Row(
         // Scrolls sideways only when the groups don't fit (rare once variants are grouped).
         modifier.then(if (DockLayout.on) Modifier.dockTrack() else Modifier)
             .zoomDialDrag((enabled && rowScroll.maxValue == 0 || ZoomDialState.dragging) && !DockLayout.editing) { haptics.detent() }
             .horizontalScroll(rowScroll),
-        horizontalArrangement = Arrangement.spacedBy(rowGap.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (DockLayout.on && PanelPlace.sideways) 2.dp else 6.dp)
     ) {
         visibleIds.forEach { key ->
             androidx.compose.runtime.key(key) {
@@ -308,7 +301,6 @@ internal fun LensGroupSelector(
         if (android.os.Build.DEVICE == "nezha" && state.captureMode == CaptureMode.Photo) {
             LensButtonFace(
                 displayName = "Multi 3 lenses",  // written as the other lenses ("Front"), not in capitals
-                maxWidth = fitWidth,
                 selected = false,
                 enabled = enabled,
                 state = state,
@@ -339,7 +331,6 @@ internal fun LensGroupSelector(
                     enabled = enabled,
                     state = state,
                     moreVariants = members.size > 1,
-                    maxWidth = fitWidth,
                     modifier = Modifier
                         .testTag(CaptureTestTags.lens(shown.id))
                         .then(

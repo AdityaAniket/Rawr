@@ -44,7 +44,7 @@ Since 0.5.2-17u.35, from the earlier debug builds. From Ed (Dec 21-23): Bracket 
 - From this fork (itzdfplayer's idea on Telegram), Own button in the lens bar (Settings > Lenses > a lens; off by
   default): when the bar groups the lenses, that lens leaves its group and gets a button of its own beside it, an ISZ
   lens for example. It works on every phone and is saved in the lens config, so it goes along when a config is shared.
-  The buttons get narrower when there are more than fit.
+  When there are more buttons than fit, the row scrolls sideways.
 - From this fork, METER in the row above the picture (asked for by iG0Lka on Telegram): MATRIX, CENTRE, AVG, HIGH and SPOT one tap away, between FLASH and FILM. On the 17U: seen in 16:9.
 - From this fork, ISO and shutter in standard steps (asked for by iG0Lka): 1/3 stop by default, 1/2 stop or Fine (as before) in Settings > Exposure > ISO and Shutter Steps, for the bar, the drag on the cell and the grip's dial. Seen on the 17U.
 - From this fork, keys over the picture (asked for by iG0Lka): Settings > Display & Control > Controls over the picture > Buttons sets how solid the keys are over a 16:9 or 3:2 picture, from 100% (as before) to 0% (text only). In 16:9 the shutter row now sits inside the picture. On the 17U, by day: easy to read over sky and sand; at 0%, white text is weak over a white picture.
