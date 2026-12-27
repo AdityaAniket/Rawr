@@ -167,7 +167,7 @@ data class LensProfile(
     val request: LensRequest = LensRequest(),
     val vendorKeys: List<VendorKey> = emptyList(),
     val image: LensImage = LensImage(),
-    /** Rawr 17U fork: a button of its own on the lens bar, out of its group (itzdfplayer's idea). */
+    /** Rawr 17U fork: a button of its own on the lens bar, out of its group (itzdfplayer's request, as seen in Unspektrawesome). */
     val ownButton: Boolean = false
 ) {
     /** A lens on [cameraId] (and [physicalCameraId] inside it) with every other setting at its default. */

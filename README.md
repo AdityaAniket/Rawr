@@ -288,7 +288,8 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   <img src="docs/assets/screens/tele-zoom-controls.jpg" alt="Tele Zoom Control: Bar, Tape, Wheel, Dial, Rocker" width="540">
 
 - A button of its own in the lens bar for any lens (Settings > Lenses > a lens), also when the bar groups them; saved in the
-  lens config, on every phone (itzdfplayer's idea (Telegram)).
+  lens config, on every phone (itzdfplayer's request (Telegram), as seen in the
+  Unspektrawesome app).
 - Lens bar grouping (Auto / Grouped / All) and button size (Compact / Normal / Large), from the eye panel.
 - **Exposure memory** (Settings > Display & Control > Layout): **Per camera**, each lens keeps its own exposure mode,
   ISO, shutter, EV and WB, or **Shared**, one set for every lens (focus stays per lens).
