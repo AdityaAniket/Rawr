@@ -611,7 +611,7 @@ object PhotoFrames {
                 // The shots of a bracket set or a panorama are material for the merge: they stay bare, and the merged
                 // picture gets the frame ([merged]).
                 val name = displayName(app, uri)
-                if (!merged && (name.contains("_BKT") || name.contains("_PANO"))) return@execute
+                if (!merged && FrameNames.isMergeMaterial(name)) return@execute
                 if (name.contains("-FRAME.")) return@execute
                 val out = frame(app, uri, config, quality.coerceIn(90, 100), look)
                 Log.i(TAG, "FRAME style=${config.style.id} keep=${config.keepOriginal} ms=${(System.nanoTime() - started) / 1_000_000} out=$out")
