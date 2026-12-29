@@ -1,6 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// Full resolution: u = log2(max(Y, 2^-16)) (of the dehazed pixel when dehaze is on) into G level 0,
+// Full-resolution filter: u = log2(max(Y, 2^-16)) (of the dehazed pixel when dehaze is on) into U (level 0),
 // and the histogram of every 7th pixel (row-major index) for the anchor range.
 layout(local_size_x = 16, local_size_y = 16) in;
 layout(binding = 7, rgba16f) uniform readonly image2D image;
@@ -11,13 +11,11 @@ void main() {
     if (q.x >= int(pc.width) || q.y >= int(pc.height)) return;
     // Rawr 17U fork: outside the picture (the sensor's blank rows at 60 fps) its edge is repeated. Read as black, 16 stops
     // down, they pulled the coarse levels with them: Shadows lit or darkened a wide band along that side.
-    ivec2 k0 = ivec2(pc.keepX & 0xffffu, pc.keepY & 0xffffu), k1 = ivec2(pc.keepX >> 16, pc.keepY >> 16);
-    ivec2 at = q;
-    if (k1.x > k0.x && k1.y > k0.y) at = clamp(q, k0, k1 - 1);
+    ivec2 at = llfKept(q);
     vec3 rgb = llfPixel(imageLoad(image, at).rgb, at);
-    float u = log2(max(dot(rgb, pc.luma.rgb), 1.0 / 65536.0));
+    float u = llfLogLuma(rgb);
     uint i = uint(q.y) * pc.width + uint(q.x);
-    G[i] = u;
+    U[i] = u;
     if (i % 7u == 0u && at == q) {
         int bin = clamp(int(floor((u - pc.histLo) * pc.histScale)), 0, int(pc.histBins) - 1);
         atomicAdd(hist[bin], 1u);

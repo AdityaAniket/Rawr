@@ -52,16 +52,27 @@ foreach(NAME dhz_down dhz_boxmm dhz_hist dhz_scan dhz_air dhz_airfin dhz_gf_ab d
   embed_spirv(${NAME} ${LTM_SHADERS}/${NAME}.comp ${NAME}_spv OUTPUT_DIR ${LTM_GEN} HEADERS_VAR LLF_HEADERS
     FLAGS --target-env=vulkan1.1 -O -I${LTM_SHADERS} DEPENDS ${LTM_SHADERS}/dhz_common.glsl ${LTM_SHADERS}/dhz_apply.glsl)
 endforeach()
-foreach(NAME llf_prep llf_gdown llf_collapse llf_coef llf_apply_guided)
+foreach(NAME llf_prep llf_prep_down llf_gdown llf_coef llf_apply_guided)
   embed_spirv(${NAME} ${LTM_SHADERS}/${NAME}.comp ${NAME}_spv OUTPUT_DIR ${LTM_GEN} HEADERS_VAR LLF_HEADERS
     FLAGS --target-env=vulkan1.1 -O -I${LTM_SHADERS} DEPENDS ${LLF_DEPS})
 endforeach()
-foreach(NAME llf_remap0 llf_rdown llf_acc llf_acc0 llf_apply)  # fp32 and fp16 remapped pyramids
+foreach(NAME llf_remap0 llf_rdown llf_combine llf_apply)  # fp32 and fp16 remapped pyramids
   embed_spirv(${NAME} ${LTM_SHADERS}/${NAME}.comp ${NAME}_spv OUTPUT_DIR ${LTM_GEN} HEADERS_VAR LLF_HEADERS
     FLAGS --target-env=vulkan1.1 -O -I${LTM_SHADERS} DEPENDS ${LLF_DEPS})
   embed_spirv(${NAME}_h ${LTM_SHADERS}/${NAME}.comp ${NAME}_h_spv OUTPUT_DIR ${LTM_GEN} HEADERS_VAR LLF_HEADERS
     FLAGS --target-env=vulkan1.1 -O -DLLF_HALF -I${LTM_SHADERS} DEPENDS ${LLF_DEPS})
 endforeach()
+embed_spirv(llf_combine_base ${LTM_SHADERS}/llf_combine.comp llf_combine_base_spv OUTPUT_DIR ${LTM_GEN} HEADERS_VAR LLF_HEADERS
+  FLAGS --target-env=vulkan1.1 -O -DLLF_AT_BASE -I${LTM_SHADERS} DEPENDS ${LLF_DEPS})
+embed_spirv(llf_combine_base_h ${LTM_SHADERS}/llf_combine.comp llf_combine_base_h_spv OUTPUT_DIR ${LTM_GEN} HEADERS_VAR LLF_HEADERS
+  FLAGS --target-env=vulkan1.1 -O -DLLF_AT_BASE -DLLF_HALF -I${LTM_SHADERS} DEPENDS ${LLF_DEPS})
+# Reading level 0 (its own buffer): the first downsample, and the remap when the filter runs at full resolution.
+embed_spirv(llf_gdown_b0 ${LTM_SHADERS}/llf_gdown.comp llf_gdown_b0_spv OUTPUT_DIR ${LTM_GEN} HEADERS_VAR LLF_HEADERS
+  FLAGS --target-env=vulkan1.1 -O -DLLF_BASE0 -I${LTM_SHADERS} DEPENDS ${LLF_DEPS})
+embed_spirv(llf_remap0_b0 ${LTM_SHADERS}/llf_remap0.comp llf_remap0_b0_spv OUTPUT_DIR ${LTM_GEN} HEADERS_VAR LLF_HEADERS
+  FLAGS --target-env=vulkan1.1 -O -DLLF_BASE0 -I${LTM_SHADERS} DEPENDS ${LLF_DEPS})
+embed_spirv(llf_remap0_b0_h ${LTM_SHADERS}/llf_remap0.comp llf_remap0_b0_h_spv OUTPUT_DIR ${LTM_GEN} HEADERS_VAR LLF_HEADERS
+  FLAGS --target-env=vulkan1.1 -O -DLLF_BASE0 -DLLF_HALF -I${LTM_SHADERS} DEPENDS ${LLF_DEPS})
 add_library(local_laplacian STATIC src/LocalLaplacian.cpp src/Dehaze.cpp ${LLF_HEADERS})
 add_library(rawr::local_laplacian ALIAS local_laplacian)
 target_include_directories(local_laplacian PUBLIC include PRIVATE ${LTM_GEN})

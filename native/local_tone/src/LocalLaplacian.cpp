@@ -3,6 +3,7 @@
 #include "local_tone/Dehaze.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
@@ -10,18 +11,21 @@
 #include <utility>
 #include <vector>
 
-#include "llf_acc.h"
-#include "llf_acc0.h"
-#include "llf_acc0_h.h"
-#include "llf_acc_h.h"
 #include "llf_apply.h"
 #include "llf_apply_h.h"
 #include "llf_apply_guided.h"
 #include "llf_coef.h"
-#include "llf_collapse.h"
+#include "llf_combine.h"
+#include "llf_combine_base.h"
+#include "llf_combine_base_h.h"
+#include "llf_combine_h.h"
 #include "llf_gdown.h"
+#include "llf_gdown_b0.h"
 #include "llf_prep.h"
+#include "llf_prep_down.h"
 #include "llf_remap0.h"
+#include "llf_remap0_b0.h"
+#include "llf_remap0_b0_h.h"
 #include "llf_remap0_h.h"
 #include "llf_rdown.h"
 #include "llf_rdown_h.h"
@@ -33,17 +37,18 @@ namespace {
 // Mirrors LlfPush in llf_common.glsl.
 struct Push {
     std::uint32_t level, top, width, height;
-    std::uint32_t anchor0, anchors, first, flags;
+    std::uint32_t anchors, flags;
     float lo, delta, sigma, bright;
     float dark, detail, eps, histLo;
     float histScale;
-    std::uint32_t histBins, base, r1, r1Prev, dhzW, dhzH;
+    std::uint32_t histBins, base, rStride, dhzW, dhzH;
     float dhzStrength;
+    // Rawr 17U fork: the three words in front of luma, a vec4 and so 16-byte aligned (padding in Ed's).
+    float toe;
+    std::uint32_t keepX, keepY;
     float luma[4];
-    float toe;  // Rawr 17U fork
-    std::uint32_t keepX, keepY;  // Rawr 17U fork
 };
-static_assert(sizeof(Push) == 124, "local laplacian push layout");
+static_assert(sizeof(Push) == 112, "local laplacian push layout");
 
 // Mirrors LlfLevel.
 struct Level {
@@ -51,13 +56,13 @@ struct Level {
 };
 static_assert(sizeof(Level) == 32, "local laplacian level layout");
 
-constexpr std::uint32_t kBindings = 12;  // 0-6 buffers, 7 image, 8 coefficients, 9-10 dehaze, 11 second target
+constexpr std::uint32_t kBindings = 13;  // 0-6 buffers, 7 image, 8 coefficients, 9-10 dehaze, 11 second target, 12 u
 constexpr bool isImageBinding(std::uint32_t b) { return b == 7 || b == 11; }
 constexpr std::uint32_t kAnchorsPerBatch = 4;
 constexpr std::uint32_t kRemapStrip = 8;  // llf_remap0.comp STRIP
 constexpr std::uint32_t kHistBins = 4096;  // 1/128 stop over [-16, 16) stops
 constexpr float kHistLo = -16.0f, kHistScale = 128.0f;
-constexpr std::uint32_t kFlagDebug = 1u, kFlagCoarseIsG = 2u, kFlagPrev = 4u, kFlagBaseStore = 8u, kFlagTarget2 = 16u;
+constexpr std::uint32_t kFlagDebug = 1u, kFlagCoarseIsG = 2u, kFlagTarget2 = 4u;
 
 void check(VkResult result, const char* what) {
     if (result != VK_SUCCESS)
@@ -86,9 +91,9 @@ struct LocalLaplacianProcessor::Impl {
     rawr::vk::DeviceObjects objects;
     VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
-    VkPipeline prep = VK_NULL_HANDLE, gdown = VK_NULL_HANDLE, remap0 = VK_NULL_HANDLE, rdown = VK_NULL_HANDLE,
-               acc = VK_NULL_HANDLE, acc0 = VK_NULL_HANDLE, collapse = VK_NULL_HANDLE, apply = VK_NULL_HANDLE,
-               coef = VK_NULL_HANDLE, applyGuided = VK_NULL_HANDLE;
+    VkPipeline prep = VK_NULL_HANDLE, gdown0 = VK_NULL_HANDLE, prepDown = VK_NULL_HANDLE, gdown = VK_NULL_HANDLE,
+               remap0 = VK_NULL_HANDLE, rdown = VK_NULL_HANDLE, combine = VK_NULL_HANDLE, combineBase = VK_NULL_HANDLE,
+               apply = VK_NULL_HANDLE, coef = VK_NULL_HANDLE, applyGuided = VK_NULL_HANDLE;
     VkDescriptorPool pool = VK_NULL_HANDLE;
     VkPhysicalDeviceMemoryProperties memory{};
 
@@ -99,16 +104,18 @@ struct LocalLaplacianProcessor::Impl {
         void* mapped = nullptr;
     };
     struct Slot {
-        rawr::vk::DeviceObjects owned;
+        rawr::vk::DeviceObjects owned, ownedR;
         std::uint32_t w = 0, h = 0, top = 0, rangeLevel = 0;
-        std::uint32_t r1[2] = {0, 0};  // the two copies of R level base + 1
+        bool storesU = false;       // level 0 is kept: the full-resolution filter, or an image whose range level it is
+        std::uint32_t rStride = 0, batches = 0;  // R: entries per batch of anchors, batches it holds
         std::vector<Level> levels;
-        Buffer g, a, r, c, m, table, hist, readback, dummy;
+        Buffer u, g, a, r, c, m, table, hist, readback, dummy;  // u: level 0 (llf_common.glsl); r: ensureRemap
         // Analyse and apply each record with their own set, so both can go into one command buffer (a set
         // must not be updated once a recorded command uses it).
         VkDescriptorSet set = VK_NULL_HANDLE, applySet = VK_NULL_HANDLE;
         bool analysed = false;
-        std::uint64_t bytes = 0;
+        std::array<float, 3> luma{};  // of the last analysis: the guided apply works on the same luminance
+        std::uint64_t bytes = 0, bytesR = 0;
     };
     std::vector<Slot> slots;
 
@@ -144,15 +151,21 @@ struct LocalLaplacianProcessor::Impl {
         objects.adoptPipelineLayout(layout);
         const bool h = config.halfPyramid;
         prep = pipeline(llf_prep_spv, llf_prep_spv_size);
+        gdown0 = pipeline(llf_gdown_b0_spv, llf_gdown_b0_spv_size);
+        if (config.baseLevel > 0) prepDown = pipeline(llf_prep_down_spv, llf_prep_down_spv_size);
         gdown = pipeline(llf_gdown_spv, llf_gdown_spv_size);
-        remap0 = h ? pipeline(llf_remap0_h_spv, llf_remap0_h_spv_size) : pipeline(llf_remap0_spv, llf_remap0_spv_size);
+        if (config.baseLevel == 0)
+            remap0 = h ? pipeline(llf_remap0_b0_h_spv, llf_remap0_b0_h_spv_size)
+                       : pipeline(llf_remap0_b0_spv, llf_remap0_b0_spv_size);
+        else
+            remap0 = h ? pipeline(llf_remap0_h_spv, llf_remap0_h_spv_size) : pipeline(llf_remap0_spv, llf_remap0_spv_size);
         rdown = h ? pipeline(llf_rdown_h_spv, llf_rdown_h_spv_size) : pipeline(llf_rdown_spv, llf_rdown_spv_size);
-        acc = h ? pipeline(llf_acc_h_spv, llf_acc_h_spv_size) : pipeline(llf_acc_spv, llf_acc_spv_size);
-        acc0 = h ? pipeline(llf_acc0_h_spv, llf_acc0_h_spv_size) : pipeline(llf_acc0_spv, llf_acc0_spv_size);
-        collapse = pipeline(llf_collapse_spv, llf_collapse_spv_size);
+        combine = h ? pipeline(llf_combine_h_spv, llf_combine_h_spv_size) : pipeline(llf_combine_spv, llf_combine_spv_size);
         if (config.baseLevel == 0) {
             apply = h ? pipeline(llf_apply_h_spv, llf_apply_h_spv_size) : pipeline(llf_apply_spv, llf_apply_spv_size);
         } else {
+            combineBase = h ? pipeline(llf_combine_base_h_spv, llf_combine_base_h_spv_size)
+                            : pipeline(llf_combine_base_spv, llf_combine_base_spv_size);
             coef = pipeline(llf_coef_spv, llf_coef_spv_size);
             applyGuided = pipeline(llf_apply_guided_spv, llf_apply_guided_spv_size);
         }
@@ -264,8 +277,10 @@ struct LocalLaplacianProcessor::Impl {
                 my = decimate(my, L.h);
             }
             const std::uint64_t px = std::uint64_t(L.w) * L.h;
-            L.g = static_cast<std::uint32_t>(gSize);
-            gSize += px;
+            if (l > 0) {  // level 0 is u, its own buffer: one for all passes 2^28 bytes at 8192 x 6144
+                L.g = static_cast<std::uint32_t>(gSize);
+                gSize += px;
+            }
             if (l >= s && l < top) {
                 L.a = static_cast<std::uint32_t>(aSize);
                 aSize += px;
@@ -279,16 +294,12 @@ struct LocalLaplacianProcessor::Impl {
             L.my = static_cast<std::uint32_t>(masses.size());
             for (double v : my) masses.push_back(float(v));
         }
-        // Second copy of R level s + 1: a batch's remap writes one while it adds the previous batch's
-        // base-level coefficients from the other.
-        const std::uint32_t r1b = static_cast<std::uint32_t>(rSize);
-        rSize += std::uint64_t(levels[s + 1].w) * levels[s + 1].h;
         const std::uint32_t rl = baseRangeLevel(w, h, n);
         const std::uint64_t rangeCount = std::uint64_t(levels[rl].w) * levels[rl].h;
-        const VkDeviceSize rElem = config.halfPyramid ? 8 : 16;
+        const bool storesU = s == 0 || rl == 0;
+        slot.u = buffer(fresh, storesU ? std::uint64_t(w) * h * 4 : 16, false, bytes);
         slot.g = buffer(fresh, gSize * 4, false, bytes);
         slot.a = buffer(fresh, aSize * 4, false, bytes);
-        slot.r = buffer(fresh, rSize * rElem, false, bytes);
         slot.c = buffer(fresh, s > 0 ? std::uint64_t(levels[s].w) * levels[s].h * 8 : 16, false, bytes);
         slot.m = buffer(fresh, masses.size() * 4, true, bytes);
         slot.table = buffer(fresh, levels.size() * sizeof(Level), true, bytes);
@@ -303,10 +314,26 @@ struct LocalLaplacianProcessor::Impl {
         slot.h = h;
         slot.top = top;
         slot.rangeLevel = rl;
-        slot.r1[0] = slot.levels[s + 1].r;
-        slot.r1[1] = r1b;
+        slot.storesU = storesU;
+        slot.rStride = static_cast<std::uint32_t>(rSize);
+        slot.ownedR.reset();
+        slot.r = {};
+        slot.batches = 0;
+        slot.bytesR = 0;
         slot.analysed = false;
         slot.bytes = bytes;
+    }
+
+    // The remapped pyramids of all batches: their number is known with the plan. Only grows; the slot is not in flight
+    // and the analysis recorded before does not use R.
+    void ensureRemap(Slot& slot, std::uint32_t batches) {
+        if (slot.batches >= batches) return;
+        rawr::vk::DeviceObjects fresh(gpu.device);
+        std::uint64_t bytes = 0;
+        slot.r = buffer(fresh, std::uint64_t(slot.rStride) * batches * (config.halfPyramid ? 8 : 16), false, bytes);
+        slot.ownedR = std::move(fresh);
+        slot.batches = batches;
+        slot.bytesR = bytes;
     }
 
     // second: binding 11 (the apply passes' second target); unused passes get `image` again.
@@ -317,11 +344,12 @@ struct LocalLaplacianProcessor::Impl {
         const VkDescriptorImageInfo imageInfos[2] = {{VK_NULL_HANDLE, image, VK_IMAGE_LAYOUT_GENERAL},
                                                      {VK_NULL_HANDLE, second ? second : image, VK_IMAGE_LAYOUT_GENERAL}};
         VkWriteDescriptorSet writes[kBindings]{};
-        const VkBuffer buffers[kBindings] = {slot.g.buffer,     slot.a.buffer,  slot.r.buffer,
+        const VkBuffer buffers[kBindings] = {slot.g.buffer,     slot.a.buffer,  slot.r.buffer ? slot.r.buffer : slot.dummy.buffer,
                                              slot.m.buffer,     slot.table.buffer, slot.hist.buffer,
                                              debug ? debug : slot.dummy.buffer, VK_NULL_HANDLE, slot.c.buffer,
                                              dz ? dehaze->coefficients : slot.dummy.buffer,
-                                             dz ? dehaze->state : slot.dummy.buffer, VK_NULL_HANDLE};
+                                             dz ? dehaze->state : slot.dummy.buffer, VK_NULL_HANDLE,
+                                             slot.u.buffer};
         for (std::uint32_t b = 0; b < kBindings; ++b) {
             writes[b].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[b].dstSet = set;
@@ -366,11 +394,12 @@ struct Recorder {
         b.dstAccessMask = dstAccess;
         vkCmdPipelineBarrier(cmd, src, dst, 0, 1, &b, 0, nullptr, 0, nullptr);
     }
-    void dispatch(VkPipeline pipeline, std::uint32_t w, std::uint32_t h, std::uint32_t gx, std::uint32_t gy) {
+    void dispatch(VkPipeline pipeline, std::uint32_t w, std::uint32_t h, std::uint32_t gx, std::uint32_t gy,
+                  std::uint32_t gz = 1) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
-        vkCmdDispatch(cmd, (w + gx - 1) / gx, (h + gy - 1) / gy, 1);
+        vkCmdDispatch(cmd, (w + gx - 1) / gx, (h + gy - 1) / gy, gz);
     }
     void phase(const char* name) {
         if (hook && *hook) cmd = (*hook)(cmd, name);
@@ -384,17 +413,20 @@ LocalLaplacianProcessor::LocalLaplacianProcessor(const rawr::vk::GpuContext& gpu
 LocalLaplacianProcessor::~LocalLaplacianProcessor() = default;
 
 std::uint64_t LocalLaplacianProcessor::deviceBytes(std::uint32_t slot) const {
-    return impl_->slots[std::min<std::size_t>(slot, impl_->slots.size() - 1)].bytes;
+    const auto& s = impl_->slots[std::min<std::size_t>(slot, impl_->slots.size() - 1)];
+    return s.bytes + s.bytesR;
 }
 
 void LocalLaplacianProcessor::releaseScratch() {
     for (auto& slot : impl_->slots) {
         slot.owned.reset();
-        slot.g = slot.a = slot.r = slot.c = slot.m = slot.table = slot.hist = slot.readback = slot.dummy = {};
+        slot.ownedR.reset();
+        slot.u = slot.g = slot.a = slot.r = slot.c = slot.m = slot.table = slot.hist = slot.readback = slot.dummy = {};
         slot.levels.clear();
         slot.w = slot.h = slot.top = slot.rangeLevel = 0;
+        slot.rStride = slot.batches = 0;
         slot.analysed = false;
-        slot.bytes = 0;
+        slot.bytes = slot.bytesR = 0;
     }
 }
 
@@ -422,16 +454,23 @@ bool LocalLaplacianProcessor::recordAnalyse(const LlfAnalyseInfo& info) {
     p.histLo = kHistLo;
     p.histScale = kHistScale;
     p.histBins = kHistBins;
-    for (int c = 0; c < 3; ++c) p.luma[c] = info.luma[std::size_t(c)];
+    slot.luma = info.luma;
+    for (int c = 0; c < 3; ++c) p.luma[c] = slot.luma[std::size_t(c)];
     setDehaze(p, info.dehaze);
 
     vkCmdFillBuffer(rec.cmd, slot.hist.buffer, 0, VK_WHOLE_SIZE, 0);
     rec.barrier(VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-    rec.dispatch(d.prep, info.width, info.height, 16, 16);
+    if (slot.storesU) {
+        rec.dispatch(d.prep, info.width, info.height, 16, 16);
+        rec.barrier();
+        rec.dispatch(d.gdown0, slot.levels[1].w, slot.levels[1].h, 16, 8);
+    } else {
+        rec.dispatch(d.prepDown, slot.levels[1].w, slot.levels[1].h, 16, 16);
+    }
     rec.barrier();
     rec.phase("prep");
-    for (std::uint32_t l = 0; l < slot.top; ++l) {
+    for (std::uint32_t l = 1; l < slot.top; ++l) {
         p.level = l;
         const auto& dst = slot.levels[l + 1];
         rec.dispatch(d.gdown, dst.w, dst.h, 16, 8);
@@ -444,7 +483,7 @@ bool LocalLaplacianProcessor::recordAnalyse(const LlfAnalyseInfo& info) {
     rec.barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                 VK_ACCESS_TRANSFER_READ_BIT);
     vkCmdCopyBuffer(rec.cmd, slot.hist.buffer, slot.readback.buffer, 1, &copies[0]);
-    vkCmdCopyBuffer(rec.cmd, slot.g.buffer, slot.readback.buffer, 1, &copies[1]);
+    vkCmdCopyBuffer(rec.cmd, slot.rangeLevel == 0 ? slot.u.buffer : slot.g.buffer, slot.readback.buffer, 1, &copies[1]);
     rec.barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT,
                 VK_ACCESS_HOST_READ_BIT);
     rec.phase("readback");
@@ -496,6 +535,8 @@ bool LocalLaplacianProcessor::recordApply(const LlfApplyInfo& info) {
     const bool second = info.secondTarget.view && info.secondTarget.image;
     if (second && (info.secondTarget.image == info.target.image || info.secondTarget.view == info.target.view))
         return false;
+    const std::uint32_t batches = (pl.anchors + kAnchorsPerBatch - 1) / kAnchorsPerBatch;
+    d.ensureRemap(slot, batches);
     d.writeSet(slot, slot.applySet, info.target.view, second ? info.secondTarget.view : VK_NULL_HANDLE,
                info.debugGain, info.dehaze);
     Recorder rec{info.commandBuffer, d.layout, slot.applySet, &info.hook};
@@ -515,65 +556,36 @@ bool LocalLaplacianProcessor::recordApply(const LlfApplyInfo& info) {
     p.detail = pl.detail;
     p.toe = pl.toe;
     p.eps = d.config.guideEps;
+    p.rStride = slot.rStride;
+    for (int c = 0; c < 3; ++c) p.luma[c] = slot.luma[std::size_t(c)];
     setDehaze(p, info.dehaze);
-    p.flags = info.debugGain ? kFlagDebug : 0u;
+    const std::uint32_t debug = info.debugGain ? kFlagDebug : 0u;
+    p.flags = debug;
 
     rec.barrier();
-    const std::uint32_t batches = (pl.anchors + kAnchorsPerBatch - 1) / kAnchorsPerBatch;
-    const std::uint32_t debug = info.debugGain ? kFlagDebug : 0u;
-    for (std::uint32_t b = 0; b < batches; ++b) {
-        p.anchor0 = b * kAnchorsPerBatch;
-        p.first = b == 0 ? 1u : 0u;
-        p.r1 = slot.r1[b & 1u];
-        p.r1Prev = slot.r1[(b + 1u) & 1u];
-        // The remap also adds the previous batch's base-level coefficients (stored for batch 0's).
-        p.flags = debug | (b > 0 ? kFlagPrev : 0u) | (b == 1 ? kFlagBaseStore : 0u);
-        p.level = s;
-        rec.dispatch(d.remap0, L[s + 1].w, L[s + 1].h, 64, kRemapStrip);
+    // The remapped pyramids of all batches side by side, one dispatch per level.
+    p.level = s;
+    rec.dispatch(d.remap0, L[s + 1].w, L[s + 1].h, 64, kRemapStrip, batches);
+    rec.barrier();
+    rec.phase("remap0");
+    for (std::uint32_t l = s + 1; l < top; ++l) {
+        p.level = l;
+        rec.dispatch(d.rdown, L[l + 1].w, L[l + 1].h, 16, 8, batches);
         rec.barrier();
-        rec.phase("remap0");
-        p.flags = debug;
-        // {acc(l), rdown(l + 1 -> l + 2)} share a barrier: acc(l) needs R_l+1 from the previous group.
-        if (s + 1 < top) {
-            p.level = s + 1;
-            rec.dispatch(d.rdown, L[s + 2].w, L[s + 2].h, 16, 8);
-            rec.barrier();
-            for (std::uint32_t l = s + 1; l < top; ++l) {
-                p.level = l;
-                rec.dispatch(d.acc, L[l].w, L[l].h, 16, 8);
-                if (l + 1 < top) {
-                    p.level = l + 1;
-                    rec.dispatch(d.rdown, L[l + 2].w, L[l + 2].h, 16, 8);
-                }
-                rec.barrier();
-            }
-            rec.phase("pyramid");
-        }
     }
-    // The last batch's base-level coefficients: fused into the apply pass at full resolution.
-    p.anchor0 = (batches - 1) * kAnchorsPerBatch;
-    p.r1 = slot.r1[(batches - 1) & 1u];
-    const std::uint32_t lastBase = batches == 1 ? kFlagBaseStore : 0u;
-    if (s > 0) {
-        p.level = s;
-        p.flags = debug | lastBase;
-        rec.dispatch(d.acc0, L[s].w, L[s].h, 16, 8);
-        rec.barrier();
-        rec.phase("acc0");
-    }
-    // Collapse onto the input's residual, down to base + 1 (base 0: the apply pass does level 0).
-    const std::uint32_t lowest = s == 0 ? 1u : s;
-    for (std::uint32_t l = top; l-- > lowest;) {
+    rec.phase("pyramid");
+    // The output pyramid from the input's residual down to the base level (base 0: the apply pass does level 0).
+    for (std::uint32_t l = top; l-- > std::max(s, 1u);) {
         p.level = l;
         p.flags = debug | (l + 1 == top ? kFlagCoarseIsG : 0u);
-        rec.dispatch(d.collapse, L[l].w, L[l].h, 16, 8);
+        rec.dispatch(l == s ? d.combineBase : d.combine, L[l].w, L[l].h, 16, 8);
         rec.barrier();
     }
-    rec.phase("collapse");
+    rec.phase("combine");
     const std::uint32_t target2 = second ? kFlagTarget2 : 0u;
     if (s == 0) {
         p.level = 0;
-        p.flags = debug | lastBase | target2 | (top == 1 ? kFlagCoarseIsG : 0u);
+        p.flags = debug | target2 | (top == 1 ? kFlagCoarseIsG : 0u);
         rec.dispatch(d.apply, info.width, info.height, 16, 16);
     } else {
         p.level = s;

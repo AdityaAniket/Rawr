@@ -387,8 +387,8 @@ int main(int argc, char** argv) {
                         v.c_str(), anchors, median(analyseMs), median(applyMs), median(analyseMs) + median(applyMs),
                         median(totalWall), double(scratch) / 1048576.0);
             std::printf("           ");
-            for (const char* k : {"dhz_down", "dhz_air", "dhz_m", "dhz_ab", "dhz_gf", "prep", "gauss", "readback", "remap0", "acc0",
-                                  "pyramid", "collapse", "apply"})
+            for (const char* k : {"dhz_down", "dhz_air", "dhz_m", "dhz_ab", "dhz_gf", "prep", "gauss", "readback", "remap0", "pyramid",
+                                  "combine", "apply"})
                 if (runs.count(k)) std::printf(" %s %.2f", k, median(runs[k]));
             std::printf("\n");
         }

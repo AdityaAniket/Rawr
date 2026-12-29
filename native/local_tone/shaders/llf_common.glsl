@@ -7,12 +7,8 @@ layout(push_constant) uniform LlfPush {
     uint top;       // coarsest level (1 px)
     uint width;     // full resolution
     uint height;
-    uint anchor0;   // first anchor of this batch (4 per batch)
     uint anchors;   // K
-    uint first;     // 1: first batch, acc is stored instead of added
-    uint flags;     // bit 0: debug gain; 1: coarse level is the Gaussian one; 2: add the previous
-                    // batch's base level; 3: base accumulator not written yet (store, not add);
-                    // 4: apply passes also write the second target
+    uint flags;     // bit 0: debug gain; 1: coarse level is the Gaussian one; 2: apply passes also write the second target
     float lo;       // anchor k at lo + k * delta (stops)
     float delta;
     float sigma;    // remap curve (vkdt llap)
@@ -24,26 +20,34 @@ layout(push_constant) uniform LlfPush {
     float histScale;
     uint histBins;
     uint base;      // filter base level
-    uint r1;        // R offset of this batch's base + 1 level (ping-pong between batches)
-    uint r1Prev;    // ... and of the previous batch's
+    uint rStride;   // R entries per batch of 4 anchors
     uint dhzW, dhzH;  // dehaze small copy (Dehaze.h), when dhzStrength > 0
     float dhzStrength;
-    vec4 luma;      // RGB -> Y weights; w: dehaze stored -> estimate scale
     float toe;      // Rawr 17U fork: EV taken off the darkest tones of the result (llfToe); 0 = none
-    uint keepX;     // Rawr 17U fork: the picture inside the image, first | end << 16 per axis (llf_prep); 0 = all of it
+    uint keepX;     // Rawr 17U fork: the picture inside the image, first | end << 16 per axis (llfKept); 0 = all of it
     uint keepY;
+    vec4 luma;      // RGB -> Y weights; w: dehaze stored -> estimate scale
 } pc;
 
 struct LlfLevel {
     uint w, h;
-    uint g;       // offset into G (Gaussian pyramid of log2 luminance; level 0 = u)
-    uint a;       // offset into A (output Laplacian accumulators, then the collapse)
-    uint r;       // offset into R (remapped pyramid of this batch's 4 anchors)
+    uint g;       // offset into G (Gaussian pyramid of log2 luminance, levels 1 and up; level 0 is U)
+    uint a;       // offset into A (the output pyramid, already collapsed from the top)
+    uint r;       // offset into R (remapped pyramids, 4 anchors per entry; batch b at + b * rStride)
     uint mx, my;  // offsets into M (1D normalised-convolution mass per column / row)
     uint pad;
 };
 
 layout(std430, binding = 0) buffer LlfG { float G[]; };
+// Level 0 (u, full resolution) has a buffer of its own. With all levels in one, a 8192 x 6144 photo needs
+// 2^28 + 4 bytes, and the Adreno 750 does not reach the last value, the 1-pixel residual: the photo came out
+// brighter by its mean log luminance (5 stops).
+layout(std430, binding = 12) buffer LlfU { float U[]; };
+#ifdef LLF_BASE0  // passes that read level 0 as their fine level
+#define LLF_FINE(s, i) U[i]
+#else
+#define LLF_FINE(s, i) G[(s).g + (i)]
+#endif
 layout(std430, binding = 1) buffer LlfA { float A[]; };
 #ifdef LLF_HALF
 layout(std430, binding = 2) buffer LlfR { uvec2 R[]; };
@@ -95,6 +99,14 @@ vec3 llfPixel(vec3 rgb, ivec2 q) {
     return llfPixelT(rgb, q, t);
 }
 
+// Rawr 17U fork: the pixel of the picture that stands for q: q itself, or the picture's edge outside it (pc.keepX, keepY).
+ivec2 llfKept(ivec2 q) {
+    ivec2 k0 = ivec2(pc.keepX & 0xffffu, pc.keepY & 0xffffu), k1 = ivec2(pc.keepX >> 16, pc.keepY >> 16);
+    return k1.x > k0.x && k1.y > k0.y ? clamp(q, k0, k1 - 1) : q;
+}
+
+float llfLogLuma(vec3 rgb) { return log2(max(dot(rgb, pc.luma.rgb), 1.0 / 65536.0)); }
+
 // [1 3 3 1] / 8 tap i of the centred decimation (output x between inputs 2x, 2x + 1).
 float llfK4(int i) { return (i == 0 || i == 3) ? 0.125 : 0.375; }
 
@@ -120,13 +132,9 @@ float llfToe(float v) {
     return -pc.toe * d * d * (3.0 - 2.0 * d);
 }
 
-const uint LLF_DEBUG = 1u, LLF_COARSE_G = 2u, LLF_PREV = 4u, LLF_BASE_STORE = 8u, LLF_TARGET2 = 16u;
-
-// R offset of level l: base + 1 alternates between two copies.
-uint llfR(uint l) { return l == pc.base + 1u ? pc.r1 : lv[l].r; }
+const uint LLF_DEBUG = 1u, LLF_COARSE_G = 2u, LLF_TARGET2 = 4u;
 
 vec4 llfAnchorsAt(uint a0) { return pc.lo + pc.delta * (float(a0) + vec4(0.0, 1.0, 2.0, 3.0)); }
-vec4 llfAnchors() { return llfAnchorsAt(pc.anchor0); }
 
 // Interpolation weights of anchors a0..a0+3 for Gaussian value g (Aubry et al. 2014).
 vec4 llfWeightsAt(float g, uint a0) {
@@ -137,7 +145,12 @@ vec4 llfWeightsAt(float g, uint a0) {
     vec4 k = float(a0) + vec4(0.0, 1.0, 2.0, 3.0);
     return mix(vec4(0.0), vec4(1.0 - fr), equal(k, vec4(k0))) + mix(vec4(0.0), vec4(fr), equal(k, vec4(k0 + 1.0)));
 }
-vec4 llfWeights(float g) { return llfWeightsAt(g, pc.anchor0); }
+// The batches holding that pair: usually one, two when it straddles them.
+uvec2 llfBatches(float g) {
+    float kmax = float(pc.anchors) - 1.0;
+    uint k0 = uint(min(floor(clamp((g - pc.lo) / pc.delta, 0.0, kmax)), kmax - 1.0));
+    return uvec2(k0, k0 + 1u) >> 2u;
+}
 
 // Centred linear expansion of coarse level c at fine pixel p (0.75 / 0.25, edge clamped).
 void llfUpTaps(LlfLevel c, ivec2 p, out uint i00, out uint i10, out uint i01, out uint i11) {
@@ -156,12 +169,14 @@ vec4 llfUpR(LlfLevel c, uint r, ivec2 p) {
     vec4 r1 = 0.75 * loadR(r + i01) + 0.25 * loadR(r + i11);
     return 0.75 * r0 + 0.25 * r1;
 }
-// Base-level output coefficient of anchors a0..a0+3 (per-anchor interpolation, level 0): the remapped
-// base pixel is pointwise in u; c / r = the base + 1 level and its R offset.
-float llfBaseTerm(float u, uint a0, LlfLevel c, uint r, ivec2 p) {
-    vec4 w = llfWeightsAt(u, a0);
-    if (!any(notEqual(w, vec4(0.0)))) return 0.0;
-    return dot(w, llfCurve(vec4(u) - llfAnchorsAt(a0)) - llfUpR(c, r, p));
+// Base-level output coefficient (per-anchor interpolation): the remapped base pixel is pointwise in u; c = the
+// base + 1 level.
+float llfBaseTerm(float u, LlfLevel c, ivec2 p) {
+    uvec2 range = llfBatches(u);
+    float sum = 0.0;
+    for (uint b = range.x; b <= range.y; ++b)
+        sum += dot(llfWeightsAt(u, b * 4u), llfCurve(vec4(u) - llfAnchorsAt(b * 4u)) - llfUpR(c, c.r + b * pc.rStride, p));
+    return sum;
 }
 // Coarse output level: the input's residual (Gaussian top) or an already collapsed accumulator level.
 float llfUpOut(LlfLevel c, ivec2 p) {

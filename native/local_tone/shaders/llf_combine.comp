@@ -1,0 +1,27 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// One level of the output pyramid, collapsed as it is made (from the top down): A_l = up(out_l+1) + the output
+// Laplacian (Burt & Adelson 1983), out_top = the input's Gaussian residual. The Laplacian interpolates between the two
+// anchors around the input's Gaussian value (Aubry et al. 2014), so only their remapped pyramids are read.
+// LLF_AT_BASE: the filter's base level, whose remapped images are computed, not stored.
+layout(local_size_x = 16, local_size_y = 8) in;
+#include "llf_common.glsl"
+
+void main() {
+    LlfLevel a = lv[pc.level], c = lv[pc.level + 1u];
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(a.w) || p.y >= int(a.h)) return;
+    uint i = uint(p.y) * a.w + uint(p.x);
+    float g = G[a.g + i];
+#ifdef LLF_AT_BASE
+    float sum = llfBaseTerm(g, c, p);
+#else
+    uvec2 range = llfBatches(g);
+    float sum = 0.0;
+    for (uint b = range.x; b <= range.y; ++b) {
+        uint r = b * pc.rStride;
+        sum += dot(llfWeightsAt(g, b * 4u), loadR(a.r + r + i) - llfUpR(c, c.r + r, p));
+    }
+#endif
+    A[a.a + i] = sum + llfUpOut(c, p);
+}
