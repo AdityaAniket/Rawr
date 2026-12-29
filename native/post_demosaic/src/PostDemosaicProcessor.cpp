@@ -115,7 +115,7 @@ PostDemosaicProcessor::PostDemosaicProcessor(VkPhysicalDevice pd, VkDevice devic
     if (!pd || !device || !width || !height)
         throw std::invalid_argument("post-demosaic invalid Vulkan context/geometry");
     wbImage_ = rawr::vk::createOwnedImage(pd, device, width, height, VK_FORMAT_R16G16B16A16_SFLOAT,
-                                                 VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+                                                 VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     createWbPipeline();
     createDeriveClipPipeline();
     createPredicateBuffer(pd);
@@ -624,7 +624,7 @@ void PostDemosaicProcessor::record(VkCommandBuffer cmd, VkImage sourceImage, VkI
     // WB. Disabled by strength <= 0: downstream stages see the source untouched.
     if (!wbImage_.image)
         wbImage_ = rawr::vk::createOwnedImage(physicalDevice_, device_, width_, height_, VK_FORMAT_R16G16B16A16_SFLOAT,
-                                              VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+                                              VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     if (!wbImageInitialized_) {
         auto b =
             barrier(wbImage_.image, 0, VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);

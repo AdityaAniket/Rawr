@@ -23,8 +23,8 @@
 
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
-layout(set = 0, binding = 0, rgba16f) uniform readonly image2D hdrImage;
-layout(set = 0, binding = 1, rgba8) uniform readonly image2D sdrImage;
+layout(set = 0, binding = 0) uniform sampler2D hdrImage;
+layout(set = 0, binding = 1) uniform sampler2D sdrImage;
 layout(set = 0, binding = 2, rgba8) uniform writeonly image2D mapImage;
 // Sensor clip-state mask (R16UI bitmask on the half-res sensor grid: one
 // texel per 2x2 base block). Nonzero = that block clipped at the sensor, so
@@ -35,7 +35,7 @@ layout(set = 0, binding = 3, r16ui) uniform readonly uimage2D clipImage;
 // Film glow factor (RGBA16F, full res on the HDR-tap grid): dimensionless
 // post/pre scatter quotient (~1.0 = no glow). Unbound (useGlow == 0) when
 // the caller has no glow map; the load is pinned to a 1.0 fallback texel.
-layout(set = 0, binding = 4, rgba16f) uniform readonly image2D glowImage;
+layout(set = 0, binding = 4) uniform sampler2D glowImage;
 
 // Flags: bit 0 full-res map, 1 HDR chromaticity plane, 2 AgX tap, 3 grade tap, 4 look tap, 5 tonemap tap, 6 tonemap tap
 // in Display P3.
@@ -62,6 +62,11 @@ layout(std140, set = 0, binding = 5) uniform AgxTap {
 #include "../../tonemap_engine/shaders/agx.glsl"
 
 // Look tap (flags bit 4): the look engine's look (GainmapParams::lookTapData / lookStageData). Always bound.
+// Fixed when the pipeline is created, so each program holds only the steps its picture needs (GainmapCompute keeps one per combination).
+// bit 0 full-res map, bit 1 write HDR chromaticity plane, bit 2 AgX tap, bit 3 grade tap, bit 4 look tap, bit 5 tonemap tap, bit 6 it renders to Display P3
+layout(constant_id = 0) const uint kFlags = 0u;
+layout(constant_id = 1) const uint kTonemapper = 0u;  // of the tonemap tap: tonemap::look::Tonemapper
+
 #define RAWR_LOOK_TAP_BINDING 6
 #define RAWR_LOOK_STAGE_BINDING 7
 #include "../../tonemap_engine/shaders/look/look_tap.glsl"
@@ -94,10 +99,9 @@ layout(std430, binding = 9) readonly buffer RawrTmProfileBuffer { RawrProfileCur
 // Look table output (linear DWG) -> the tonemap rendered for the headroom -> linear output RGB in [0, headroom].
 vec3 rawrHdrTonemap(vec3 dwg, uint outIndex) {
     vec3 rec2020 = (RAWR_SRGB_TO_REC2020 * (RAWR_DWG_TO_SRGB * dwg));
-    uint kind = uint(rawrFitData.fit[outIndex].config.w + 0.5);
-    if (kind == 2u) return rawrFilmicRenderOut(rawrTmFilmic.p[outIndex], rec2020);
-    vec3 display = kind == 1u ? rawrSigmoidRender(rawrTmSigmoid.p, rec2020)
-                 : kind == 3u ? rawrBaseCurveRender(rec2020)
+    if (kTonemapper == 2u) return rawrFilmicRenderOut(rawrTmFilmic.p[outIndex], rec2020);
+    vec3 display = kTonemapper == 1u ? rawrSigmoidRender(rawrTmSigmoid.p, rec2020)
+                 : kTonemapper == 3u ? rawrBaseCurveRender(rec2020)
                               : rawrProfileCurveRender(rec2020);
     display = rawrHdrStretch(rawrFitData.fit[outIndex], display);
     return rawrScreenFit(rawrFitData.fit[outIndex], display);
@@ -125,9 +129,8 @@ layout(push_constant) uniform Push {
     float glowStrength;
     float glowMax;
     float hdrToLinearSrgb[9];
-    uint flags;  // bit 0 full-res map, bit 1 write HDR chromaticity plane, bit 2 AgX tap, bit 3 grade tap, bit 4 look tap
     // SDR adaptive tone curve (lift, key, highlight EV), pre-shifted into the
-    // exposed HDR tap's log2 AP1 luminance. Keeps the block at 128 bytes.
+    // exposed HDR tap's log2 AP1 luminance. Keeps the block within 128 bytes.
     float adaptiveTone[3];
 } pc;
 
@@ -157,57 +160,12 @@ vec3 sanitize(vec3 c) {
     return c;
 }
 
-vec3 sampleBilinearHdr(vec2 uv) {
-    vec2 st = uv * vec2(float(pc.hdrWidth), float(pc.hdrHeight)) - 0.5;
-    vec2 base = floor(st);
-    vec2 f = clamp(st - base, vec2(0.0), vec2(1.0));
-    ivec2 p00 = ivec2(int(base.x), int(base.y));
-    p00 = ivec2(clamp(p00.x, 0, int(pc.hdrWidth) - 1), clamp(p00.y, 0, int(pc.hdrHeight) - 1));
-    ivec2 p11 = ivec2(min(p00.x + 1, int(pc.hdrWidth) - 1), min(p00.y + 1, int(pc.hdrHeight) - 1));
-    vec3 c00 = imageLoad(hdrImage, ivec2(p00.x, p00.y)).rgb;
-    vec3 c10 = imageLoad(hdrImage, ivec2(p11.x, p00.y)).rgb;
-    vec3 c01 = imageLoad(hdrImage, ivec2(p00.x, p11.y)).rgb;
-    vec3 c11 = imageLoad(hdrImage, ivec2(p11.x, p11.y)).rgb;
-    vec3 top = mix(c00, c10, f.x);
-    vec3 bot = mix(c01, c11, f.x);
-    return mix(top, bot, f.y);
-}
-
-vec3 sampleBilinearSdr(vec2 uv) {
-    vec2 st = uv * vec2(float(pc.sdrWidth), float(pc.sdrHeight)) - 0.5;
-    vec2 base = floor(st);
-    vec2 f = clamp(st - base, vec2(0.0), vec2(1.0));
-    ivec2 p00 = ivec2(int(base.x), int(base.y));
-    p00 = ivec2(clamp(p00.x, 0, int(pc.sdrWidth) - 1), clamp(p00.y, 0, int(pc.sdrHeight) - 1));
-    ivec2 p11 = ivec2(min(p00.x + 1, int(pc.sdrWidth) - 1), min(p00.y + 1, int(pc.sdrHeight) - 1));
-    vec3 c00 = imageLoad(sdrImage, ivec2(p00.x, p00.y)).rgb;
-    vec3 c10 = imageLoad(sdrImage, ivec2(p11.x, p00.y)).rgb;
-    vec3 c01 = imageLoad(sdrImage, ivec2(p00.x, p11.y)).rgb;
-    vec3 c11 = imageLoad(sdrImage, ivec2(p11.x, p11.y)).rgb;
-    vec3 top = mix(c00, c10, f.x);
-    vec3 bot = mix(c01, c11, f.x);
-    return mix(top, bot, f.y);
-}
-
-// Film glow factor sampled on the HDR-tap grid (contract: same dims as the
-// HDR input). Data-flow select, not control flow (Adreno-safe, like the
-// clip path): with no glow map the loads pin to the 1.0 fallback texel.
-vec3 sampleBilinearGlow(vec2 uv) {
-    vec2 st = uv * vec2(float(pc.hdrWidth), float(pc.hdrHeight)) - 0.5;
-    vec2 base = floor(st);
-    vec2 f = clamp(st - base, vec2(0.0), vec2(1.0));
-    ivec2 p00 = ivec2(int(base.x), int(base.y));
-    p00 = ivec2(clamp(p00.x, 0, int(pc.hdrWidth) - 1), clamp(p00.y, 0, int(pc.hdrHeight) - 1));
-    ivec2 p11 = ivec2(min(p00.x + 1, int(pc.hdrWidth) - 1), min(p00.y + 1, int(pc.hdrHeight) - 1));
-    p00 = (pc.useGlow != 0u) ? p00 : ivec2(0, 0);
-    p11 = (pc.useGlow != 0u) ? p11 : ivec2(0, 0);
-    vec3 c00 = imageLoad(glowImage, ivec2(p00.x, p00.y)).rgb;
-    vec3 c10 = imageLoad(glowImage, ivec2(p11.x, p00.y)).rgb;
-    vec3 c01 = imageLoad(glowImage, ivec2(p00.x, p11.y)).rgb;
-    vec3 c11 = imageLoad(glowImage, ivec2(p11.x, p11.y)).rgb;
-    vec3 top = mix(c00, c10, f.x);
-    vec3 bot = mix(c01, c11, f.x);
-    return mix(top, bot, f.y);
+// Picture value at map texel q (centre uv). A map as large as the picture reads the pixel itself: some samplers' coordinate rounding lets a trace of the
+// neighbour in there. Otherwise bilinear by the sampler, clamped to the picture (the image can be larger).
+vec3 samplePicture(sampler2D img, ivec2 q, vec2 uv, uvec2 size) {
+    if (size == uvec2(pc.mapWidth, pc.mapHeight)) return texelFetch(img, q, 0).rgb;
+    vec2 at = clamp(uv * vec2(size), vec2(0.5), vec2(size) - 0.5);
+    return textureLod(img, at / vec2(textureSize(img, 0)), 0.0).rgb;
 }
 
 void main() {
@@ -216,8 +174,9 @@ void main() {
 
     vec2 uv = (vec2(float(gid.x), float(gid.y)) + 0.5) / vec2(float(pc.mapWidth), float(pc.mapHeight));
 
-    vec3 hdrWork = sanitize(sampleBilinearHdr(uv));
-    vec3 sdrEnc = sanitize(sampleBilinearSdr(uv));
+    uvec2 hdrSize = uvec2(pc.hdrWidth, pc.hdrHeight);
+    vec3 hdrWork = sanitize(samplePicture(hdrImage, ivec2(gid.xy), uv, hdrSize));
+    vec3 sdrEnc = sanitize(samplePicture(sdrImage, ivec2(gid.xy), uv, uvec2(pc.sdrWidth, pc.sdrHeight)));
 
     // Local-detail (flatness) probe for the specular-boost gate below.
     // Per-channel spatial spread over a 2x2 base footprint (half-res maps:
@@ -235,14 +194,14 @@ void main() {
     // (Calibrated on replay dumps: recovery leaves 0% of masked blocks
     // pinned, ceiling clip leaves ~21% pinned.)
 #if !GAINMAP_PLAIN
-    int bx0 = ((pc.flags & 1u) != 0u) ? int(gid.x) : int(gid.x) * 2;
-    int by0 = ((pc.flags & 1u) != 0u) ? int(gid.y) : int(gid.y) * 2;
+    int bx0 = ((kFlags & 1u) != 0u) ? int(gid.x) : int(gid.x) * 2;
+    int by0 = ((kFlags & 1u) != 0u) ? int(gid.y) : int(gid.y) * 2;
     int bx1 = min(bx0 + 1, int(pc.hdrWidth) - 1);
     int by1 = min(by0 + 1, int(pc.hdrHeight) - 1);
-    vec3 fbt0 = sanitize(imageLoad(hdrImage, ivec2(bx0, by0)).rgb);
-    vec3 fbt1 = sanitize(imageLoad(hdrImage, ivec2(bx1, by0)).rgb);
-    vec3 fbt2 = sanitize(imageLoad(hdrImage, ivec2(bx0, by1)).rgb);
-    vec3 fbt3 = sanitize(imageLoad(hdrImage, ivec2(bx1, by1)).rgb);
+    vec3 fbt0 = sanitize(texelFetch(hdrImage, ivec2(bx0, by0), 0).rgb);
+    vec3 fbt1 = sanitize(texelFetch(hdrImage, ivec2(bx1, by0), 0).rgb);
+    vec3 fbt2 = sanitize(texelFetch(hdrImage, ivec2(bx0, by1), 0).rgb);
+    vec3 fbt3 = sanitize(texelFetch(hdrImage, ivec2(bx1, by1), 0).rgb);
     vec3 bmn = min(min(fbt0, fbt1), min(fbt2, fbt3));
     vec3 bmx = max(max(fbt0, fbt1), max(fbt2, fbt3));
     vec3 brel = (bmx - bmn) / max(bmx, vec3(1e-3));
@@ -274,7 +233,7 @@ void main() {
     // Apply the same tone to the tap as a luminance gain, evaluated on its
     // luma in the SDR's grade space; the chroma gain is applied after the CST.
     float gradeChroma = 1.0;
-    if ((pc.flags & 8u) != 0u) {
+    if ((kFlags & 8u) != 0u) {
         vec3 lin = vec3(
             pc.hdrToLinearSrgb[0] * hdrWork.x + pc.hdrToLinearSrgb[1] * hdrWork.y + pc.hdrToLinearSrgb[2] * hdrWork.z,
             pc.hdrToLinearSrgb[3] * hdrWork.x + pc.hdrToLinearSrgb[4] * hdrWork.y + pc.hdrToLinearSrgb[5] * hdrWork.z,
@@ -299,7 +258,8 @@ void main() {
     // Per-channel so halo warmth survives approximately (luma would discard
     // it); the white-tap luma fallback below still guards hue-less cores.
 #if !GAINMAP_PLAIN
-    vec3 glowG = max(sanitize(sampleBilinearGlow(uv)), vec3(0.0));
+    // Glow sits on the HDR grid. Without a glow map the HDR image is bound here and the zero strength drops the value.
+    vec3 glowG = max(sanitize(samplePicture(glowImage, ivec2(gid.xy), uv, hdrSize)), vec3(0.0));
     float glowOn = (pc.useGlow != 0u) ? clamp(pc.glowStrength, 0.0, 1.0) : 0.0;
     vec3 glowT = min(max(glowG, vec3(1.0)), vec3(max(pc.glowMax, 1.0)));
     hdrWork *= mix(vec3(1.0), glowT, glowOn);
@@ -315,28 +275,28 @@ void main() {
     // headroom so the quotient carries AgX's own highlight color (less
     // desaturated with more headroom) rather than raw scene color.
     // With the look tap on, AgX runs after the look (below), as in the SDR render.
-    if ((pc.flags & 4u) != 0u && (pc.flags & 16u) == 0u) hdrLin = agxRender(hdrWork) * P.agxLookLuma.w;
+    if ((kFlags & 4u) != 0u && (kFlags & 16u) == 0u) hdrLin = agxRender(hdrWork) * P.agxLookLuma.w;
     if (gradeChroma != 1.0) {
         float hdrY = dot(vec3(0.21532597, 0.71600819, 0.06866589), hdrLin);
         hdrLin = vec3(hdrY) + (hdrLin - vec3(hdrY)) * gradeChroma;
     }
     // Look engine: the SDR's look runs after its grade and before the tonemap; the tap gets the same look.
-    if ((pc.flags & 16u) != 0u) {
+    if ((kFlags & 16u) != 0u) {
 #if GAINMAP_TONEMAP
-        if ((pc.flags & 32u) != 0u)
-            hdrLin = rawrHdrTonemap(rawrLookTapDwg(hdrLin), (pc.flags & 64u) != 0u ? 1u : 0u);
+        if ((kFlags & 32u) != 0u)
+            hdrLin = rawrHdrTonemap(rawrLookTapDwg(hdrLin), (kFlags & 64u) != 0u ? 1u : 0u);
         else
 #endif
             hdrLin = rawrLookTap(hdrLin);
         // AgX behind the look: its input matrix then takes the tap's linear space (not camera RGB) to its base.
-        if ((pc.flags & 4u) != 0u) hdrLin = agxRender(hdrLin) * P.agxLookLuma.w;
+        if ((kFlags & 4u) != 0u) hdrLin = agxRender(hdrLin) * P.agxLookLuma.w;
     }
     hdrLin = max(hdrLin, vec3(0.0));
 
     // Carry the actual capture color past the legacy brightness fit. Two
     // 16-bit fractions avoid an extra full-float HDR readback and retain
     // much more precision than an 8-bit RGB color sidecar.
-    if ((pc.flags & 2u) != 0u) {
+    if ((kFlags & 2u) != 0u) {
         float total = hdrLin.r + hdrLin.g + hdrLin.b;
         uvec2 q = uvec2(65535u);
         if (total > 1e-8 && !isnan(total) && !isinf(total))
@@ -413,7 +373,7 @@ void main() {
     uint clipBits = 0u;
     uint clipCenter = 0u;
     // Clip mask lives on the half-res sensor grid regardless of map density.
-    ivec2 mxy = ((pc.flags & 1u) != 0u) ? ivec2(int(gid.x) / 2, int(gid.y) / 2) : ivec2(int(gid.x), int(gid.y));
+    ivec2 mxy = ((kFlags & 1u) != 0u) ? ivec2(int(gid.x) / 2, int(gid.y) / 2) : ivec2(int(gid.x), int(gid.y));
     ivec2 cdim = imageSize(clipImage);
     for (int dy = -3; dy <= 3; ++dy)
         for (int dx = -3; dx <= 3; ++dx) {

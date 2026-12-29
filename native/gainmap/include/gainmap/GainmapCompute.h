@@ -148,8 +148,8 @@ struct GainmapCreateInfo {
     // disables the blur pass (mapBlurSigma is then ignored).
     const uint32_t* blurShaderSpirv = nullptr;
     size_t blurShaderSpirvBytes = 0;
-    // Optional gainmap.comp built with GAINMAP_TONEMAP=1 (tonemap tap), and the same with GAINMAP_PLAIN=1. Their
-    // pipelines are created on first use. Null = records with a tonemap tap are rejected.
+    // Optional gainmap.comp built with GAINMAP_TONEMAP=1 (tonemap tap), and the same with GAINMAP_PLAIN=1.
+    // The SPIR-V must outlive the object (used on first need). Null = records with a tonemap tap are rejected.
     const uint32_t* tonemapShaderSpirv = nullptr;
     size_t tonemapShaderSpirvBytes = 0;
     const uint32_t* tonemapPlainShaderSpirv = nullptr;

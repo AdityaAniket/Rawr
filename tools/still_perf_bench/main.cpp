@@ -413,7 +413,7 @@ Row runShot(Gpu& g, const Options& o, const std::vector<uint16_t>& raw, bool dum
     auto createPixels = [&] {
         const auto tx = Clock::now();
         sdr = mkImg(pd, dev, W, H, VK_FORMAT_R8G8B8A8_UNORM,
-                        VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+                        VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
         const VkDeviceSize sdrBytes = VkDeviceSize(W) * H * 4;
         sdrRead = mkBuf(pd, dev, sdrBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);

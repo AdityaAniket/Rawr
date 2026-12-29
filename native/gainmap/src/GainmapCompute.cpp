@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -35,10 +36,9 @@ struct Push {
     float glowStrength;
     float glowMax;
     float hdrToLinearSrgb[9];
-    uint32_t flags;
     float adaptiveTone[3];
 };
-static_assert(sizeof(Push) == 128, "gain map push constants must fit the 128-byte minimum");
+static_assert(sizeof(Push) == 124, "gain map push constants must match the shader and fit the 128-byte minimum");
 
 struct BlurPush {
     uint32_t width;
@@ -53,15 +53,13 @@ struct GainmapCompute::Impl {
     VulkanContext ctx{};
     VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
-    VkPipeline pipeline = VK_NULL_HANDLE;
-    VkShaderModule module = VK_NULL_HANDLE;
-    VkPipeline plainPipeline = VK_NULL_HANDLE;
-    VkShaderModule plainModule = VK_NULL_HANDLE;
-    // Tonemap-tap variants (GAINMAP_TONEMAP), built on first use: [0] full, [1] plain.
-    const uint32_t* tmSpv[2] = {nullptr, nullptr};
-    size_t tmSpvBytes[2] = {0, 0};
-    VkShaderModule tmModule[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
-    VkPipeline tmPipeline[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+    // gainmap.comp as built for: [0] everything, [1] GAINMAP_PLAIN (no clip boost, no glow), [2] and [3] the same with GAINMAP_TONEMAP.
+    // The tonemap modules are created on first use.
+    const uint32_t* spv[4] = {};
+    size_t spvBytes[4] = {};
+    VkShaderModule modules[4] = {};
+    // One pipeline per build, flags and tonemapper (the shader's specialization constants), created on first use.
+    std::map<std::array<uint32_t, 3>, VkPipeline> pipelines;
     VkDescriptorPool pool = VK_NULL_HANDLE;
     std::vector<VkDescriptorSet> sets;
     // 1x1 all-clear R16UI fallback for binding 3 when the caller has no clip
@@ -71,13 +69,8 @@ struct GainmapCompute::Impl {
     VkImage fallbackClip = VK_NULL_HANDLE;
     VkDeviceMemory fallbackClipMemory = VK_NULL_HANDLE;
     VkImageView fallbackClipView = VK_NULL_HANDLE;
-    // 1x1 identity RGBA16F fallback for binding 4 when the caller has no
-    // glow map. Host-visible, filled once with half 1.0 (0x3C00); GENERAL
-    // layout, never written by the GPU. The shader pins loads here when
-    // useGlow is 0, so the tap stays pure scene.
-    VkImage fallbackGlow = VK_NULL_HANDLE;
-    VkDeviceMemory fallbackGlowMemory = VK_NULL_HANDLE;
-    VkImageView fallbackGlowView = VK_NULL_HANDLE;
+    // Bilinear, clamped: the HDR, SDR and glow inputs (bindings 0, 1, 4).
+    VkSampler linear = VK_NULL_HANDLE;
     // Binding 5: per-frame-slot tap uniform (GainmapParams::agxTapBlock then
     // gradeTapBlock),
     // persistently mapped host-coherent memory, one aligned slice per slot.
@@ -114,23 +107,33 @@ struct GainmapCompute::Impl {
     uint32_t blurScratchH = 0;
     bool blurScratchInit = false;
 
+    static constexpr bool isSampled(uint32_t binding) { return binding == 0 || binding == 1 || binding == 4; }
+
     Impl(const GainmapCreateInfo& ci) : ctx(ci.context) {
         if (ctx.device == VK_NULL_HANDLE) throw std::invalid_argument("gainmap: null device");
         if (ci.shaderSpirv == nullptr || ci.shaderSpirvBytes == 0 || (ci.shaderSpirvBytes % 4) != 0)
             throw std::invalid_argument("gainmap: missing shader SPIR-V");
 
-        VkShaderModuleCreateInfo mci{};
-        mci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-        mci.codeSize = ci.shaderSpirvBytes;
-        mci.pCode = ci.shaderSpirv;
-        check(vkCreateShaderModule(ctx.device, &mci, ctx.allocator, &module), "gainmap vkCreateShaderModule");
+        if (ci.plainShaderSpirv != nullptr && (ci.plainShaderSpirvBytes % 4) != 0)
+            throw std::invalid_argument("gainmap: bad plain SPIR-V");
+        spv[0] = ci.shaderSpirv;
+        spvBytes[0] = ci.shaderSpirvBytes;
+        spv[1] = ci.plainShaderSpirv;
+        spvBytes[1] = ci.plainShaderSpirvBytes;
+        spv[2] = ci.tonemapShaderSpirv;
+        spvBytes[2] = ci.tonemapShaderSpirvBytes;
+        spv[3] = ci.tonemapPlainShaderSpirv;
+        spvBytes[3] = ci.tonemapPlainShaderSpirvBytes;
+        ensureModule(0);
+        if (hasBuild(1)) ensureModule(1);
 
         std::array<VkDescriptorSetLayoutBinding, 10> bindings{};
         for (uint32_t i = 0; i < 10; ++i) {
             bindings[i].binding = i;
             bindings[i].descriptorType = i == 5   ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
                                          : i >= 6 ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
-                                                  : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                                         : isSampled(i) ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+                                                        : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
             bindings[i].descriptorCount = 1;
             bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
         }
@@ -154,42 +157,20 @@ struct GainmapCompute::Impl {
         check(vkCreatePipelineLayout(ctx.device, &pli, ctx.allocator, &pipelineLayout),
               "gainmap vkCreatePipelineLayout");
 
-        VkComputePipelineCreateInfo pci{};
-        pci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
-        pci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-        pci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-        pci.stage.module = module;
-        pci.stage.pName = "main";
-        pci.layout = pipelineLayout;
-        check(vkCreateComputePipelines(ctx.device, VK_NULL_HANDLE, 1, &pci, ctx.allocator, &pipeline),
-              "gainmap vkCreateComputePipelines");
-        if (ci.plainShaderSpirv != nullptr && ci.plainShaderSpirvBytes != 0) {
-            if ((ci.plainShaderSpirvBytes % 4) != 0) throw std::invalid_argument("gainmap: bad plain SPIR-V");
-            mci.codeSize = ci.plainShaderSpirvBytes;
-            mci.pCode = ci.plainShaderSpirv;
-            check(vkCreateShaderModule(ctx.device, &mci, ctx.allocator, &plainModule),
-                  "gainmap plain vkCreateShaderModule");
-            pci.stage.module = plainModule;
-            check(vkCreateComputePipelines(ctx.device, VK_NULL_HANDLE, 1, &pci, ctx.allocator, &plainPipeline),
-                  "gainmap plain vkCreateComputePipelines");
-        }
-
-        tmSpv[0] = ci.tonemapShaderSpirv;
-        tmSpvBytes[0] = ci.tonemapShaderSpirvBytes;
-        tmSpv[1] = ci.tonemapPlainShaderSpirv;
-        tmSpvBytes[1] = ci.tonemapPlainShaderSpirvBytes;
         const uint32_t frames = ci.maxFramesInFlight == 0 ? 1 : ci.maxFramesInFlight;
-        std::array<VkDescriptorPoolSize, 3> poolSizes{};
+        std::array<VkDescriptorPoolSize, 4> poolSizes{};
         poolSizes[0].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        poolSizes[0].descriptorCount = frames * 5;
+        poolSizes[0].descriptorCount = frames * 2;
         poolSizes[1].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         poolSizes[1].descriptorCount = frames;
         poolSizes[2].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         poolSizes[2].descriptorCount = frames * 4;
+        poolSizes[3].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        poolSizes[3].descriptorCount = frames * 3;
         VkDescriptorPoolCreateInfo pci2{};
         pci2.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
         pci2.maxSets = frames;
-        pci2.poolSizeCount = 3;
+        pci2.poolSizeCount = 4;
         pci2.pPoolSizes = poolSizes.data();
         check(vkCreateDescriptorPool(ctx.device, &pci2, ctx.allocator, &pool), "gainmap vkCreateDescriptorPool");
 
@@ -297,64 +278,13 @@ struct GainmapCompute::Impl {
         check(vkCreateImageView(ctx.device, &fvi, ctx.allocator, &fallbackClipView),
               "gainmap fallback clip view");
 
-        // Identity 1x1 RGBA16F fallback for the glow binding (see member
-        // doc). Half 1.0 is 0x3C00; fail fast if the format lacks linear
-        // storage like the clip path above.
-        VkFormatProperties gfp{};
-        vkGetPhysicalDeviceFormatProperties(ctx.physicalDevice, VK_FORMAT_R16G16B16A16_SFLOAT, &gfp);
-        if (!(gfp.linearTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT))
-            throw std::runtime_error("gainmap: RGBA16F lacks linear storage support");
-        VkImageCreateInfo gci{};
-        gci.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-        gci.imageType = VK_IMAGE_TYPE_2D;
-        gci.format = VK_FORMAT_R16G16B16A16_SFLOAT;
-        gci.extent = {1, 1, 1};
-        gci.mipLevels = 1;
-        gci.arrayLayers = 1;
-        gci.samples = VK_SAMPLE_COUNT_1_BIT;
-        gci.tiling = VK_IMAGE_TILING_LINEAR;
-        gci.usage = VK_IMAGE_USAGE_STORAGE_BIT;
-        gci.initialLayout = VK_IMAGE_LAYOUT_GENERAL;
-        check(vkCreateImage(ctx.device, &gci, ctx.allocator, &fallbackGlow), "gainmap fallback glow image");
-        VkMemoryRequirements gmr{};
-        vkGetImageMemoryRequirements(ctx.device, fallbackGlow, &gmr);
-        uint32_t gmemType = ~0u;
-        for (uint32_t i = 0; i < mp.memoryTypeCount; ++i) {
-            if ((gmr.memoryTypeBits & (1u << i)) &&
-                (mp.memoryTypes[i].propertyFlags &
-                 (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) ==
-                    (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
-                gmemType = i;
-                break;
-            }
-        }
-        if (gmemType == ~0u) throw std::runtime_error("gainmap: no host-visible memory for fallback glow");
-        VkMemoryAllocateInfo gmai{};
-        gmai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        gmai.allocationSize = gmr.size;
-        gmai.memoryTypeIndex = gmemType;
-        check(vkAllocateMemory(ctx.device, &gmai, ctx.allocator, &fallbackGlowMemory),
-              "gainmap fallback glow memory");
-        check(vkBindImageMemory(ctx.device, fallbackGlow, fallbackGlowMemory, 0), "gainmap fallback glow bind");
-        void* gmapped = nullptr;
-        check(vkMapMemory(ctx.device, fallbackGlowMemory, 0, gmr.size, 0, &gmapped), "gainmap fallback glow map");
-        {
-            // Half 1.0 (0x3C00) in the first row's RGBA texel; zero the rest
-            // (linear row pitch may exceed 8 bytes).
-            constexpr uint16_t kHalfOne = 0x3C00u;
-            uint16_t* words = static_cast<uint16_t*>(gmapped);
-            const size_t count = gmr.size / sizeof(uint16_t);
-            for (size_t i = 0; i < count; ++i) words[i] = i < 4u ? kHalfOne : 0u;
-        }
-        vkUnmapMemory(ctx.device, fallbackGlowMemory);
-        VkImageViewCreateInfo gvi{};
-        gvi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        gvi.image = fallbackGlow;
-        gvi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        gvi.format = VK_FORMAT_R16G16B16A16_SFLOAT;
-        gvi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        check(vkCreateImageView(ctx.device, &gvi, ctx.allocator, &fallbackGlowView),
-              "gainmap fallback glow view");
+        VkSamplerCreateInfo smp{};
+        smp.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        smp.magFilter = VK_FILTER_LINEAR;
+        smp.minFilter = VK_FILTER_LINEAR;
+        smp.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        smp.addressModeU = smp.addressModeV = smp.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        check(vkCreateSampler(ctx.device, &smp, ctx.allocator, &linear), "gainmap sampler");
 
         // Blur stage: optional second pipeline (skipped entirely without
         // blur SPIR-V; record() then ignores mapBlurSigma).
@@ -442,23 +372,53 @@ struct GainmapCompute::Impl {
         if (fallbackClipView) vkDestroyImageView(ctx.device, fallbackClipView, ctx.allocator);
         if (fallbackClip) vkDestroyImage(ctx.device, fallbackClip, ctx.allocator);
         if (fallbackClipMemory) vkFreeMemory(ctx.device, fallbackClipMemory, ctx.allocator);
-        if (fallbackGlowView) vkDestroyImageView(ctx.device, fallbackGlowView, ctx.allocator);
-        if (fallbackGlow) vkDestroyImage(ctx.device, fallbackGlow, ctx.allocator);
-        if (fallbackGlowMemory) vkFreeMemory(ctx.device, fallbackGlowMemory, ctx.allocator);
+        if (linear) vkDestroySampler(ctx.device, linear, ctx.allocator);
         if (agxBuffer) vkDestroyBuffer(ctx.device, agxBuffer, ctx.allocator);
         if (agxMemory) vkFreeMemory(ctx.device, agxMemory, ctx.allocator);
         for (auto& s : lookSlots) destroyLookSlot(s);
-        if (pipeline) vkDestroyPipeline(ctx.device, pipeline, ctx.allocator);
-        if (module) vkDestroyShaderModule(ctx.device, module, ctx.allocator);
-        if (plainPipeline) vkDestroyPipeline(ctx.device, plainPipeline, ctx.allocator);
-        for (int i = 0; i < 2; ++i) {
-            if (tmPipeline[i]) vkDestroyPipeline(ctx.device, tmPipeline[i], ctx.allocator);
-            if (tmModule[i]) vkDestroyShaderModule(ctx.device, tmModule[i], ctx.allocator);
-        }
-        if (plainModule) vkDestroyShaderModule(ctx.device, plainModule, ctx.allocator);
+        for (auto& entry : pipelines) vkDestroyPipeline(ctx.device, entry.second, ctx.allocator);
+        for (VkShaderModule m : modules)
+            if (m) vkDestroyShaderModule(ctx.device, m, ctx.allocator);
         if (pool) vkDestroyDescriptorPool(ctx.device, pool, ctx.allocator);
         if (pipelineLayout) vkDestroyPipelineLayout(ctx.device, pipelineLayout, ctx.allocator);
         if (setLayout) vkDestroyDescriptorSetLayout(ctx.device, setLayout, ctx.allocator);
+    }
+
+    bool hasBuild(uint32_t build) const noexcept {
+        return spv[build] != nullptr && spvBytes[build] != 0 && (spvBytes[build] % 4) == 0;
+    }
+
+    void ensureModule(uint32_t build) {
+        if (modules[build] != VK_NULL_HANDLE) return;
+        VkShaderModuleCreateInfo mci{};
+        mci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        mci.codeSize = spvBytes[build];
+        mci.pCode = spv[build];
+        check(vkCreateShaderModule(ctx.device, &mci, ctx.allocator, &modules[build]), "gainmap vkCreateShaderModule");
+    }
+
+    VkPipeline ensurePipeline(uint32_t build, uint32_t flags, uint32_t tonemapper) {
+        VkPipeline& pipeline = pipelines[{build, flags, tonemapper}];
+        if (pipeline != VK_NULL_HANDLE) return pipeline;
+        ensureModule(build);
+        const uint32_t constants[2] = {flags, tonemapper};
+        const VkSpecializationMapEntry entries[2] = {{0, 0, sizeof(uint32_t)}, {1, sizeof(uint32_t), sizeof(uint32_t)}};
+        VkSpecializationInfo spec{};
+        spec.mapEntryCount = 2;
+        spec.pMapEntries = entries;
+        spec.dataSize = sizeof(constants);
+        spec.pData = constants;
+        VkComputePipelineCreateInfo pci{};
+        pci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+        pci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        pci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        pci.stage.module = modules[build];
+        pci.stage.pName = "main";
+        pci.stage.pSpecializationInfo = &spec;
+        pci.layout = pipelineLayout;
+        check(vkCreateComputePipelines(ctx.device, VK_NULL_HANDLE, 1, &pci, ctx.allocator, &pipeline),
+              "gainmap vkCreateComputePipelines");
+        return pipeline;
     }
 
     static constexpr VkDeviceSize kLookTapHeaderBytes = 7 * 16;  // toDwg[3], fromDwg[3], info
@@ -656,18 +616,20 @@ void GainmapCompute::record(const GainmapRecordInfo& ri) {
     const bool useClip = ri.clip.view != VK_NULL_HANDLE && ri.params.clipBoost > 0.0f;
     const VkImageView clipView = useClip ? ri.clip.view : impl_->fallbackClipView;
     // Glow map is optional: without one (or with strength 0) binding 4 gets
-    // the internal 1.0 texel and the tap stays pure scene. A provided map
+    // the HDR image, whose value the shader drops, and the tap stays pure scene. A provided map
     // must sit on the HDR-tap grid or the bilinear footprint is wrong.
     if (ri.glow.view != VK_NULL_HANDLE &&
         (ri.glow.width != ri.hdr.width || ri.glow.height != ri.hdr.height))
         throw std::invalid_argument("gainmap: glow dimensions must match hdr (full-res tap grid)");
     const bool useGlow = ri.glow.view != VK_NULL_HANDLE && ri.params.glowStrength > 0.0f;
-    const VkImageView glowView = useGlow ? ri.glow.view : impl_->fallbackGlowView;
+    const VkImageView glowView = useGlow ? ri.glow.view : ri.hdr.view;
 
     VkDescriptorImageInfo hdrInfo{};
+    hdrInfo.sampler = impl_->linear;
     hdrInfo.imageView = ri.hdr.view;
     hdrInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
     VkDescriptorImageInfo sdrInfo{};
+    sdrInfo.sampler = impl_->linear;
     sdrInfo.imageView = ri.sdr.view;
     sdrInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
     VkDescriptorImageInfo mapInfo{};
@@ -677,6 +639,7 @@ void GainmapCompute::record(const GainmapRecordInfo& ri) {
     clipInfo.imageView = clipView;
     clipInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
     VkDescriptorImageInfo glowInfo{};
+    glowInfo.sampler = impl_->linear;
     glowInfo.imageView = glowView;
     glowInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
     // The slot's previous GPU use has completed (frame-slot contract).
@@ -695,10 +658,10 @@ void GainmapCompute::record(const GainmapRecordInfo& ri) {
         std::memcpy(static_cast<char*>(s.mapped) + s.stageOffset, ri.params.lookStageData, ri.params.lookStageBytes);
     }
     const bool tonemapTap = ri.params.tonemapTapData != nullptr;
+    uint32_t build = tonemapTap ? 2u : 0u;
+    if (!useClip && !useGlow && impl_->hasBuild(build + 1u)) build += 1u;
     if (tonemapTap) {
-        const bool plainTm = !useClip && !useGlow;
-        const int v = plainTm && impl_->tmSpv[1] != nullptr ? 1 : 0;
-        if (impl_->tmSpv[v] == nullptr || impl_->tmSpvBytes[v] == 0 || (impl_->tmSpvBytes[v] % 4) != 0)
+        if (!impl_->hasBuild(build))
             throw std::invalid_argument("gainmap: tonemap tap without the tonemap shader");
         auto& s = impl_->lookSlots[ri.frameSlot];
         std::memcpy(static_cast<char*>(s.mapped) + s.tonemapOffset, ri.params.tonemapTapData,
@@ -716,7 +679,8 @@ void GainmapCompute::record(const GainmapRecordInfo& ri) {
         writes[i].dstSet = impl_->sets[ri.frameSlot];
         writes[i].dstBinding = i;
         writes[i].descriptorCount = 1;
-        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        writes[i].descriptorType =
+            Impl::isSampled(uint32_t(i)) ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     }
     writes[0].pImageInfo = &hdrInfo;
     writes[1].pImageInfo = &sdrInfo;
@@ -755,7 +719,7 @@ void GainmapCompute::record(const GainmapRecordInfo& ri) {
     push.useGlow = useGlow ? 1u : 0u;
     push.glowStrength = ri.params.glowStrength;
     push.glowMax = ri.params.glowMax;
-    push.flags = (ri.params.fullResMap ? 1u : 0u) | (ri.params.writeHdrChromaticity ? 2u : 0u) |
+    const uint32_t flags = (ri.params.fullResMap ? 1u : 0u) | (ri.params.writeHdrChromaticity ? 2u : 0u) |
                  (ri.params.agxTap ? 4u : 0u) | (ri.params.gradeTap ? 8u : 0u) | (lookTap ? 16u : 0u) |
                  (tonemapTap ? 32u : 0u) | (tonemapTap && ri.params.tonemapTapDisplayP3 ? 64u : 0u);
     // Shift the curve anchors into the exposed tap's luminance so the shader
@@ -774,31 +738,16 @@ void GainmapCompute::record(const GainmapRecordInfo& ri) {
     const bool wantBlur = sigma > 0.0f && impl_->blurPipeline != VK_NULL_HANDLE;
     if (wantBlur) impl_->ensureBlurScratch(ri.map.width, ri.map.height);
 
-    const bool plain = !useClip && !useGlow && impl_->plainPipeline != VK_NULL_HANDLE;
-    VkPipeline bound = plain ? impl_->plainPipeline : impl_->pipeline;
+    // The tonemapper sits in the tap's screen fit block (config.w of the output's entry; tonemap/look/LookTonemap.h).
+    float tonemapper = 0.0f;
     if (tonemapTap) {
-        // Created before the first command of this record, on first use.
-        const int v = (!useClip && !useGlow && impl_->tmSpv[1] != nullptr) ? 1 : 0;
-        if (impl_->tmPipeline[v] == VK_NULL_HANDLE) {
-            VkShaderModuleCreateInfo tmci{};
-            tmci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-            tmci.codeSize = impl_->tmSpvBytes[v];
-            tmci.pCode = impl_->tmSpv[v];
-            check(vkCreateShaderModule(impl_->ctx.device, &tmci, impl_->ctx.allocator, &impl_->tmModule[v]),
-                  "gainmap tonemap vkCreateShaderModule");
-            VkComputePipelineCreateInfo tpci{};
-            tpci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
-            tpci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-            tpci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-            tpci.stage.module = impl_->tmModule[v];
-            tpci.stage.pName = "main";
-            tpci.layout = impl_->pipelineLayout;
-            check(vkCreateComputePipelines(impl_->ctx.device, VK_NULL_HANDLE, 1, &tpci, impl_->ctx.allocator,
-                                           &impl_->tmPipeline[v]),
-                  "gainmap tonemap vkCreateComputePipelines");
-        }
-        bound = impl_->tmPipeline[v];
+        constexpr size_t kFitBytes = 3 * 64 + 16;
+        const size_t entry = ri.params.tonemapTapDisplayP3 ? kFitBytes : 0;
+        std::memcpy(&tonemapper, reinterpret_cast<const char*>(ri.params.tonemapTapData) + entry + kFitBytes - sizeof(float),
+                    sizeof(float));
     }
+    // Before the first command of this record: creating a pipeline may throw.
+    const VkPipeline bound = impl_->ensurePipeline(build, flags, static_cast<uint32_t>(tonemapper + 0.5f));
     vkCmdBindPipeline(ri.commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, bound);
     vkCmdBindDescriptorSets(ri.commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, impl_->pipelineLayout, 0, 1,
                             &impl_->sets[ri.frameSlot], 0, nullptr);

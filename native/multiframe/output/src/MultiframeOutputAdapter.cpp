@@ -459,8 +459,6 @@ void MultiframeOutputAdapter::prepare(VkImageView mergedView, std::uint32_t lscW
         std::all_of(lscGains.begin(), lscGains.end(), [](float g) { return std::isfinite(g) && g > 0.f; });
     const float unity[4] = {1, 1, 1, 1};
     const VkDeviceSize bytes = hasLsc ? lscGains.size() * sizeof(float) : sizeof(unity);
-    // The still demosaicers read their packed CFA input through a sampler.
-    const VkImageUsageFlags sampled = packedCfa ? VK_IMAGE_USAGE_SAMPLED_BIT : 0u;
     auto createImage = [&](VkFormat format, uint32_t w, uint32_t h, VkImage& image,
                            VkDeviceMemory& memory, VkImageView& view) {
         VkImageCreateInfo ci{};
@@ -469,7 +467,8 @@ void MultiframeOutputAdapter::prepare(VkImageView mergedView, std::uint32_t lscW
         ci.mipLevels = 1; ci.arrayLayers = 1; ci.samples = VK_SAMPLE_COUNT_1_BIT;
         ci.tiling = VK_IMAGE_TILING_OPTIMAL;
         ci.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                   (format == VK_FORMAT_R16G16B16A16_SFLOAT ? sampled : 0u);
+                   // The still demosaicers (packed CFA) and the gain map (RGB) read it through a sampler.
+                   (format == VK_FORMAT_R16G16B16A16_SFLOAT ? VK_IMAGE_USAGE_SAMPLED_BIT : 0u);
         check(vkCreateImage(device_, &ci, nullptr, &image), "multiframe RGB image");
         VkMemoryRequirements mr{}; vkGetImageMemoryRequirements(device_, image, &mr);
         VkMemoryAllocateInfo ai{}; ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;

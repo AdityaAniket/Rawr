@@ -954,7 +954,7 @@ int main(int argc, char** argv) {
                 VkPipeline tonePipeline = VK_NULL_HANDLE;
                 Img output = vktest::mkImg(context.pd, context.dev, config.width, config.height,
                                            VK_FORMAT_R8G8B8A8_UNORM,
-                                           VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+                                           VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
                 Buf readback = createHostBuffer(context,
                     static_cast<VkDeviceSize>(config.width) * config.height * 4u,
                     VK_BUFFER_USAGE_TRANSFER_DST_BIT);
@@ -1168,7 +1168,7 @@ int main(int argc, char** argv) {
                     if (useGlow) {
                         glowImg = vktest::mkImg(context.pd, context.dev, config.width, config.height,
                                                 VK_FORMAT_R16G16B16A16_SFLOAT,
-                                                VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+                                                VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
                         glowImgOwned = true;
                         glowReadback = createHostBuffer(
                             context, static_cast<VkDeviceSize>(config.width) * config.height * 8u,

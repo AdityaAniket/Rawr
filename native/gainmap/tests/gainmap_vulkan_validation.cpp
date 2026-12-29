@@ -537,9 +537,9 @@ int main(int argc, char** argv) {
     const uint32_t mapH = std::max(1u, baseH / 2);
     const bool bench = benchW != 0;
     Image hdr = createImage(dev, pd, baseW, baseH, VK_FORMAT_R16G16B16A16_SFLOAT,
-                            VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_LAYOUT_UNDEFINED);
+                            VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_LAYOUT_UNDEFINED);
     Image sdr = createImage(dev, pd, baseW, baseH, VK_FORMAT_R8G8B8A8_UNORM,
-                            VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_LAYOUT_UNDEFINED);
+                            VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_LAYOUT_UNDEFINED);
     Image map = createImage(dev, pd, mapW, mapH * 2, VK_FORMAT_R8G8B8A8_UNORM,
                             VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_LAYOUT_UNDEFINED);
     // Synthetic clip mask on the map grid: left half clear, right half
