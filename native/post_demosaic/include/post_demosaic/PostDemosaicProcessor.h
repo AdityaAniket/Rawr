@@ -100,6 +100,8 @@ struct DenoiseRequest {
     // Video: measure from the previous use of this processor and smooth over time (no mid-frame host round trip).
     bool chromaTemporal = false;
     bool merged = false;
+    // Merged inputs: largest noise slope the chroma denoise may use (raw_denoise::ChromaParams::noiseCeiling). 0 = none.
+    float chromaNoiseCeiling = 0.0f;
     float chromaNoiseA = 0.0f;
     float chromaNoiseB = 0.0f;
 };

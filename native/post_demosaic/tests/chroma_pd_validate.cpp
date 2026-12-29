@@ -105,7 +105,7 @@ static std::vector<uint8_t> readback(const Ctx& c, VkCommandPool p, VkImage im, 
     return o;
 }
 
-// chroma_pd_validate --in IN.rgba16f --ref REF.rgba16f --width W --height H --wb R G B [--merged] [--shading GRID.f32 GW GH]
+// chroma_pd_validate --in IN.rgba16f --ref REF.rgba16f --width W --height H --wb R G B [--merged] [--ceiling A] [--shading GRID.f32 GW GH]
 // Runs the processor's chroma denoise path (per-image noise measurement through the submit-and-continue boundary) and compares with the lab
 // runner's output (--auto, same shaders): output = white balanced denoised image, so out ~ ref * wb away from the clip ceiling.
 static float h2f(uint16_t h) {
@@ -119,6 +119,7 @@ int main(int argc, char** argv) {
         uint32_t w = 0, h = 0;
         std::array<float, 3> wb{1, 1, 1};
         bool merged = false;
+        float ceiling = 0.0f;
         std::string shadingPath;
         uint32_t gw = 0, gh = 0;
         for (int i = 1; i < argc; i++) {
@@ -129,6 +130,7 @@ int main(int argc, char** argv) {
             else if (k == "--height") h = uint32_t(std::stoul(argv[++i]));
             else if (k == "--wb") for (int j = 0; j < 3; j++) wb[j] = std::strtof(argv[++i], nullptr);
             else if (k == "--merged") merged = true;
+            else if (k == "--ceiling") ceiling = std::strtof(argv[++i], nullptr);
             else if (k == "--shading") { shadingPath = argv[++i]; gw = uint32_t(std::stoul(argv[++i])); gh = uint32_t(std::stoul(argv[++i])); }
         }
         auto readAll = [](const std::string& p, size_t n) {
@@ -171,6 +173,7 @@ int main(int argc, char** argv) {
         rawr::post::DenoiseRequest dn;
         dn.chroma = true;
         dn.merged = merged;
+        dn.chromaNoiseCeiling = ceiling;
         processor.record(cmd, src.i, src.v, VK_NULL_HANDLE, VK_NULL_HANDLE, wb, false, rawr::post::StillDistortionCorrection{}, VK_NULL_HANDLE, false, 0, 1.0f,
                          100.0f, 1.0f, shading, 0, dn);
         submit(c, cmd);

@@ -463,7 +463,12 @@ void ChromaDenoise::record(VkCommandBuffer cmd, VkImageView srcView, VkImageView
     const Plane& result = ((scales - 1) % 2 == 0) ? im.a : im.b;  // the last scale's fine plane
     im.stripCount = (uint32_t)strips.size();
     if (!params.gpuNoiseModel) {  // otherwise recordMeasure() wrote the header and started this command buffer's descriptor sets
-        im.uploadHeader(cmd, params, width, height);
+        ChromaParams capped = params;  // a supplied model: the ceiling applies here (a measured one gets it in chroma_level.comp)
+        if (params.noiseCeiling > 0.0f && params.noiseA > params.noiseCeiling) {
+            capped.noiseA = params.noiseCeiling;
+            capped.noiseB = params.noiseB * (params.noiseCeiling / params.noiseA);
+        }
+        im.uploadHeader(cmd, capped, width, height);
         check(vkResetDescriptorPool(device, im.pool, 0), "chroma pool reset");
     }
     // the planes are the same for every strip: one set per pass (and per ping-pong direction)
@@ -627,7 +632,9 @@ void ChromaDenoise::recordLevelProbe(VkCommandBuffer cmd, VkImageView srcView, u
     if (params.gpuNoiseModel) {  // the multiplier goes straight into the measured model
         if (!im.level.pipe) throw std::runtime_error("chroma level probe: level shader missing");
         const VkDescriptorSet setLevel = allocSet(device, im.pool, im.level, {}, {im.probe.buffer, im.lsc});
-        const uint32_t lp[4] = {txs, tys, 0u, 0u};
+        uint32_t lp[4] = {txs, tys, 0u, 0u};
+        const float ceiling = std::max(params.noiseCeiling, 0.0f);
+        std::memcpy(&lp[2], &ceiling, sizeof(ceiling));
         dispatch(cmd, im.level, setLevel, 1, 1, lp, sizeof(lp));
     }
     VkMemoryBarrier hostRead{};

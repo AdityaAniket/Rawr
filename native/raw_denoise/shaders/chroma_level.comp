@@ -15,7 +15,7 @@ layout(std430, set = 0, binding = 1) buffer LensShading {
     vec4 noiseModel;
     vec4 lscGains[];
 };
-layout(push_constant) uniform P { uvec4 t; } p;  // tiles per band row, tile rows
+layout(push_constant) uniform P { uvec4 t; } p;  // tiles per band row, tile rows, floatBitsToUint(noise ceiling; 0 = none)
 
 // table sigma x merge factor of bands 0 and 1 (ChromaDenoise.cpp kProbeSig*, kProbeMrg*)
 const float kSigU0 = 0.294 * 0.97, kSigV0 = 0.247 * 1.00, kSigU1 = 0.149 * 0.94, kSigV1 = 0.120 * 0.97;
@@ -81,5 +81,8 @@ void main() {
         float wMirror = clamp((0.8 - mRaw) / 0.13, 0.0, 1.0);  // full mirror at 0.67 and below, none from 0.8 up
         float m = mRaw < 1.0 ? mix(1.0, min(1.0 / max(mRaw, 0.01), 1.5), wMirror) : min(mRaw, 1.6);
         if (noiseModel.w > 0.5) noiseModel = vec4(noiseModel.xy * (m * m), m, noiseModel.w);  // only a measured model is rescaled
+        // ChromaParams::noiseCeiling: measured or fallback, the slope stays below it (b scaled with a)
+        float ceiling = uintBitsToFloat(p.t.z);
+        if (ceiling > 0.0 && noiseModel.x > ceiling) noiseModel.xy *= ceiling / noiseModel.x;
     }
 }

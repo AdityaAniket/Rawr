@@ -661,6 +661,7 @@ void PostDemosaicProcessor::record(VkCommandBuffer cmd, VkImage sourceImage, VkI
         raw_denoise::ChromaParams prm{};
         prm.whiteBalance = gains;
         prm.mergedInput = denoise.merged;
+        prm.noiseCeiling = denoise.merged ? denoise.chromaNoiseCeiling : 0.0f;
         // The source carries these lens-shading gains (the same map the highlight passes assume): the noise model holds for the unshaded values.
         if (shading.valid()) {
             prm.shading.gains = shading.gains;

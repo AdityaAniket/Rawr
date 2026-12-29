@@ -4,6 +4,7 @@
 #include "capture_sharpening/FineDetail.h"
 #include "develop/DevelopSettings.h"
 #include "post_demosaic/StillNoiseProbe.h"
+#include "raw_denoise/ChromaDenoise.hpp"
 #include "develop/demosaic/AmazeFastPolicy.h"
 #include <android/log.h>
 #include <sstream>
@@ -1000,6 +1001,13 @@ std::vector<uint8_t> RendererEngine::render(DngSource& source, const std::string
         context.chromaDenoise = true;  // noise level measured from the image: no DNG noise profile needed
         // A merged DNG gets the same merged noise model and level step as the direct multiframe JPEG (which marks its input as merged).
         context.chromaMerged = source.provenance.find("\"com.rawrcam.processing.source_role\":\"merged\"") != std::string::npos;
+        if (context.chromaMerged && source.noiseProfileCount == 8) {
+            // The file's green NoiseProfile (same normalized domain as the demosaiced image) limits how high the measurement may read.
+            const bool greenFirst = source.cfa == 1u || source.cfa == 2u;
+            const float slope = 0.5f * float(source.noiseProfile[greenFirst ? 0 : 2] + source.noiseProfile[greenFirst ? 6 : 4]);
+            if (std::isfinite(slope) && slope > 0.0f)
+                context.chromaNoiseCeiling = raw_denoise::kMergedDngNoiseCeilingFactor * slope;
+        }
     } else if (context.denoiseStrength > 0.0f) {
         const int g0 = (source.cfa == 1u || source.cfa == 2u) ? 0 : 1;
         const int g1 = (source.cfa == 1u || source.cfa == 2u) ? 3 : 2;

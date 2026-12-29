@@ -112,6 +112,7 @@ develop::rendered::RenderedStillContext makeSingleFrameRenderContext(
             // single-frame strength to 0 for bursts) turns the chroma denoise on, with the merged noise model.
             rendered.chromaDenoise = true;
             rendered.chromaMerged = true;
+            rendered.chromaNoiseCeiling = jpeg->mergedNoiseCeiling;
             emit("DENOISE_CHROMA requestId=" + std::to_string(captured.requestId) + " merged");
         } else if (rendered.denoiseStrength > 0.0f) {
             if (develop::rendered::resolveDenoiseNoise(captured.metadata, rendered.denoiseNoiseA,

@@ -112,6 +112,8 @@ struct RenderedStillContext {
     // when set (the wavelet fields are then ignored); chromaMerged = the render input is a multiframe merge.
     bool chromaDenoise = false;
     bool chromaMerged = false;
+    // chromaMerged: the largest noise slope the chroma denoise may use, in the render input's domain (ChromaParams::noiseCeiling). 0 = none.
+    float chromaNoiseCeiling = 0.0f;
     // 1A multiframe sensor-clip OR evidence. Set by MfsrCaptureJob when
     // the reference RAW sensor bits were ORed into the clip mask; used only
     // for accurate logging/diagnostics (behavior already baked into the mask).

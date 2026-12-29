@@ -46,6 +46,15 @@ struct ChromaModel {
 // shadows; no ceiling lets such a fit wipe their colour.
 inline constexpr float kMaxNoiseCrossover = 0.2f;
 
+// Ceiling on a multiframe merge's noise model (ChromaParams::noiseCeiling), as a multiple of the merge's own noise model (burst fit divided by
+// the frames merged). The image measurement cannot tell fine texture from noise on a clean merge: on a bracketed one (+4 EV) it read 700x the
+// merge's model and took the colour out of fine detail. Most merges measure 2.5-6.5x their model and are not touched by 8x; limiting the
+// others (9-40x) leaves slightly more colour grain.
+inline constexpr float kMergedNoiseCeilingFactor = 8.0f;
+// The same ceiling for a merged DNG developed again, where the burst fit is gone: a multiple of the file's green NoiseProfile slope, which is
+// measured from the merged mosaic and so already sits well above the burst fit.
+inline constexpr float kMergedDngNoiseCeilingFactor = 2.0f;
+
 struct ChromaParams {
     // Green-channel noise model of the image being denoised, normalised domain: variance = a * x + b.
     float noiseA = 0.0f;
@@ -65,6 +74,9 @@ struct ChromaParams {
     // A measured model keeps b <= maxCrossover * a (b / a = the level where read noise equals shot noise, normalised). Normal shots measure
     // 0-0.05 (16 cameras, noisiest frames); a fit fooled by texture-only shadows returned 3.3 and turned them neon green. 0 = no ceiling.
     float maxCrossover = kMaxNoiseCrossover;
+    // Largest slope a the denoise may use, after the merged level step; b is scaled down with a. 0 = none. Set for merged inputs whose noise is
+    // known from elsewhere (kMergedNoiseCeilingFactor); the level probe itself is not affected.
+    float noiseCeiling = 0.0f;
     // Working memory: half-resolution planes, 7 bytes per input pixel (9 with the single-frame clip-bias correction). Images whose planes exceed
     // the budget are processed in horizontal strips that overlap by stripHalo half-resolution rows on each side; with the full reach of the
     // filters (133 rows) the output is identical to one pass over the whole image.

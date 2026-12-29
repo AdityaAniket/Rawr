@@ -69,6 +69,7 @@
 #include "geometry/OrientationTransform.h"
 #include "geometry/RawGeometry.h"
 #include "imaging/RawSnapshot.h"
+#include "raw_denoise/ChromaDenoise.hpp"
 #include "rawr/raw_gpu_pipeline/AndroidBurstCoordinator.h"
 #include "rawr/raw_gpu_pipeline/ReplayMetadata.h"
 #include "rawr/raw_multiframe_output/MultiframeOutputAdapter.h"
@@ -687,6 +688,20 @@ void MfsrCaptureJob::runStages(Published& published) {
         return projection.sourceIsCfaR32f ? outputAdapter.projectMerged(merged.cfaImage, merged.cfaView, projection)
                                           : outputAdapter.projectMerged(merged.output, merged.outputView, projection);
     };
+    // Noise slope of the merged image: the burst fit over the frames merged (0: no fit).
+    const auto mergedNoiseSlope = [&]() -> float {
+        if (!mergeResult || !mergeResult->noiseEstimated) return 0.0f;
+        const float frames = mergeResult->effectiveFrames > 0.0f
+                                 ? std::max(mergeResult->effectiveFrames, 1.0f)
+                                 : float(std::max<std::uint32_t>(mergeResult->frameCount, 1u));
+        const auto& n = mergeResult->estimatedNoise;
+        return .25f * (n.slopeBySite[0] + n.slopeBySite[1] + n.slopeBySite[2] + n.slopeBySite[3]) / frames;
+    };
+    // The most noise the chroma denoise may assume for a develop of the merge times `scale` (0: no limit).
+    const auto chromaNoiseCeiling = [&](float scale) {
+        const float ceiling = raw_denoise::kMergedNoiseCeilingFactor * mergedNoiseSlope() * scale;
+        return std::isfinite(ceiling) && ceiling > 0.0f ? ceiling : 0.0f;
+    };
     std::optional<rawr::raw_multiframe_output::PackedRaw16> stitched;
     // Strip merge JPEG: the stitched CFA in the merged DNG's widened 16-bit codes, developed and written like a single
     // still after the merge arena is released, so the peak is the frame plus the develop. The develop normalizes with
@@ -710,6 +725,7 @@ void MfsrCaptureJob::runStages(Published& published) {
             ctx.vulkan, ctx.queue0Mutex, ctx.filesDir,
             [](const std::string& line) { __android_log_print(ANDROID_LOG_INFO, "RawrCamNative", "%s", line.c_str()); });
         develop.setAssetManager(ctx.assetManager);
+        mergedJpeg.mergedNoiseCeiling = chromaNoiseCeiling(1.0f / dngHeadroom());  // the stitched CFA is in the DNG's scale
         if (!develop.start(captured, frozenTonemap, frozenTonemap.aePostGain, work->filmEnabled, work->filmLook,
                            mergedJpeg)) {
             throw std::runtime_error("strip_jpeg_develop_rejected");
@@ -1320,13 +1336,12 @@ void MfsrCaptureJob::runStages(Published& published) {
                     siteChroma.cfa = ctx.cfa;
                     siteChroma.whiteBalanceR = siteChroma.enabled ? wb[0] / wb[1] : 1.0f;
                     siteChroma.whiteBalanceB = siteChroma.enabled ? wb[2] / wb[1] : 1.0f;
-                    if (mergeResult->noiseEstimated) {   // merged noise: burst fit / frames, as the multiframe chroma denoise
+                    if (mergeResult->noiseEstimated) {   // merged noise: burst fit / frames
                         const float frames = mergeResult->effectiveFrames > 0.0f
                                                  ? std::max(mergeResult->effectiveFrames, 1.0f)
                                                  : float(std::max<std::uint32_t>(mergeResult->frameCount, 1u));
                         const auto& n = mergeResult->estimatedNoise;
-                        siteChroma.noiseSlope =
-                            .25f * (n.slopeBySite[0] + n.slopeBySite[1] + n.slopeBySite[2] + n.slopeBySite[3]) / frames;
+                        siteChroma.noiseSlope = mergedNoiseSlope();
                         siteChroma.noiseOffset =
                             .25f * (n.offsetBySite[0] + n.offsetBySite[1] + n.offsetBySite[2] + n.offsetBySite[3]) / frames;
                     }
@@ -1573,9 +1588,11 @@ void MfsrCaptureJob::runStages(Published& published) {
                 renderedContext.denoiseStrength = 0.0f;
                 outputInfo.chromaDenoiseLabel = "off";
                 if (mergedJpeg.develop.multiframeChromaDenoise && !develop::rendered::legacyDenoiseRequested()) {
-                    // Chroma denoise measures the merged image's noise level itself (burst-fit model not needed).
+                    // Chroma denoise measures the merged image's noise level itself; the burst fit only limits how high it
+                    // may read (fine texture on a clean merge looks like noise).
                     renderedContext.chromaDenoise = true;
                     renderedContext.chromaMerged = true;
+                    renderedContext.chromaNoiseCeiling = chromaNoiseCeiling(1.0f / job->ladderHeadroom);
                     outputInfo.chromaDenoiseLabel = "chroma (measured per image, merged)";
                 } else if (mergedJpeg.develop.multiframeChromaDenoise) {
                     const auto& n = mergeResult->estimatedNoise;
