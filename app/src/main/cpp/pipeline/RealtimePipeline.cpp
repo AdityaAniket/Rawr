@@ -395,7 +395,7 @@ bool RealtimePipeline::configureGeometry(uint64_t generation, uint32_t width, ui
         dynamicRange_ = std::make_unique<develop::rendered::DynamicRangeStage>(
             rawr::vk::GpuContext{vulkanContext_.physicalDevice(), vulkanContext_.device(), vulkanContext_.queueFamily()},
             imaging::kRealtimeFramesInFlight, [this](const std::string& line) { emit(line); },
-            /*halfPyramid=*/false);
+            /*halfPyramid=*/false, /*reuseDehaze=*/true);
         SESSION_LOGI("RAW_PREVIEW_HIGHLIGHT_PREDICATE conditionalRendering=%d",
                      rawCreate.conditionalRendering ? 1 : 0);
 

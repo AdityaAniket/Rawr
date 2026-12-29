@@ -7,6 +7,10 @@
 
 namespace rawrcam::develop::rendered {
 namespace lt = rawr::local_tone;
+namespace {
+// An older estimate is not reused: at a slow shutter one frame is long enough for the haze map to trail visibly.
+constexpr std::chrono::milliseconds kMaxHazeAge{50};
+}  // namespace
 
 lt::LlfConfig dynamicRangeConfig(bool halfPyramid) noexcept {
     lt::LlfConfig config{};
@@ -52,9 +56,11 @@ std::array<float, 3> dynamicRangeLuma(const std::array<float, 9>& m, float rende
     return out;
 }
 
-DynamicRangeStage::DynamicRangeStage(const rawr::vk::GpuContext& gpu, std::uint32_t slots, Diagnostic diagnostic, bool halfPyramid)
+DynamicRangeStage::DynamicRangeStage(const rawr::vk::GpuContext& gpu, std::uint32_t slots, Diagnostic diagnostic, bool halfPyramid,
+                                     bool reuseDehaze)
     : gpu_(gpu),
       halfPyramid_(halfPyramid),
+      reuseDehaze_(reuseDehaze),
       slotCount_(std::clamp<std::uint32_t>(slots, 1u, lt::LocalLaplacianProcessor::kMaxSlots)),
       diagnostic_(std::move(diagnostic)),
       slots_(slotCount_) {}
@@ -89,6 +95,7 @@ void DynamicRangeStage::barrier(VkCommandBuffer cmd) {
 
 void DynamicRangeStage::skip(std::uint32_t slot) noexcept {
     if (slot < slots_.size()) slots_[slot].analysed = false;
+    haze_.valid = false;
     filter_.reset();  // a frame without the stage: the next statistics start a new history
 }
 
@@ -101,6 +108,7 @@ DynamicRangeRecord DynamicRangeStage::recordRealtime(VkCommandBuffer cmd, std::u
     auto& state = slots_[slot];
     if (!cmd || !targets.first.view || !dr.active() || !ensure()) {
         state.analysed = false;
+        haze_.valid = false;
         filter_.reset();
         return out;
     }
@@ -131,11 +139,22 @@ DynamicRangeRecord DynamicRangeStage::recordRealtime(VkCommandBuffer cmd, std::u
     }
     barrier(cmd);
     lt::DehazeView view{};
-    if (dr.dehaze() &&
-        dehaze_->recordEstimate(cmd, targets.width, targets.height, targets.first, dehazeParams(dr), slot)) {
-        view = dehaze_->view(slot);
-        out.dehaze = true;
+    std::uint32_t hazeSlot = slot;
+    const auto now = std::chrono::steady_clock::now();
+    if (dr.dehaze() && reuseDehaze_ && haze_.valid && haze_.width == targets.width && haze_.height == targets.height &&
+        haze_.strength == dr.dehazeStrength && haze_.distance == dr.dehazeDistance && now - haze_.at <= kMaxHazeAge) {
+        hazeSlot = haze_.slot;
+        out.dehaze = out.dehazeReused = true;
+        haze_.valid = false;  // once
+    } else {
+        haze_.valid = false;
+        if (dr.dehaze() &&
+            dehaze_->recordEstimate(cmd, targets.width, targets.height, targets.first, dehazeParams(dr), slot)) {
+            out.dehaze = true;
+            haze_ = {true, slot, targets.width, targets.height, dr.dehazeStrength, dr.dehazeDistance, now};
+        }
     }
+    if (out.dehaze) view = dehaze_->view(hazeSlot);
     if (state.width != targets.width || state.height != targets.height) filter_.reset();
     state = {targets.width, targets.height, false};
     if (filter) {
@@ -165,7 +184,7 @@ DynamicRangeRecord DynamicRangeStage::recordRealtime(VkCommandBuffer cmd, std::u
     }
     // Dynamic Range off (or no plan yet): the recovery on its own.
     if (out.dehaze && !out.applied)
-        out.dehaze = dehaze_->recordApply(cmd, targets.first, slot, VK_NULL_HANDLE, targets.second);
+        out.dehaze = dehaze_->recordApply(cmd, targets.first, slot, VK_NULL_HANDLE, targets.second, hazeSlot);
     return out;
 }
 
@@ -228,6 +247,7 @@ void DynamicRangeStage::releaseScratch() noexcept {
     if (llf_) llf_->releaseScratch();
     if (dehaze_) dehaze_->releaseScratch();
     for (auto& s : slots_) s = {};
+    haze_ = {};
 }
 
 }  // namespace rawrcam::develop::rendered

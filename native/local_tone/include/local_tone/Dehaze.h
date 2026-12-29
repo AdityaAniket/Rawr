@@ -74,8 +74,13 @@ class DehazeProcessor final {
     // Standalone recovery in place; debugTransmission: optional width x height floats. secondTarget (optional,
     // a distinct image of the same size holding another copy of the scene) is recovered with the target's
     // transmission. Records with its own descriptor set, so it may follow the estimate in one command buffer.
+    // estimateSlot: whose estimate to use when not `slot`'s own, e.g. the previous frame's (same queue, same size).
+    // That frame may still be in flight; a slot's next estimate waits on the GPU for its readers, and buffers replaced
+    // by a size change live until the slot's estimate after that.
+    static constexpr std::uint32_t kOwnEstimate = ~0u;
     bool recordApply(VkCommandBuffer cmd, const ImageRef& target, std::uint32_t slot = 0,
-                     VkBuffer debugTransmission = VK_NULL_HANDLE, const ImageRef& secondTarget = {});
+                     VkBuffer debugTransmission = VK_NULL_HANDLE, const ImageRef& secondTarget = {},
+                     std::uint32_t estimateSlot = kOwnEstimate);
     DehazeStats readStats(std::uint32_t slot = 0) const;  // after the estimate completed
     std::uint64_t deviceBytes(std::uint32_t slot = 0) const;
     // Frees every slot's scratch (pipelines stay); the next estimate reallocates. No work may be in flight.

@@ -704,7 +704,7 @@ RawDevelopRecordResult RawDevelopRecorder::record(const RawDevelopRecordInput& i
                 audit_("PIPELINE_DYNAMIC_RANGE slot=" + std::to_string(in.slotIndex) +
                        " target=" + std::to_string(look->target) + " shadows=" + std::to_string(look->shadows) +
                        " highlights=" + std::to_string(look->highlights) + " detail=" + std::to_string(look->detail) +
-                       " dehaze=" + std::to_string(look->dehazeStrength) + " recorded=" + (dr.dehaze ? "dehaze," : "") +
+                       " dehaze=" + std::to_string(look->dehazeStrength) + " recorded=" + (dr.dehazeReused ? "dehaze-previous," : dr.dehaze ? "dehaze," : "") +
                        (dr.analysed ? "analyse," : "") + (dr.applied ? "apply" : "") + (dr.identity ? "identity" : "") +
                        " baseRange=" + std::to_string(dr.stats.baseRange) + " beta=" + std::to_string(dr.plan.beta) +
                        " anchors=" + std::to_string(dr.plan.anchors) +

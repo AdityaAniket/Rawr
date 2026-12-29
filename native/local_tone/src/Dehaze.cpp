@@ -75,7 +75,7 @@ struct DehazeProcessor::Impl {
         void* mapped = nullptr;
     };
     struct Slot {
-        rawr::vk::DeviceObjects owned;
+        rawr::vk::DeviceObjects owned, retired;  // retired: replaced, another slot's frame may still read it
         std::uint32_t w = 0, h = 0, factor = 0, lw = 0, lh = 0, w1 = 0, w2 = 0;
         Buffer v, f, hist, state, partial, dummy;
         VkDescriptorSet set = VK_NULL_HANDLE, applySet = VK_NULL_HANDLE;  // estimate / standalone recovery
@@ -208,6 +208,7 @@ struct DehazeProcessor::Impl {
         slot.state = buffer(fresh, sizeof(State), true, bytes);
         slot.partial = buffer(fresh, groups * 16, false, bytes);
         slot.dummy = buffer(fresh, 16, false, bytes);
+        slot.retired = std::move(slot.owned);
         slot.owned = std::move(fresh);
         slot.w = w;
         slot.h = h;
@@ -220,7 +221,7 @@ struct DehazeProcessor::Impl {
     }
 
     // second: binding 7 (standalone recovery's second target); otherwise `image` again.
-    void writeSet(Slot& slot, VkDescriptorSet set, VkImageView image, VkImageView second, VkBuffer debug) {
+    void writeSet(const Slot& slot, VkDescriptorSet set, VkImageView image, VkImageView second, VkBuffer debug) {
         VkDescriptorBufferInfo infos[kBindings]{};
         const VkDescriptorImageInfo imageInfos[2] = {{VK_NULL_HANDLE, image, VK_IMAGE_LAYOUT_GENERAL},
                                                      {VK_NULL_HANDLE, second ? second : image, VK_IMAGE_LAYOUT_GENERAL}};
@@ -257,6 +258,7 @@ std::uint64_t DehazeProcessor::deviceBytes(std::uint32_t slot) const {
 void DehazeProcessor::releaseScratch() {
     for (auto& slot : impl_->slots) {
         slot.owned.reset();
+        slot.retired.reset();
         slot.v = slot.f = slot.hist = slot.state = slot.partial = slot.dummy = {};
         slot.w = slot.h = slot.factor = slot.lw = slot.lh = 0;
         slot.estimated = false;
@@ -272,6 +274,7 @@ bool DehazeProcessor::recordEstimate(VkCommandBuffer cmd, std::uint32_t width, s
         return false;
     auto& d = *impl_;
     auto& slot = d.slots[std::min<std::size_t>(slotIndex, d.slots.size() - 1)];
+    slot.retired.reset();
     d.ensure(slot, width, height, params.factor);
     d.writeSet(slot, slot.set, image.view, VK_NULL_HANDLE, VK_NULL_HANDLE);
     slot.params = params;
@@ -368,13 +371,15 @@ DehazeView DehazeProcessor::view(std::uint32_t slotIndex) const {
 }
 
 bool DehazeProcessor::recordApply(VkCommandBuffer cmd, const ImageRef& target, std::uint32_t slotIndex,
-                                  VkBuffer debugTransmission, const ImageRef& secondTarget) {
+                                  VkBuffer debugTransmission, const ImageRef& secondTarget,
+                                  std::uint32_t estimateSlot) {
     auto& d = *impl_;
-    auto& slot = d.slots[std::min<std::size_t>(slotIndex, d.slots.size() - 1)];
+    const VkDescriptorSet set = d.slots[std::min<std::size_t>(slotIndex, d.slots.size() - 1)].applySet;
+    const auto& slot = d.slots[std::min<std::size_t>(estimateSlot == kOwnEstimate ? slotIndex : estimateSlot, d.slots.size() - 1)];
     if (!cmd || !target.view || !target.image || !slot.estimated) return false;
     const bool second = secondTarget.view && secondTarget.image;
     if (second && (secondTarget.image == target.image || secondTarget.view == target.view)) return false;
-    d.writeSet(slot, slot.applySet, target.view, second ? secondTarget.view : VK_NULL_HANDLE, debugTransmission);
+    d.writeSet(slot, set, target.view, second ? secondTarget.view : VK_NULL_HANDLE, debugTransmission);
     Push p{};
     p.w = slot.w;
     p.h = slot.h;
@@ -384,7 +389,7 @@ bool DehazeProcessor::recordApply(VkCommandBuffer cmd, const ImageRef& target, s
     p.invExposure = 1.0f / slot.params.exposure;
     p.strength = slot.params.strength;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, d.apply);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, d.layout, 0, 1, &slot.applySet, 0, nullptr);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, d.layout, 0, 1, &set, 0, nullptr);
     vkCmdPushConstants(cmd, d.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(p), &p);
     vkCmdDispatch(cmd, (slot.w + 15) / 16, (slot.h + 15) / 16, 1);
     VkImageMemoryBarrier done{};
