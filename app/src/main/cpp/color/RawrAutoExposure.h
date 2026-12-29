@@ -763,7 +763,14 @@ class Controller {
         // Requests only change by a visible-to-the-sensor amount; the
         // residual gain covers the rest exactly (no stream of tiny
         // re-submissions while the filter's tail settles).
-        if (last_ && std::abs(step.request.logExposure() - last_->request.logExposure()) < kRequestDeadbandEv &&
+        // Only while the user's axis is unchanged: in S a new shutter (or in I a new ISO) keeps the total exposure, which
+        // the deadband alone would read as nothing to send.
+        const bool sameUserAxis = !last_ ||
+                                  (s.mode == Mode::ShutterPriority ? step.request.shutterNs == last_->request.shutterNs
+                                   : s.mode == Mode::IsoPriority   ? step.request.iso == last_->request.iso
+                                                                   : true);
+        if (last_ && sameUserAxis &&
+            std::abs(step.request.logExposure() - last_->request.logExposure()) < kRequestDeadbandEv &&
             step.request.underexposed == last_->request.underexposed)
             step.request = last_->request;
         last_ = step;

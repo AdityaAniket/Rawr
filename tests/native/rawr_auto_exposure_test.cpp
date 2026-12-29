@@ -1029,6 +1029,30 @@ int main() {
         assert(moving > 10);
         assert(holds <= moving / 10);
     }
+    // S and I: a value dialled after the exposure has settled reaches the sensor, though the total exposure stays.
+    {
+        for (const Mode mode : {Mode::ShutterPriority, Mode::IsoPriority}) {
+            Sim sim;
+            sim.settings.mode = mode;
+            sim.settings.lockedShutterNs = 10'000'000;
+            sim.settings.lockedIso = 400;
+            const Scene scene{kDayKey - 3.0, kDayKey - 2.0};
+            sim.run(scene, 6.0);
+            if (mode == Mode::ShutterPriority) {
+                for (const std::int64_t shutter : {5'000'000, 2'500'000, 20'000'000}) {
+                    sim.settings.lockedShutterNs = shutter;
+                    sim.run(scene, 2.0);
+                    assert(sim.sensor.shutterNs == shutter);
+                }
+            } else {
+                for (const std::int32_t iso : {800, 1600, 200}) {
+                    sim.settings.lockedIso = iso;
+                    sim.run(scene, 2.0);
+                    assert(sim.sensor.iso == iso);
+                }
+            }
+        }
+    }
     std::puts("rawr_auto_exposure_test ok");
     return 0;
 }
