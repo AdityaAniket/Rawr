@@ -29,6 +29,11 @@ int main() {
     vktest::ck(vkAllocateCommandBuffers(ctx.dev, &ai, &command), "command");
     {
         develop::rendered::DcpRenderStage stage(ctx.pd, ctx.dev);
+        // The viewfinder / video stage (tables as fp16 3D textures, hardware interpolation) must give
+        // the same pixels within fp16's precision.
+        develop::rendered::DcpRenderStage live(ctx.pd, ctx.dev, true);
+        develop::rendered::DcpRenderStage* current = &stage;
+        float tolerance = .001f;
         using namespace color::math;
         const Matrix3 proPhotoToD50{.7976749f, .1351917f, .0313534f, .2880402f, .7118741f, .0000857f, 0, 0, .82521f};
         const auto matrix = multiply(kXyzD65ToLinearSrgb, multiply(kD50ToD65Bradford, proPhotoToD50));
@@ -55,8 +60,8 @@ int main() {
             barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
             vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0,
                                  nullptr, 0, nullptr, 1, &barrier);
-            stage.record(command, std::make_shared<const color::DcpProfile>(profile), cameraMatrix, weight, 1, 1,
-                         image.v);
+            current->record(command, std::make_shared<const color::DcpProfile>(profile), cameraMatrix, weight, 1, 1,
+                            image.v);
             barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
             barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
             vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -77,8 +82,9 @@ int main() {
             const auto* half = static_cast<const uint16_t*>(mapped);
             for (size_t c = 0; c < 3; ++c) {
                 const float actual = vktest::halfToFloat(half[c]);
-                if (std::abs(actual - expected[c]) > .001f) {
-                    std::cerr << "channel " << c << " expected " << expected[c] << " got " << actual << '\n';
+                if (std::abs(actual - expected[c]) > tolerance) {
+                    std::cerr << (current == &live ? "live " : "") << "channel " << c << " expected " << expected[c]
+                              << " got " << actual << '\n';
                     std::abort();
                 }
             }
@@ -87,6 +93,11 @@ int main() {
         };
         const auto run = [&](const color::DcpProfile& profile, float weight, Vec3 expected) {
             runWith(profile, weight, expected, matrix);
+            current = &live;
+            tolerance = .004f;
+            runWith(profile, weight, expected, matrix);
+            current = &stage;
+            tolerance = .001f;
         };
         color::DcpProfile p;
         run(p, 1, {.5f, .25f, .125f});

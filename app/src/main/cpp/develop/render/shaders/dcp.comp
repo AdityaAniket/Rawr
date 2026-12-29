@@ -20,6 +20,21 @@ vec3 rgb(vec3 c) {
     vec3 primary=clamp(abs(fract(c.x+vec3(0,2.0/3,1.0/3))*6-3)-1,0,1);
     return c.z*mix(vec3(1),primary,c.y);
 }
+#ifdef RAWR_DCP_TEXTURE
+// The viewfinder / video variant. The hue/sat maps and the look table are 3D textures (x = sat,
+// y = hue wrapping, z = value) that the GPU interpolates: one fetch instead of eight corners x three reads.
+layout(binding=2) uniform sampler3D map0;
+layout(binding=3) uniform sampler3D map1;
+layout(binding=4) uniform sampler3D map2;
+vec3 sampleMap(int table, vec3 c) {
+    int base=table*4;
+    ivec3 size=ivec3(d[base],d[base+1],d[base+2]);
+    if(size.x==0) return vec3(0,1,1);
+    float value=d[12+table]==1 && size.z>1 ? encode(c.z) : c.z;
+    vec3 uvw=vec3((clamp(c.y,0,1)*(size.y-1)+0.5)/size.y, (c.x*size.x+0.5)/size.x, (clamp(value,0,1)*(size.z-1)+0.5)/size.z);
+    return table==0 ? texture(map0,uvw).rgb : table==1 ? texture(map1,uvw).rgb : texture(map2,uvw).rgb;
+}
+#else
 vec3 entry(ivec3 size, int offset, int h, int s, int v) {
     int index=offset+3*((v*size.x+h)*size.y+s);
     return vec3(d[index],d[index+1],d[index+2]);
@@ -41,6 +56,7 @@ vec3 sampleMap(int table, vec3 c) {
     vec3 g=mix(entry(size,offset,low.x,high.y,high.z),entry(size,offset,high.x,high.y,high.z),f.x);
     return mix(mix(a,b,f.y),mix(e,g,f.y),f.z);
 }
+#endif
 vec3 applyMap(vec3 c,int table,bool dual) {
     if(d[table*4]==0) return c;
     vec3 h=hsv(max(c,vec3(0)));

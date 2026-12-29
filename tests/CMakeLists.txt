@@ -388,9 +388,11 @@ find_program(GLSLC glslc REQUIRED)
 include("${RAWR_ROOT}/native/vk_common/cmake/EmbedSpirv.cmake")
 embed_spirv(dcp "${APP}/develop/render/shaders/dcp.comp" dcp_spv
   OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+embed_spirv(dcp_tex "${APP}/develop/render/shaders/dcp.comp" dcp_tex_spv FLAGS -DRAWR_DCP_TEXTURE=1
+  OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 rawr_test(dcp_render_test native/dcp_render_test.cpp
   "${APP}/develop/render/DcpRenderStage.cpp"
-  "${APP}/color/DcpRenderData.cpp" "${APP}/color/ColorMath.cpp" ${dcp_HDR})
+  "${APP}/color/DcpRenderData.cpp" "${APP}/color/ColorMath.cpp" ${dcp_HDR} ${dcp_tex_HDR})
 target_include_directories(dcp_render_test PRIVATE "${RAWR_ROOT}/native/vk_common/testing")
 target_link_libraries(dcp_render_test PRIVATE Vulkan::Vulkan)
 

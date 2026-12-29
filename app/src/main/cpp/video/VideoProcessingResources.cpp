@@ -407,6 +407,15 @@ VideoProcessingResources::Prepared VideoProcessingResources::prepare(rawrcam::vu
         out.dynamicRange = makeDynamicRange(context);
         out.dynamicRange->prewarm();
     }
+    // Build the DCP stages before the take too: built on the first recorded frame they hold the render thread long
+    // enough to drop frames. A failure leaves them to be built on demand. (Local tone / Dehaze: just above.)
+    try {
+        for (auto& stage : out.dcp)
+            stage = std::make_unique<develop::rendered::DcpRenderStage>(context.physicalDevice(), context.device(), true);
+    } catch (const std::exception& error) {
+        __android_log_print(ANDROID_LOG_WARN, "RawrNativeVideo", "VIDEO_STAGE_PREWARM_FAIL %s", error.what());
+        for (auto& stage : out.dcp) stage.reset();
+    }
     return out;
 }
 void VideoProcessingResources::install(Prepared&& prepared) {
@@ -422,6 +431,7 @@ void VideoProcessingResources::install(Prepared&& prepared) {
     dynamicRange_ = std::move(prepared.dynamicRange);
     fast_ = std::move(prepared.fast);
     post_ = std::move(prepared.post);
+    dcp_ = std::move(prepared.dcp);
     for (uint32_t i = 0; i < monitor_.size(); ++i) {
         monitor_[i] = prepared.monitor[i];
         prepared.monitor[i] = {};

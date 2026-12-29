@@ -900,7 +900,7 @@ void VideoRecorder::record(VkCommandBuffer command, uint32_t frameSlot, uint32_t
     if (dcp) {
         auto& processor = resources_.dcp_[frameSlot];
         if (!processor) processor = std::make_unique<develop::rendered::DcpRenderStage>(
-            resources_.context_.physicalDevice(), resources_.context_.device());
+            resources_.context_.physicalDevice(), resources_.context_.device(), true);
         processor->record(command, dcp, rawFrame.cameraToLinearSrgb, dcpWeight1,
             output_.extent_.width, output_.extent_.height, stage.outputView(), stage.sdrOutputView(),
             !resources_.tonemap_->lookEngine());
