@@ -25,7 +25,7 @@ With reconstruction **on**:
 
 1. `highlight_guide_seed.comp` builds a low-resolution colour guide from bright,
    fully valid, locally smooth pixels.
-2. `highlight_guide_propagate.comp` fills clipped regions by jump flooding.
+2. `highlight_guide_propagate.comp` fills clipped regions with the average of the seeds, near ones first in weight.
 3. `highlight_guide_smooth.comp` runs four smoothing passes.
 4. The apply pass fits the guide to the channels that still carry detail and
    raises only sensor-clipped channels (`raw_highlight_post_rgb.glsl`). Lens

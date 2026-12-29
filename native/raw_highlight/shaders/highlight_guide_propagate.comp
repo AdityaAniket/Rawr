@@ -1,4 +1,11 @@
 #version 450
+// Fills the colour guide: every cell gets the average of the seeds' colours, near ones first in weight. One pass per
+// step, 1 up to the largest power of two below the guide's extent (GuideChain); a pass adds the eight cells one step
+// away to each cell's sum. Up to kReach of the extent they count in full, so a blown sky takes the colour of a wide
+// surrounding and not of a few pixels on its edge; beyond it the weight falls with the fourth power of the distance, so
+// a blue TV across the room has little say in the colour of a blown warm lamp (the lamp comes out pink when every
+// distance counts the same).
+// rgb: the average so far; a: its weight, negative in a seed as highlight_guide_seed.comp wrote it.
 layout(local_size_x = 16, local_size_y = 16) in;
 layout(binding = 0, rgba16f) uniform readonly image2D srcGuide;
 layout(binding = 1, rgba16f) uniform writeonly image2D dstGuide;
@@ -10,36 +17,37 @@ layout(push_constant) uniform Pc {
 }
 pc;
 
+// Set on photos with highlights blown on purpose. A short reach such as 1/48 lets the few cells beside a small clipped
+// area decide its colour, which left cyan blobs on stained glass. 1/12 doesn't, at the price of keeping the TV out of
+// the lamp less completely.
+const float kReach = 1.0 / 12.0;
+// Far from any seed the weights run out of half precision: they stop here, and a filled cell never counts as empty.
+const float kLeastWeight = 1e-3;
+const float kMostWeight = 3e4;
+
+bool filled(vec4 cell) { return dot(cell.rgb, vec3(1.0)) > 1e-6; }
+
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (p.x >= int(pc.width) || p.y >= int(pc.height)) return;
-    vec4 center = imageLoad(srcGuide, p);
-
-    // Original seeds remain authoritative. Empty and previously propagated
-    // cells are filled from every available direction instead of selecting a
-    // target-dependent ray, producing one stable field for the whole image.
-    if (center.a < 0.0) {
-        imageStore(dstGuide, p, center);
-        return;
-    }
-
     const ivec2 dirs[8] = ivec2[8](ivec2(-1, -1), ivec2(0, -1), ivec2(1, -1), ivec2(-1, 0), ivec2(1, 0), ivec2(-1, 1),
                                    ivec2(0, 1), ivec2(1, 1));
-    vec3 sum = vec3(0.0);
-    float weight = 0.0;
-    if (dot(center.rgb, vec3(1.0)) > 1e-6) {
-        sum += center.rgb * 2.0;
-        weight += 2.0;
-    }
-    int jump = int(pc.stepSize);
+    float jump = float(pc.stepSize);
+    float near = min(1.0, kReach * float(max(pc.width, pc.height)) / jump);
+    near *= near;
+    near *= near;
+
+    vec4 center = imageLoad(srcGuide, p);
+    float weight = filled(center) ? abs(center.a) : 0.0;
+    vec3 sum = center.rgb * weight;
     for (int i = 0; i < 8; ++i) {
-        ivec2 q = p + dirs[i] * jump;
+        ivec2 q = p + dirs[i] * int(pc.stepSize);
         if (any(lessThan(q, ivec2(0))) || q.x >= int(pc.width) || q.y >= int(pc.height)) continue;
         vec4 candidate = imageLoad(srcGuide, q);
-        if (dot(candidate.rgb, vec3(1.0)) <= 1e-6) continue;
-        float w = dirs[i].x != 0 && dirs[i].y != 0 ? 0.70710678 : 1.0;
+        if (!filled(candidate)) continue;
+        float w = abs(candidate.a) * near * (dirs[i].x != 0 && dirs[i].y != 0 ? 0.70710678 : 1.0);
         sum += candidate.rgb * w;
         weight += w;
     }
-    imageStore(dstGuide, p, weight > 0.0 ? vec4(sum / weight, center.a) : vec4(vec3(0.0), center.a));
+    imageStore(dstGuide, p, weight > 0.0 ? vec4(sum / weight, clamp(weight, kLeastWeight, kMostWeight)) : vec4(0.0));
 }

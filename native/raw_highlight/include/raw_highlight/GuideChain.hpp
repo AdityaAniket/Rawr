@@ -46,7 +46,7 @@ class GuideChainPipelines {
 };
 
 // Low-resolution colour guide for one working image: seed from bright valid
-// pixels, jump-flood propagation into clipped regions, then four smoothing
+// pixels, a distance-weighted fill of the clipped regions, then four smoothing
 // passes. The caller owns the apply pass, which samples finalGuide().
 class GuideChain {
    public:

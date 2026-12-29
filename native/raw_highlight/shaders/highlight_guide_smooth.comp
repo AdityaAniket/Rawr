@@ -27,8 +27,7 @@ void main() {
             float w = k[x + 2] * k[y + 2];
             if (!denseField && dot(v.rgb, vec3(1.0)) <= 1e-6) continue;
             sum += v.rgb * w;
-            float level = v.a < 0.0 ? -v.a - 1.0 : v.a;
-            levelSum += max(level, 0.0) * w;
+            levelSum += abs(v.a) * w;
             if (!denseField) weight += w;
         }
     }

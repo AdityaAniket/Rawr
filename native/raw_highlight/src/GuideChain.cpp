@@ -383,13 +383,12 @@ VkImageView GuideChain::record(VkCommandBuffer command, VkImageView rgbView, VkI
                         VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
     }
 
-    // Jump flood from the largest power of two below the guide extent down to 1.
+    // Near colours first in weight (the shader's head): steps from 1 up to the largest power of two below the guide
+    // extent.
     PassPush passPush{guideWidth_, guideHeight_, 1u, 0u};
-    uint32_t step = 1u;
-    while ((step << 1u) < std::max(guideWidth_, guideHeight_)) step <<= 1u;
     bool sourceA = true;
     vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipelines_.propagate_);
-    for (;;) {
+    for (uint32_t step = 1u;; step <<= 1u) {
         passPush.step = step;
         VkDescriptorSet set = sourceA ? aToBSet_ : bToASet_;
         vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipelines_.passLayout_, 0, 1, &set, 0,
@@ -399,15 +398,14 @@ VkImageView GuideChain::record(VkCommandBuffer command, VkImageView rgbView, VkI
         dispatch(pipelines_.propagateSize_, sizeof(VkDispatchIndirectCommand));
         guideSync();
         sourceA = !sourceA;
-        if (step == 1u) break;
-        step >>= 1u;
+        if ((step << 1u) >= std::max(guideWidth_, guideHeight_)) break;
     }
     if (timing && timing->pool != VK_NULL_HANDLE)
         vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, timing->pool, timing->propagationQuery);
     // A broad low-resolution blur removes seed-cell colour contours while
     // leaving full-resolution luminance texture to the surviving channels.
-    // A seed can reach every cell by the signed binary steps of its XY
-    // distance, staying inside the image. All seed RGB sums are near one;
+    // A seed can reach every cell by the binary steps of its XY distance,
+    // smallest first, staying inside the image. All seed RGB sums are near one;
     // positive weighted averages retain that property. After all steps,
     // an actually executed indirect smoothing pass therefore has no empty
     // RGB cells. Empty-seed frames have groupCountX=0 and never run it.
