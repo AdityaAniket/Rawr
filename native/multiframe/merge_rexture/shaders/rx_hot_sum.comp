@@ -1,0 +1,27 @@
+#version 450
+// Hot pixel removal, step 1: adds up to eight RAW16 frames into one integer sum per pixel.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0, r16ui) readonly uniform uimage2D f0;
+layout(set = 0, binding = 1, r16ui) readonly uniform uimage2D f1;
+layout(set = 0, binding = 2, r16ui) readonly uniform uimage2D f2;
+layout(set = 0, binding = 3, r16ui) readonly uniform uimage2D f3;
+layout(set = 0, binding = 4, r16ui) readonly uniform uimage2D f4;
+layout(set = 0, binding = 5, r16ui) readonly uniform uimage2D f5;
+layout(set = 0, binding = 6, r16ui) readonly uniform uimage2D f6;
+layout(set = 0, binding = 7, r16ui) readonly uniform uimage2D f7;
+layout(set = 0, binding = 8) buffer Sum { uint s[]; };
+layout(push_constant) uniform P { int w, h, count, first; } p;
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (q.x >= p.w || q.y >= p.h) return;
+    uint i = uint(q.y * p.w + q.x);
+    uint v = imageLoad(f0, q).x;
+    if (p.count > 1) v += imageLoad(f1, q).x;
+    if (p.count > 2) v += imageLoad(f2, q).x;
+    if (p.count > 3) v += imageLoad(f3, q).x;
+    if (p.count > 4) v += imageLoad(f4, q).x;
+    if (p.count > 5) v += imageLoad(f5, q).x;
+    if (p.count > 6) v += imageLoad(f6, q).x;
+    if (p.count > 7) v += imageLoad(f7, q).x;
+    s[i] = p.first != 0 ? v : s[i] + v;
+}

@@ -132,6 +132,7 @@ int main(int argc, char** argv) {
         bool amazePath = false;       // --amaze-path: time the other JPEG input (re-mosaic prepare + AMaZE) after the merge
         std::string quadBasePath;
         bool burstNoise = false;
+        bool hotPixels = false;       // --hot-pixels 1: hot pixel removal on copies of the frames, as the app from 25 ms exposures
         int cpuAlign = 0;             // --cpu-align N: companions aligned on the CPU (N threads) from the far end of the burst, the GPU does the rest
         for (int i = 1; i < argc; ++i) {
             const std::string a = argv[i];
@@ -154,6 +155,7 @@ int main(int argc, char** argv) {
             else if (a == "--cpu-align") cpuAlign = std::stoi(need());
             else if (a == "--quad-base") quadBasePath = need();
             else if (a == "--burst-noise") burstNoise = std::stoi(need()) != 0;
+            else if (a == "--hot-pixels") hotPixels = std::stoi(need()) != 0;
             else if (a == "--strip-rows")   // the grain pass's strip height: the output must not depend on it
                 rawr::raw_gpu_pipeline::RextureRecorder::setStripRowsForTesting(std::uint32_t(std::stoul(need())));
             else if (a.rfind("--", 0) == 0) throw std::invalid_argument("unknown flag " + a);
@@ -341,6 +343,11 @@ int main(int argc, char** argv) {
         }
         coordinator.setRextureDetailRestore(detailRestore);
         coordinator.setPipelinedChunks(pipelined);
+        if (hotPixels) {
+            AndroidBurstCoordinator::HotPixelOptions options;
+            options.enabled = true;
+            coordinator.setHotPixelRemoval(std::move(options));
+        }
         coordinator.setRextureMovingRestore(movingRestore);
         coordinator.initialize(ctx.pd, ctx.dev, ctx.qf,
                                [&](const VkSubmitInfo& si, VkFence f) {
@@ -384,6 +391,7 @@ int main(int argc, char** argv) {
                         t.robustnessMs, t.accumulationMs, t.finalizeMs, t.initializeMs,
                         double(result.physicalImageBytes) / 1048576.0, double(result.physicalBufferBytes) / 1048576.0,
                         double(peakRssKb()) / 1024.0);
+            if (hotPixels) std::printf("hot_pixels entries=%d detect_ms=%.2f noise_ms=%.2f\n", result.hotPixels, t.hotPixelMs, t.noiseEstimateMs);
             std::printf("chunks n=%u wall=%.2f record=%.2f submit=%.2f wait=%.2f gpu=%.2f\n", unsigned(t.chunkCount), t.chunkWallMs,
                         t.chunkRecordMs, t.chunkSubmitMs, t.chunkWaitMs, t.chunkGpuMs);
         }

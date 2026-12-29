@@ -55,6 +55,9 @@ struct FrozenBurst {
     // need the bytes on the CPU anyway (the base DNG): no GPU upload + readback. Live bursts: valid once the journal
     // is durable (after awaitDurable). Unset: no journal to read.
     std::function<void(std::size_t, std::vector<std::uint8_t>&)> readJournalFrame;
+    // Journal-backed bursts: writes the per-pixel sum of the first `frames` frames' codes (the current row window) into
+    // `sum`, without uploading them. false: a frame could not be read.
+    std::function<bool(std::uint32_t* sum, std::uint32_t frames)> sumFrames;
     // Journal-backed bursts: one TIMINGS line about reloading frames from the journal onto the GPU (empty: none).
     std::function<std::string()> loadSummary;
     // Journal-backed: later loads read only rows [y0, y0 + rows) of each

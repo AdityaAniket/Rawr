@@ -938,6 +938,7 @@ void MfsrCaptureJob::runStages(Published& published) {
                      t.kernelStatsMs, t.robustnessMs, t.accumulationMs, t.finalizeMs, t.totalMs);
                 total.initializeMs += t.initializeMs;
                 total.noiseEstimateMs += t.noiseEstimateMs;
+                total.hotPixelMs += t.hotPixelMs;
                 total.referencePrepareMs += t.referencePrepareMs;
                 total.referenceStatsMs += t.referenceStatsMs;
                 total.companionPrepareMs += t.companionPrepareMs;
@@ -1129,6 +1130,7 @@ void MfsrCaptureJob::runStages(Published& published) {
             mfStages.baseReadMs = baseReadMs;
             mfStages.initMs = mergeResult->timings.initializeMs;
             mfStages.noiseMs = mergeResult->timings.noiseEstimateMs;
+            mfStages.hotPixelMs = mergeResult->timings.hotPixelMs;
             mfStages.refPrepareMs = mergeResult->timings.referencePrepareMs;
             mfStages.refStatsMs = mergeResult->timings.referenceStatsMs;
             mfStages.companionPrepareMs = mergeResult->timings.companionPrepareMs;

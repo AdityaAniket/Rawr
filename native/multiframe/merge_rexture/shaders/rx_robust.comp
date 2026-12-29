@@ -16,8 +16,13 @@ layout(local_size_x = 16, local_size_y = 16) in;
 layout(set = 0, binding = 0, rg32f) readonly uniform image2D flowI;       // fine tile flow (fx, fy) in raw pixels
 layout(set = 0, binding = 1, rgba16f) readonly uniform image2D baseMeanI;
 layout(set = 0, binding = 2, rgba16f) readonly uniform image2D baseVarI;
+#ifdef RX_SAMPLED   // production: the warp of the frame's guide reads through the bilinear filter
+layout(set = 0, binding = 3) uniform sampler2D altMeanS;
+layout(set = 0, binding = 4) uniform sampler2D altVarS;
+#else
 layout(set = 0, binding = 3, rgba16f) readonly uniform image2D altMeanI;
 layout(set = 0, binding = 4, rgba16f) readonly uniform image2D altVarI;
+#endif
 layout(set = 0, binding = 5, r16f) writeonly uniform image2D erI;         // robustness after the 5 x 5 minimum
 layout(set = 0, binding = 6, r16f) uniform image2D supportI;              // += er
 layout(set = 0, binding = 7, r32f) writeonly uniform image2D dbgPreI;     // verification only
@@ -47,6 +52,7 @@ const float ROBUST_S1_TEXTURED = 1.0, TEX_LO = 1.0, TEX_HI = 1.6;
 const int OT = 32, T = OT + 4;  // outputs per workgroup side (kRobustTile on the host), with the 5 x 5 halo
 const int NT = OT / 8 + 2;      // fine tiles (8 guide positions) the T x T window and its bilinear flow touch
 shared float sPre[T * T];
+shared float sRow[OT * T];      // its minimum over 5 columns
 shared float sTs[NT * NT];      // motion-prior scale of those tiles
 shared vec2 sFl[NT * NT];       // fine tile flow of the same tiles (clamped to the grid)
 
@@ -91,6 +97,19 @@ float preAt(ivec2 q, ivec2 gsz) {
     vec2 l = vec2(q) + 0.5 * f;                      // warped position on the guide grid
     bool inb = ok && l.x >= 0.0 && l.y >= 0.0 && l.x < float(gsz.x) && l.y < float(gsz.y);
     ivec2 c = ivec2(roundEven(l));
+#ifdef RX_SAMPLED
+    // The 3 x 3 warp in four fetches per image. Per axis the weights dq() of the centre and of the neighbour on l's side are
+    // >= 0, one filtered fetch between the two; the far neighbour's is <= 0, a fetch of its own. The three add up to 1.
+    const vec2 off = l - vec2(c), a1 = abs(off), sg = vec2(off.x < 0.0 ? -1.0 : 1.0, off.y < 0.0 ? -1.0 : 1.0);
+    const vec2 near = a1 * (a1 + 0.5), far = a1 * (a1 - 0.5), P2 = 1.0 - far;
+    const vec2 inv = 1.0 / vec2(gsz);
+    const vec2 up = (vec2(c) + 0.5 + sg * near / P2) * inv, un = (vec2(c) + 0.5 - sg) * inv;
+    const float w00 = P2.x * P2.y, w10 = far.x * P2.y, w01 = P2.x * far.y, w11 = far.x * far.y;
+    const vec3 bm = w00 * textureLod(altMeanS, up, 0.0).xyz + w10 * textureLod(altMeanS, vec2(un.x, up.y), 0.0).xyz +
+                    w01 * textureLod(altMeanS, vec2(up.x, un.y), 0.0).xyz + w11 * textureLod(altMeanS, un, 0.0).xyz;
+    const vec3 bv = w00 * textureLod(altVarS, up, 0.0).xyz + w10 * textureLod(altVarS, vec2(un.x, up.y), 0.0).xyz +
+                    w01 * textureLod(altVarS, vec2(up.x, un.y), 0.0).xyz + w11 * textureLod(altVarS, un, 0.0).xyz;
+#else
     vec3 accM = vec3(0.0), accV = vec3(0.0);
     float z = 0.0;
     // The 3x3 warp uses three weights per axis. Keep the original row-major accumulation order.
@@ -108,6 +127,7 @@ float preAt(ivec2 q, ivec2 gsz) {
         }
     float zz = z != 0.0 ? z : 1.0;
     vec3 bm = accM / zz, bv = accV / zz;
+#endif
     vec3 a = imageLoad(baseMeanI, q).xyz, v = imageLoad(baseVarI, q).xyz;
     vec3 d = a - bm;
     float ds = dot(d, d);
@@ -154,6 +174,12 @@ void main() {
         sPre[i] = preAt(q, gsz);
     }
     barrier();
+    // the 5 x 5 minimum is separable: rows first, every lane its own cells, then the columns below
+    for (int i = tid; i < OT * T; i += 256) {
+        const int at = (i / OT) * T + i % OT;
+        sRow[i] = min(min(min(sPre[at], sPre[at + 1]), min(sPre[at + 2], sPre[at + 3])), sPre[at + 4]);
+    }
+    barrier();
     const ivec2 tn = imageSize(flowI);
     // Rolled: unrolled, the four outputs' registers cost occupancy and the pass ran ~1.8x slower on Adreno 840.
     [[dont_unroll]] for (int k = 0; k < (OT / 16) * (OT / 16); ++k) {
@@ -161,8 +187,7 @@ void main() {
         const ivec2 q = o0 + lq;
         if (q.x >= gsz.x || q.y >= gsz.y) continue;
         float er = 1e30;
-        for (int dy = 0; dy < 5; ++dy)
-            for (int dx = 0; dx < 5; ++dx) er = min(er, sPre[(lq.y + dy) * T + lq.x + dx]);
+        for (int dy = 0; dy < 5; ++dy) er = min(er, sRow[(lq.y + dy) * OT + lq.x]);
 #ifdef RX_LADDER
         const bool counted = p.shortFrame == 0;   // short frames are not part of the support or the motion share
         // Where the base is blown there is nothing to compare a short frame with, and rejecting it would leave the old white.

@@ -1,14 +1,14 @@
 #version 450
 #extension GL_EXT_control_flow_attributes : require
 #extension GL_GOOGLE_include_directive : enable
-// Rexture alignment, levels 1 and 2. One workgroup scores the 9x9 search around
+// Rexture alignment, level 1. One workgroup scores the 9x9 search around
 // the rounded prior for a 16x16 tile. Each lane accumulates up to four adjacent
 // horizontal offsets, in the original pixel order for each candidate.
 #include "rx_common.glsl"
 
 layout(local_size_x = 32) in;
-layout(set = 0, binding = 0, r32f) readonly uniform image2D refI;
-layout(set = 0, binding = 1, r32f) readonly uniform image2D movI;
+layout(set = 0, binding = 0, r16f) readonly uniform image2D refI;
+layout(set = 0, binding = 1, r16f) readonly uniform image2D movI;
 layout(set = 0, binding = 2, rg32f) uniform image2D flowI;
 layout(set = 0, binding = 3, rgba32f) readonly uniform image2D tilesI;
 layout(set = 0, binding = 4, r32f) writeonly uniform image2D costI;

@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <chrono>
 #include <functional>
+#include <future>
 #include <utility>
 #include <mutex>
 #include <optional>
@@ -44,6 +45,7 @@ struct BurstStageTimings {
     double accumulationMs = 0.0;
     double finalizeMs = 0.0;
     double noiseEstimateMs = 0.0;
+    double hotPixelMs = 0.0;  // wall time of adding the frames up and listing the defects
     double totalMs = 0.0;
     // Companions whose alignment ran on the GPU (not supplied through setExternalFlow): their prepare + alignment/robustness chunks'
     // GPU time summed, and their count. The app's CPU-alignment gate reads the cost per frame from these.
@@ -91,6 +93,7 @@ struct BurstRunResult {
     // Rawr 17U fork, HDR+ Bracketed (Steve's v26) with a highlight layer: the output was scaled down by this many EV to hold
     // the range the layer adds (the DNG and the render lift it back); 0 = not scaled (every other merge).
     float outputScaleEv = 0.0f;
+    std::int32_t hotPixels = -1;  // pixels repaired in every frame; -1: hot pixel removal did not run
 };
 // Synchronous correctness executor. The app runs it on a background worker while
 // borrowing pinned RAW16 images from RawImageRing. It uses the app's existing Vulkan queue via Submit.
@@ -170,6 +173,17 @@ class AndroidBurstCoordinator final {
     // not own the semaphore; the caller signals it before run() and destroys
     // it after. Cleared after first use; no-op when VK_NULL_HANDLE.
     void setInitialWaitSemaphore(VkSemaphore semaphore) noexcept { initialWait_ = semaphore; }
+    // Hot pixel removal for the next Rexture run() (HotPixelRemoval.h); off by default.
+    struct HotPixelOptions {
+        bool enabled = false;
+        // Needed when the frames are not all resident (FrameLoad): writes the per-pixel sum of the raw codes of the first
+        // `frames` frames, width x height, into `sum` (mapped memory: write it, don't read it). false: no removal.
+        std::function<bool(std::uint32_t* sum, std::uint32_t frames)> sum;
+        // true: the frames are left as they are and the merge reads repaired copies (three images of the frame's size).
+        // false: they are repaired where they are, for frames nothing else reads.
+        bool copyFrames = true;
+    };
+    void setHotPixelRemoval(HotPixelOptions options) { hotPixelOptions_ = std::move(options); }
     // Rexture detail fit (raw_merge_rexture_gpu::Config::detailRestore, "Rexturation") for the next run(); off by default.
     void setRextureDetailRestore(bool on) noexcept { rextureDetailRestore_ = on; }
     // Rawr 17U fork: long-exposure bursts (NIGHT): hot pixels found in the first and last frame are repaired in every
@@ -265,8 +279,42 @@ class AndroidBurstCoordinator final {
     void finishQueuedChunks(bool runCompletions);
     void finishQueuedSlot(std::uint32_t slot, bool runCompletion);
     void waitAllSubmissions() noexcept;   // teardown: every in-flight submission, completions dropped
+    // `queueNext` (optional) may queue the chunks that follow while the statistics are made; the fit runs beside them.
     bool estimateNoiseFromBurst(const std::vector<BurstFrame>& frames, std::uint32_t ref, const FrameLoad& frameLoad,
-                                BurstStageTimings& timings);
+                                BurstStageTimings& timings, const std::function<void()>& queueNext = {});
+    // The frames at the merge's own exposure: a ladder's and the long frames follow them.
+    std::size_t normalFrameCount(const std::vector<BurstFrame>& frames) const noexcept;
+    // Hot pixel removal in two steps: the sum of the frames needs no noise model, so it can be queued before the fit.
+    // sumHotPixels returns whether the sum is (being) made; findHotPixels lists the hot pixels into defectList_ and returns
+    // their number.
+    bool sumHotPixels(const std::vector<BurstFrame>& frames, const FrameLoad& frameLoad);
+    std::int32_t findHotPixels(const std::vector<BurstFrame>& frames, std::uint32_t ref);
+    // queueChunk when chunks are pipelined, else executeChunk; two timestamps are written around `record`.
+    void hotPixelChunk(std::uint32_t frameIndex, const std::function<void()>& record);
+    HotPixelOptions hotPixelOptions_{};
+    // The repaired copies (copyFrames): the reference and the two companions of a pair, in one allocation. The frames'
+    // sum lies over the copies: the list is made before the first copy is written. Only held during a run; allocating and
+    // freeing it take several ms, so both run on a worker beside the GPU.
+    struct FrameCopy {
+        VkImage image = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        bool initialized = false;
+    };
+    static constexpr std::size_t kFrameCopies = 3;
+    struct FrameCopies {
+        FrameCopy copy[kFrameCopies]{};
+        VkBuffer sum = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+    };
+    FrameCopies frameCopies_{};
+    std::future<void> frameCopiesReady_;     // createFrameCopies on a worker; without memory it leaves none
+    std::future<void> frameCopiesReleased_;  // the previous run's, being destroyed
+    void createFrameCopies();
+    bool waitFrameCopies() noexcept;         // whether the copies exist
+    static void destroyFrameCopies(VkDevice device, FrameCopies& copies) noexcept;
+    void releaseFrameCopies() noexcept;      // the GPU must be done with them
+    void finishFrameCopies() noexcept;       // teardown: nothing left, no worker running
+    void recordFrameCopy(VkImage from, FrameCopy& to);
     RextureObserver rextureObserver_{};
     ExternalFlowBegin externalFlowBegin_{};
     ExternalFlowFetch externalFlowFetch_{};
@@ -312,7 +360,7 @@ class AndroidBurstCoordinator final {
     HostBuffer noiseStats_{};
     HostBuffer hotPixels_{};
     HostBuffer hotList_{};  // Rawr 17U fork: rx_hot_detect's list (count, then sites)
-    HostBuffer hotSum_{};   // Rawr 17U fork (Dec 17): rx_hot_detect's per-pixel sum of the burst, freed after each pass
+    HostBuffer hotMeanSum_{}; // Rawr 17U fork (Dec 17): rx_hot_detect's per-pixel sum of the burst, freed after each pass
     bool hotPixelConceal_ = false;
     std::uint32_t lastHotPixels_ = 0;
     std::uint32_t lastHotMeanFound_ = 0;
@@ -320,6 +368,9 @@ class AndroidBurstCoordinator final {
     std::vector<std::int32_t> lastHotSites_;
     HostBuffer effectiveFrames_{};
     HostBuffer externalFlow_{};  // two flow grids (one per pair slot), host -> GPU
+    HostBuffer hotSum_{};        // hot pixel removal: the sum when a loader makes it (freed after the run), list, medians
+    HostBuffer defectList_{};
+    HostBuffer defectValues_{};
     void ensureHostBuffer(HostBuffer& buffer, VkDeviceSize bytes);
     void destroyHostBuffer(HostBuffer& buffer) noexcept;
     void destroyHostBuffers() noexcept;

@@ -7,9 +7,10 @@
 // is >= rel_snr (2) times the expected gradient energy of noise: tile_pixels * level_factor * (alpha * mean + beta).
 // Starts from lk_refine.comp (tensor) and tile_modes() of the reference.
 #include "rx_tables.glsl"
+#include "rx_pyramid_format.glsl"
 
 layout(local_size_x = 16, local_size_y = 16) in;
-layout(set = 0, binding = 0, r32f) readonly uniform image2D refI;
+layout(set = 0, binding = 0, RX_PYR) readonly uniform image2D refI;
 layout(set = 0, binding = 1, rgba32f) writeonly uniform image2D tilesI;
 layout(push_constant) uniform P { int ts; int level; float alpha, beta; } p;
 

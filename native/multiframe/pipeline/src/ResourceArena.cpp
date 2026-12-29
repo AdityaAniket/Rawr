@@ -82,6 +82,10 @@ void ResourceArena::initialize(VkPhysicalDevice p, VkDevice d, const ScratchLayo
             ci.samples = VK_SAMPLE_COUNT_1_BIT;
             ci.tiling = VK_IMAGE_TILING_OPTIMAL;
             ci.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            if (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) {
+                ci.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+                a.linearFilter = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
+            }
             ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             ck(vkCreateImage(d, &ci, nullptr, &a.image), "multiframe arena: create image");

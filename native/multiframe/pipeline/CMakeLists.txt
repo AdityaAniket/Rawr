@@ -70,6 +70,7 @@ list(APPEND RAWR_MF_SHADER_SOURCES
   ${RAWR_MF_DIR}/merge_rexture/shaders/rx_block_match_r1.comp
   ${RAWR_MF_DIR}/merge_rexture/shaders/rx_block_match_r4.comp
   ${RAWR_MF_DIR}/merge_rexture/shaders/rx_lk.comp
+  ${RAWR_MF_DIR}/merge_rexture/shaders/rx_lk_fine.comp
   ${RAWR_MF_DIR}/merge_rexture/shaders/rx_fill.comp
   ${RAWR_MF_DIR}/merge_rexture/shaders/rx_robust.comp
   ${RAWR_MF_DIR}/merge_rexture/shaders/rx_accumulate.comp
@@ -88,7 +89,11 @@ list(APPEND RAWR_MF_SHADER_SOURCES
   ${RAWR_MF_DIR}/merge_rexture/shaders/rx_hot_conceal.comp
   ${RAWR_MF_DIR}/merge_rexture/shaders/rx_ladder_align.comp
   ${RAWR_MF_DIR}/merge_rexture/shaders/rx_short_resolve.comp
-  ${RAWR_MF_DIR}/merge_rexture/shaders/rx_highlight_fill.comp)
+  ${RAWR_MF_DIR}/merge_rexture/shaders/rx_highlight_fill.comp
+  ${RAWR_MF_DIR}/merge_rexture/shaders/rx_hot_sum.comp
+  ${RAWR_MF_DIR}/merge_rexture/shaders/rx_hot_find.comp
+  ${RAWR_MF_DIR}/merge_rexture/shaders/rx_hot_median.comp
+  ${RAWR_MF_DIR}/merge_rexture/shaders/rx_hot_put.comp)
 # Guide positions per workgroup edge of rx_frame_prep (shader RX_PG and the recorder's dispatch must agree).
 set(RAWR_RX_PREP_PG 16 CACHE STRING "rx_frame_prep workgroup tile edge")
 set(RAWR_MF_SPV_OUTPUTS)
@@ -129,23 +134,35 @@ set(RAWR_MF_VARIANTS
   rx_accumulate:rx_accumulate_lean_fit:RX_LEAN_FIT=1
   rx_accumulate:rx_accumulate_fit_uniform_black:RX_FIT_UNIFORM_BLACK=1
   rx_accumulate:rx_accumulate_shadow:RX_SHADOW=1
-  rx_robust:rx_robust_shadow:RX_SHADOW=1
+  rx_robust:rx_robust_shadow:RX_SHADOW=1+RX_SAMPLED=1
   rx_cand_select:rx_cand_select_lean:RX_LEAN=1
-  rx_lk:rx_lk_fine:RX_LK_FINE=1
-  rx_fit:rx_fit_motion:RX_FIT_OP=3
+  rx_block_match_r1:rx_block_match_r1_sq:RX_SQ=1
   rx_finalize:rx_merged_cfa:RX_MERGED_CFA=1
   rx_frame_prep:rx_frame_prep_quad:RX_QUAD=1
   rx_finalize:rx_finalize_quad:RX_QUAD=1
   rx_finalize:rx_merged_cfa_quad:RX_MERGED_CFA=1+RX_QUAD=1
   rx_fb_flags:rx_fb_flags_quad:RX_QUAD=1
   rx_frame_prep:rx_frame_prep_ladder:RX_LADDER=1
-  rx_robust:rx_robust_ladder:RX_LADDER=1
+  rx_robust:rx_robust_ladder:RX_LADDER=1+RX_SAMPLED=1
   rx_accumulate:rx_accumulate_ladder:RX_LADDER=1+RX_LEAN=1
   rx_finalize:rx_finalize_ladder:RX_LADDER=1
   rx_finalize:rx_merged_cfa_ladder:RX_MERGED_CFA=1+RX_LADDER=1
   rx_kernel_cov:rx_kernel_cov_ladder:RX_LADDER=1
   rx_even:rx_even_ladder:RX_LADDER=1
-  rx_moving:rx_moving_ladder:RX_LADDER=1)
+  rx_moving:rx_moving_ladder:RX_LADDER=1
+  rx_fit:rx_fit_step:RX_FIT_OP=1
+  rx_fit:rx_fit_add:RX_FIT_OP=2
+  rx_frame_prep:rx_frame_prep_half:RX_HALF=1
+  rx_frame_prep:rx_frame_prep_quad_half:RX_QUAD=1+RX_HALF=1
+  rx_frame_prep:rx_frame_prep_ladder_half:RX_LADDER=1+RX_HALF=1
+  rx_pyramid:rx_pyramid_half:RX_HALF=1
+  rx_ref_tiles:rx_ref_tiles_half:RX_HALF=1
+  rx_block_match:rx_block_match_half:RX_HALF=1
+  rx_lk:rx_lk_half:RX_HALF=1
+  rx_robust:rx_robust_sampled:RX_SAMPLED=1
+  rx_accumulate:rx_accumulate_lean_sampled:RX_LEAN=1+RX_SAMPLED=1
+  rx_accumulate:rx_accumulate_lean_fit_sampled:RX_LEAN_FIT=1+RX_SAMPLED=1
+  rx_accumulate:rx_accumulate_fit_uniform_black_sampled:RX_FIT_UNIFORM_BLACK=1+RX_SAMPLED=1)
 file(GLOB RAWR_RX_GLSL_ALL ${RAWR_MF_DIR}/merge_rexture/shaders/*.glsl)
 foreach(RAWR_MF_VARIANT IN LISTS RAWR_MF_VARIANTS)
   string(REPLACE ":" ";" RAWR_MF_V ${RAWR_MF_VARIANT})
@@ -175,6 +192,7 @@ add_library(raw_gpu_pipeline STATIC
   src/ResourceArena.cpp
   src/HdrPlusRecorder.cpp
   src/RextureRecorder.cpp
+  src/HotPixelRemoval.cpp
   src/RextureFrameScorer.cpp
   src/AndroidBurstCoordinator.cpp
   src/BurstNoiseEstimate.cpp)
@@ -194,7 +212,7 @@ target_include_directories(raw_gpu_pipeline
 target_link_libraries(raw_gpu_pipeline PUBLIC ${VULKAN_LIB})
 target_compile_definitions(raw_gpu_pipeline PRIVATE RX_PREP_PG=${RAWR_RX_PREP_PG})
 target_compile_features(raw_gpu_pipeline PUBLIC cxx_std_17)
-target_compile_options(raw_gpu_pipeline PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_options(raw_gpu_pipeline PRIVATE -Wall -Wextra -Wpedantic $<$<CONFIG:Debug>:-O2>)
 # Warnings are errors on Android. Host SDKs declare core entry points as
 # functions, so the runtime-availability checks for API-level-dependent
 # entry points (vkGet*MemoryRequirements2) trip -Wpointer-bool-conversion there.
@@ -232,4 +250,8 @@ if(RAW_GPU_PIPELINE_BUILD_TESTS)
   target_link_libraries(rexture_even_vulkan_test PRIVATE raw_gpu_pipeline)
   add_test(NAME rexture_even_vulkan_test COMMAND rexture_even_vulkan_test)
   add_test(NAME rexture_fit_vulkan_test COMMAND rexture_fit_vulkan_test)
+  add_executable(rexture_hot_pixel_vulkan_test tests/rexture_hot_pixel_vulkan_test.cpp)
+  target_include_directories(rexture_hot_pixel_vulkan_test PRIVATE ${RAWR_NATIVE_DIR}/vk_common/testing)
+  target_link_libraries(rexture_hot_pixel_vulkan_test PRIVATE raw_gpu_pipeline)
+  add_test(NAME rexture_hot_pixel_vulkan_test COMMAND rexture_hot_pixel_vulkan_test)
 endif()

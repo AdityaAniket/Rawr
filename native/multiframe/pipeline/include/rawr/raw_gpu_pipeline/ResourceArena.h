@@ -15,6 +15,7 @@ struct ArenaImage {
     VkFormat format = VK_FORMAT_UNDEFINED;
     Extent2D extent{};
     VkDeviceSize allocationBytes = 0;
+    bool linearFilter = false;  // the device can read it through a bilinear sampler
 };
 struct ArenaBuffer {
     VkBuffer buffer = VK_NULL_HANDLE;

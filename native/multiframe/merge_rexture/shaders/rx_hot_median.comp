@@ -1,0 +1,16 @@
+#version 450
+// Hot pixel removal, step 3a: for every listed pixel of one frame, the median of its four same-colour neighbours two
+// pixels away. All values are read here and written by rx_hot_put, so listed neighbours cannot feed each other.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, r16ui) readonly uniform uimage2D raw;
+layout(set = 0, binding = 1) readonly buffer List { uint count; uint site[]; };
+layout(set = 0, binding = 2) buffer Values { uint value[]; };
+layout(push_constant) uniform P { int w, sites; } p;
+void main() {
+    uint k = gl_GlobalInvocationID.x;
+    if (k >= uint(p.sites)) return;
+    ivec2 q = ivec2(int(site[k]) % p.w, int(site[k]) / p.w);
+    uint a = imageLoad(raw, q - ivec2(2, 0)).x, b = imageLoad(raw, q + ivec2(2, 0)).x;
+    uint c = imageLoad(raw, q - ivec2(0, 2)).x, d = imageLoad(raw, q + ivec2(0, 2)).x;
+    value[k] = (max(min(a, b), min(c, d)) + min(max(a, b), max(c, d)) + 1u) / 2u;
+}

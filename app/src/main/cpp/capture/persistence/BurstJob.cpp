@@ -6,12 +6,15 @@
 #include <unistd.h>
 #include <rawr/raw_multiframe_output/MultiframeOutputAdapter.h>
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <memory>
 #include <cstring>
 #include <fstream>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 
 #include "capture/multiframe/RawBurstUpload.h"
@@ -181,6 +184,40 @@ struct JournalFrames {
     }
     uint64_t rowBytes = 0;  // one row of a frame
 };
+// The per-pixel sum of `frames` journaled frames' rows [y0, y0 + rows), in bands on several threads. `sum` is mapped GPU
+// memory: it is only written, a finished band at a time.
+bool sumJournalFrames(const std::string& path, uint64_t offset, size_t frameBytes, uint32_t width, uint32_t rows,
+                      uint32_t y0, uint32_t frames, uint32_t* sum) {
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    constexpr uint32_t kBandRows = 16;
+    const unsigned threads = std::clamp(std::thread::hardware_concurrency() / 2u, 1u, 6u);
+    std::atomic<uint32_t> nextRow{0};
+    std::atomic<bool> failed{false};
+    const auto worker = [&] {
+        std::vector<uint16_t> raw(size_t(width) * kBandRows);
+        std::vector<uint32_t> band(raw.size());
+        for (uint32_t row = nextRow.fetch_add(kBandRows); row < rows && !failed; row = nextRow.fetch_add(kBandRows)) {
+            const size_t pixels = size_t(width) * std::min(kBandRows, rows - row), bytes = pixels * sizeof(uint16_t);
+            std::fill(band.begin(), band.end(), 0u);
+            for (uint32_t k = 0; k < frames; ++k) {
+                const uint64_t at = offset + uint64_t(k) * frameBytes + uint64_t(y0 + row) * width * sizeof(uint16_t);
+                if (::pread(fd, raw.data(), bytes, off_t(at)) != ssize_t(bytes)) {
+                    failed = true;
+                    return;
+                }
+                for (size_t i = 0; i < pixels; ++i) band[i] += raw[i];
+            }
+            std::memcpy(sum + size_t(row) * width, band.data(), pixels * sizeof(uint32_t));
+        }
+    };
+    std::vector<std::thread> pool;
+    for (unsigned t = 1; t < threads; ++t) pool.emplace_back(worker);
+    worker();
+    for (auto& t : pool) t.join();
+    ::close(fd);
+    return !failed;
+}
 }  // namespace
 std::unique_ptr<multiframe::MultiframeWorkItem> loadBurst(const std::string& path, const vulkan::VulkanContext& vk,
                                                           std::mutex& mutex, bool lazy) {
@@ -288,6 +325,10 @@ std::unique_ptr<multiframe::MultiframeWorkItem> loadBurst(const std::string& pat
             if (!source->file) throw std::runtime_error("capture_job_frame_read_failed");
         };
         burst->readJournalFrame = journalFrameReader(path);
+        burst->sumFrames = [source, path, width, height](uint32_t* sum, uint32_t frames) {
+            return sumJournalFrames(path, source->offset, source->bytes, width,
+                                    source->windowRows ? source->windowRows : height, source->windowY0, frames, sum);
+        };
         burst->loadSummary = [source, uploaded]() -> std::string {
             if (source->loads == 0) return {};
             double fillMs = 0.0, gpuMs = 0.0;

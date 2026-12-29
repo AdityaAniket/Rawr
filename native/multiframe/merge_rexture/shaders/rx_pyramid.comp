@@ -4,10 +4,11 @@
 // Output (i, j) = sum_a sum_b k[a] k[b] src[4 i + a][4 j + b]. Starts from pyramid_gaussian + pyramid_decimate (fused,
 // no intermediate images).
 #include "rx_tables.glsl"
+#include "rx_pyramid_format.glsl"
 
 layout(local_size_x = 8, local_size_y = 8) in;
-layout(set = 0, binding = 0, r32f) readonly uniform image2D srcI;
-layout(set = 0, binding = 1, r32f) writeonly uniform image2D dstI;
+layout(set = 0, binding = 0, RX_PYR) readonly uniform image2D srcI;
+layout(set = 0, binding = 1, RX_PYR) writeonly uniform image2D dstI;
 layout(push_constant) uniform P { int dstW, dstH; } p;
 
 shared float sV[8 * 45];

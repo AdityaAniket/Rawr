@@ -94,9 +94,11 @@ struct MultiframeStageTimings {
     // CPU alignment (trial): -1 = not used for this shot, else the companions aligned on the CPU and on the GPU.
     int cpuAlignedFrames = -1, gpuAlignedFrames = 0;
     std::string initNote = "cold";
+    // Hot pixel detection (wall time; the repair is part of the prepare stages). 0 = removal did not run.
+    double hotPixelMs = 0.0;
     [[nodiscard]] double alignmentTotalMs() const noexcept { return refPrepareMs + companionPrepareMs + alignMs; }
     [[nodiscard]] double mergeTotalMs() const noexcept {
-        return noiseMs + refStatsMs + kernelMs + robustnessMs + accumMs + finalizeMs;
+        return noiseMs + hotPixelMs + refStatsMs + kernelMs + robustnessMs + accumMs + finalizeMs;
     }
     [[nodiscard]] double multiframeTotalMs() const noexcept {
         return initMs + sharpnessMs + alignmentTotalMs() + mergeTotalMs();

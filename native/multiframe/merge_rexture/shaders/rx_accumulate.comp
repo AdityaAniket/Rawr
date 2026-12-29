@@ -10,27 +10,36 @@
 // Packed state: A = (s.rgb, w.r), B = (w.g, w.b), C = (sq.rgb) in fp16. Reads the raw frame directly.
 // Companions of a different exposure are scaled to the base (gain0 / gain1). Starts from accumulate.comp.
 // Detail fit (rx_fit.comp): the green samples whose bilinear footprint covers o (|d| < 1 on both axes, weight
-// (1 - |dx|)(1 - |dy|)) are also summed for the detail fit (rx_fit.comp), w = robustness x the frame's fit motion weight at o / 2:
+// (1 - |dx|)(1 - |dy|)) are also summed for the detail fit (rx_fit.comp), w = robustness:
 // fitAcc = (sum w b (y - base green at o), and the coefficients of A = sum w B^T B to the pixel itself, its east and its south
 // neighbour), fitAcc2 = (... to its south-east and south-west neighbours).
 #include "rx_common.glsl"
 
 layout(local_size_x = 16, local_size_y = 16) in;
 layout(set = 0, binding = 0, r16ui) readonly uniform uimage2D rawU16;
+// RX_SAMPLED: the flow and the covariance through the bilinear filter instead of four loads each. Exact up to rounding: their
+// fractions are multiples of 1/32 and 1/4. Only on devices that filter RG32F (the recorder picks the variant).
+#ifdef RX_SAMPLED
+layout(set = 0, binding = 1) uniform sampler2D flowS;
+layout(set = 0, binding = 9) uniform sampler2D flowBS;
+#else
 layout(set = 0, binding = 1, rg32f) readonly uniform image2D flowI;
+layout(set = 0, binding = 9, rg32f) readonly uniform image2D flowB;
+#endif
 layout(set = 0, binding = 2, r16f) readonly uniform image2D erI;
+#ifdef RX_SAMPLED
+layout(set = 0, binding = 3) uniform sampler2D covS;
+#else
 layout(set = 0, binding = 3, rgba16f) readonly uniform image2D covI;
+#endif
 layout(set = 0, binding = 4, rgba16f) uniform image2D accA;      // (s.rgb, w.r)
 layout(set = 0, binding = 5, rg16f) uniform image2D accB;        // (w.g, w.b)
 layout(set = 0, binding = 6, rgba16f) uniform image2D accC;      // sum over frames of (sum of the frame's w)^2, fp16
 layout(set = 0, binding = 7, rgba16f) uniform image2D accSs2;    // sum of w^2 (debug only)
 // second frame of a pair (bound to the first frame's images when the pass handles one frame)
 layout(set = 0, binding = 8, r16ui) readonly uniform uimage2D rawU16B;
-layout(set = 0, binding = 9, rg32f) readonly uniform image2D flowB;
 layout(set = 0, binding = 10, r16f) readonly uniform image2D erB;
-layout(set = 0, binding = 11, r16f) readonly uniform image2D fitWI;    // detail fit motion weight (rx_fit op 3), first frame
 layout(set = 0, binding = 12, rgba16f) uniform image2D fitAccI;       // detail fit sums (bs, c0, cE, cS)
-layout(set = 0, binding = 13, r16f) readonly uniform image2D fitWB;    // detail fit motion weight, second frame
 layout(set = 0, binding = 14, rg16f) uniform image2D fitAcc2I;        // detail fit sums (cSE, cSW)
 layout(set = 0, binding = 15, rg16f) readonly uniform image2D fitBgI;  // base green (centre of bs)
 #ifdef RX_LADDER   // the variant for one short frame of an exposure ladder; normal and long frames take the ordinary variants
@@ -94,10 +103,11 @@ const float FRAME_NORM_GAMMA = 0.5;
 #endif
 
 uint loadRaw(int f, ivec2 q) { return f == 0 ? imageLoad(rawU16, q).x : imageLoad(rawU16B, q).x; }
+#ifndef RX_SAMPLED
 vec2 loadFlow(int f, ivec2 q) { return f == 0 ? imageLoad(flowI, q).xy : imageLoad(flowB, q).xy; }
+#endif
 float loadEr(int f, ivec2 q) { return f == 0 ? imageLoad(erI, q).x : imageLoad(erB, q).x; }
 float frameGain(int f) { return f == 0 ? p.gain0 : p.gain1; }
-float loadFitW(int f, ivec2 q) { return f == 0 ? imageLoad(fitWI, q).x : imageLoad(fitWB, q).x; }
 
 #ifdef RX_LADDER
 // Largest sample of the frame in from .. to (inclusive), normalised in its own frame. The ladder weight of a frame at a
@@ -181,6 +191,11 @@ vec3 gShort = vec3(0.0), gShortW = vec3(0.0);   // the pass's short frames at th
 
 void accumulateFrame(int f, ivec2 o, float fitBase, inout PixelAccumulation acc) {
     const ivec2 rawSize = ivec2(p.w, p.h);
+#ifdef RX_SAMPLED
+    const vec2 uvf = (vec2(o) + 0.5) / (16.0 * vec2(textureSize(flowS, 0)));
+    const vec2 fl = f == 0 ? textureLod(flowS, uvf, 0.0).xy : textureLod(flowBS, uvf, 0.0).xy;
+    const bool ok = true;
+#else
     const ivec2 tn = imageSize(flowI);
     // bilinear flow at o (tile size 16)
     vec2 g = (vec2(o) + 0.5) / 16.0 - 0.5;
@@ -196,15 +211,21 @@ void accumulateFrame(int f, ivec2 o, float fitBase, inout PixelAccumulation acc)
         }
     bool ok = tot > 1e-8;
     vec2 fl = ok ? facc / tot : vec2(0.0);
+#endif
     vec2 mv = vec2(o) + 0.5 + fl;
     bool inb = ok && mv.x >= 0.0 && mv.y >= 0.0 && mv.x < float(p.w) && mv.y < float(p.h);
     float r = loadEr(f, clamp(o / 2, ivec2(0), imageSize(erI) - 1));
     if (!(inb && r > 0.0)) return;
     if (!acc.haveQ) {
+#ifdef RX_SAMPLED
+        const vec3 cv = textureLod(covS, (0.5 * vec2(o) + 0.25) / vec2(textureSize(covS, 0)), 0.0).xyz;
+        acc.qi = rxCovInverse(cv, cv, cv, cv, vec2(0.0));
+#else
         vec3 ca, cb, cc4, cd;
         vec2 cf;
         RX_COV_NEIGHBOURS(covI, o, ca, cb, cc4, cd, cf);
         acc.qi = rxCovInverse(ca, cb, cc4, cd, cf);
+#endif
         acc.haveQ = true;
     }
     const ivec2 c0 = ivec2(floor(mv));
@@ -382,9 +403,8 @@ void accumulateFrame(int f, ivec2 o, float fitBase, inout PixelAccumulation acc)
     return;
 #endif
     if (FIT_ON && fs4.y > 0.0) {
-        const float wf = r * loadFitW(f, clamp(o / 2, ivec2(0), imageSize(fitWI) - 1));
-        acc.fitSum += wf * fs4;
-        acc.fitSum2 += wf * fs2;
+        acc.fitSum += r * fs4;
+        acc.fitSum2 += r * fs2;
     }
     acc.sumS += fs;
     acc.sumW += fw;

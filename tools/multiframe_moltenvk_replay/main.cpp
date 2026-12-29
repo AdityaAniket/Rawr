@@ -476,6 +476,8 @@ struct TuneOpts {
     std::string dumpStages;  // rexture: directory for stage dumps (compare.py layout)
     std::string noiseAb;     // "a,b": scalar noise model override (normalised units)
     std::string injectFlow;  // rexture verification: dump dir whose frames/<i>/flow replaces the estimated fine flow
+    bool hotPixelRemoval = false;       // --hot-pixel-removal (the app does this on long exposures)
+    bool hotPixelInPlace = false;       // --hot-pixel-in-place: repair the frames themselves (the app's journal-backed bursts)
     bool rextureDetailRestore = false;  // --rexture-detail-restore 0|1|2 (the app's Rexturation, off by default; 2 = step at full strength)
     bool rextureFullDetailStep = false;
     bool rextureMovingRestore = true;   // --rexture-moving 0|1 (moving-texture restore, on by default)
@@ -1283,6 +1285,7 @@ int replay(const std::string& path, const std::filesystem::path& outputDir, cons
         });
     }
     coordinator.setRextureDetailRestore(tune.rextureDetailRestore);
+    coordinator.setHotPixelRemoval({tune.hotPixelRemoval, {}, !tune.hotPixelInPlace});
     coordinator.setRextureFullDetailStep(tune.rextureFullDetailStep);
     coordinator.setRextureMovingRestore(tune.rextureMovingRestore);
     coordinator.setRextureShadowWeighting(tune.rextureShadowWeighting, ladderFirstLong);
@@ -1657,7 +1660,8 @@ int replay(const std::string& path, const std::filesystem::path& outputDir, cons
               << t.companionPrepareMs << " alignment_ms=" << t.alignmentMs << " kernel_stats_ms="
               << t.kernelStatsMs << " robustness_ms=" << t.robustnessMs << " accumulation_ms="
               << t.accumulationMs << " finalize_ms=" << t.finalizeMs << " merge_total_ms=" << t.mergeTotalMs()
-              << " total_ms=" << t.totalMs << " submissions=" << result.submissionCount << " image_mib="
+              << " total_ms=" << t.totalMs << " hot_pixels=" << result.hotPixels << " hot_ms=" << t.hotPixelMs
+              << " submissions=" << result.submissionCount << " image_mib="
               << (double(result.physicalImageBytes) / 1048576.0) << " buffer_mib="
               << (double(result.physicalBufferBytes) / 1048576.0) << " nonzero_bytes=" << nonzero
               << " hash=0x" << std::hex << hash << std::dec << '\n';
@@ -1680,7 +1684,7 @@ int main(int argc, char** argv) {
         " --output-dir DIR"
         " [--dump-linear] [--native-rgb 0|1] [--dump-cfa] [--repeat N] [--noise-source recorded|camera2|legacy|calibrated|burst]"
         " [--cal-profile FILE]"
-         " [--max-frames I] [--rexture-detail-restore 0|1|2] [--rexture-moving 0|1] [--suffix STR] [--dump-base] [--dump-all-singles] [--dump-raw16] [--export-dng DIR] [--export-merged-dng FILE] [--merge rexture|hdrplus-freq] [--rexture-strip-rows N] [--hdrplus-strength F] [--hdrplus-tile 16|32] [--hdrplus-search 32|64|128] [--hdrplus-faithful] [--affine-deadzone F] [--affine-softness F] [--affine-isotropic] [--fallback-chroma GAIN] [--fallback-luma GAIN] [--fallback-max-sigma PX] [--no-hot-pixels] [--hot-pixel-list FILE]"
+         " [--max-frames I] [--rexture-detail-restore 0|1|2] [--rexture-moving 0|1] [--suffix STR] [--dump-base] [--dump-all-singles] [--dump-raw16] [--export-dng DIR] [--export-merged-dng FILE] [--merge rexture|hdrplus-freq] [--rexture-strip-rows N] [--hdrplus-strength F] [--hdrplus-tile 16|32] [--hdrplus-search 32|64|128] [--hdrplus-faithful] [--affine-deadzone F] [--affine-softness F] [--affine-isotropic] [--fallback-chroma GAIN] [--fallback-luma GAIN] [--fallback-max-sigma PX] [--no-hot-pixels] [--hot-pixel-list FILE] [--hot-pixel-removal] [--hot-pixel-in-place]"
          " [--rexture-ladder] [--ladder-flow DIR] [--rexture-shadow-weighting] [--reference recorded|middle|sharpest|darkest] INPUT [INPUT2 ...]\n"
          "  --rexture-shadow-weighting: treat brighter companions at the same ISO as shadow frames; select a normal base.\n"
          "  INPUT: FILE.rzsl | DNG_DIR or dng:DNG_DIR (every *.dng, name-sorted, is one burst)"
@@ -1738,6 +1742,8 @@ int main(int argc, char** argv) {
             else if (a == "--dump-base") tune.dumpBase = true;
             else if (a == "--dump-all-singles") tune.dumpAllSingles = true;
             else if (a == "--no-hot-pixels") tune.hotPixels = false;
+            else if (a == "--hot-pixel-removal") tune.hotPixelRemoval = true;
+            else if (a == "--hot-pixel-in-place") tune.hotPixelRemoval = tune.hotPixelInPlace = true;
             else if (a == "--hot-pixel-list") tune.hotPixelList = need(a.c_str());
             else if (a == "--duplicate-middle") tune.duplicateMiddle = true;
             else if (a == "--dump-raw16") tune.dumpAllSingles = tune.dumpRaw16 = true;

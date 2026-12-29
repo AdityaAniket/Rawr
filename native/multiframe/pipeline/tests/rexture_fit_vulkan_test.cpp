@@ -7,7 +7,6 @@
 //    to the base frame's own samples: its noise), green pixels included,
 //  - op 1: a non-finite sum keeps the merge,
 //  - op 2: only grey detail is added (colour differences after white balance unchanged), the green gains op 1's change,
-//  - op 3: a companion that matches the base gets motion weight 1, a patch that changed (moved) gets 0,
 //  - op 1 at bright and steep edges (a soft merge, companions that sample the sharp truth): next to a clipped plateau the step is
 //    zero (clip fade), at a 50:1 edge it never exceeds REL of the pixel plus 4 noise SDs (and does reach that bound), and at a
 //    moderate edge it still sharpens (error towards the truth falls),
@@ -115,12 +114,12 @@ bool isGreen(uint32_t x, uint32_t y) { return ((x + y) & 1u) == 1u; }   // RGGB
 int channel(uint32_t x, uint32_t y) { return isGreen(x, y) ? 1 : ((y & 1u) == 0u ? 0 : 2); }
 
 struct Result {
-    std::vector<float> bg, fit, out, motion;   // bg: W x H x 2 (after op 0), fit: W x H (merge green + op 1's change), out: W x H x 4, motion: W / 2 x H / 2
+    std::vector<float> bg, fit, out;   // bg: W x H x 2 (after op 0), fit: W x H (merge green + op 1's change), out: W x H x 4
 };
 
 // acc: W x H x 4 halves (bs, c0, cE, cS), acc2: W x H x 2 halves (cSE, cSW), z0: W x H x 4 halves.
 Result run(Gpu& gpu, const std::vector<uint16_t>& raw, const std::vector<uint16_t>& acc, const std::vector<uint16_t>& acc2,
-           const std::vector<uint16_t>& z0, const std::vector<uint16_t>& companion) {
+           const std::vector<uint16_t>& z0) {
     using namespace rawr::raw_gpu_pipeline;
     auto& c = gpu.c;
     const auto usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -129,13 +128,10 @@ Result run(Gpu& gpu, const std::vector<uint16_t>& raw, const std::vector<uint16_
     auto accI = vktest::mkImg(c.pd, c.dev, W, H, VK_FORMAT_R16G16B16A16_SFLOAT, usage);
     auto acc2I = vktest::mkImg(c.pd, c.dev, W, H, VK_FORMAT_R16G16_SFLOAT, usage);
     auto outI = vktest::mkImg(c.pd, c.dev, W, H, VK_FORMAT_R16G16B16A16_SFLOAT, usage);
-    auto compI = vktest::mkImg(c.pd, c.dev, W, H, VK_FORMAT_R16_UINT, usage);
-    auto flowI = vktest::mkImg(c.pd, c.dev, 1, 1, VK_FORMAT_R32G32_SFLOAT, usage);   // one tile, zero flow
-    auto wI = vktest::mkImg(c.pd, c.dev, W / 2, H / 2, VK_FORMAT_R16_SFLOAT, usage);
-    const VkDeviceSize n = VkDeviceSize(W) * H, rawB = n * 2, accB = n * 8, acc2B = n * 4, outB = n * 8, bgB = n * 4, wB = n / 2;
+    const VkDeviceSize n = VkDeviceSize(W) * H, rawB = n * 2, accB = n * 8, acc2B = n * 4, outB = n * 8, bgB = n * 4;
     const auto host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    auto up = vktest::mkBuf(c.pd, c.dev, rawB + accB + acc2B + outB + rawB, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host);
-    auto down = vktest::mkBuf(c.pd, c.dev, bgB + bgB + outB + wB, VK_BUFFER_USAGE_TRANSFER_DST_BIT, host);
+    auto up = vktest::mkBuf(c.pd, c.dev, rawB + accB + acc2B + outB, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host);
+    auto down = vktest::mkBuf(c.pd, c.dev, bgB + bgB + outB, VK_BUFFER_USAGE_TRANSFER_DST_BIT, host);
     void* mapped = nullptr;
     vktest::ck(vkMapMemory(c.dev, up.m, 0, VK_WHOLE_SIZE, 0, &mapped), "map up");
     char* m = static_cast<char*>(mapped);
@@ -143,26 +139,22 @@ Result run(Gpu& gpu, const std::vector<uint16_t>& raw, const std::vector<uint16_
     std::memcpy(m + rawB, acc.data(), accB);
     std::memcpy(m + rawB + accB, acc2.data(), acc2B);
     std::memcpy(m + rawB + accB + acc2B, z0.data(), outB);
-    std::memcpy(m + rawB + accB + acc2B + outB, companion.data(), rawB);
     vkUnmapMemory(c.dev, up.m);
     VulkanExecutor exec;
     exec.initialize(c.dev, false);
     exec.beginBatch();
-    const auto all = {&rawI, &bgI, &accI, &acc2I, &outI, &compI, &flowI, &wI};
+    const auto all = {&rawI, &bgI, &accI, &acc2I, &outI};
     gpu.oneShot([&](VkCommandBuffer cmd) {
         for (auto* im : all) barrier(cmd, im->i, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         VkBufferImageCopy copy{};
         copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         copy.imageExtent = {W, H, 1};
         VkDeviceSize off = 0;
-        for (auto* im : {&rawI, &accI, &acc2I, &outI, &compI}) {
+        for (auto* im : {&rawI, &accI, &acc2I, &outI}) {
             copy.bufferOffset = off;
             vkCmdCopyBufferToImage(cmd, up.b, im->i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-            off += im == &rawI || im == &compI ? rawB : im == &accI ? accB : im == &acc2I ? acc2B : outB;
+            off += im == &rawI ? rawB : im == &accI ? accB : im == &acc2I ? acc2B : outB;
         }
-        const VkClearColorValue zero{};
-        const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        vkCmdClearColorImage(cmd, flowI.i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &range);
         for (auto* im : all) barrier(cmd, im->i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
         const auto ib = [](uint32_t b, const vktest::Img& i) { return ImageBinding{b, i.v, VK_IMAGE_LAYOUT_GENERAL}; };
         const auto bgOut = [&](VkDeviceSize at) {   // copy the base green plane (later the fitted green) out
@@ -174,38 +166,32 @@ Result run(Gpu& gpu, const std::vector<uint16_t>& raw, const std::vector<uint16_
             vkCmdCopyImageToBuffer(cmd, bgI.i, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, down.b, 1, &o);
             barrier(cmd, bgI.i, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
         };
-        for (int32_t op : {0, 3, 1, 2}) {   // as the recorder runs them (the grain pass runs before op 1; not here)
+        for (int32_t op : {0, 1, 2}) {   // as the recorder runs them (the grain pass runs before op 1; not here)
             rf::PushConstants p{};
             for (int i = 0; i < 4; ++i) p.black[i] = kBlack;
             p.white = kWhite;
             p.w = int32_t(W);
             p.h = int32_t(H);
             p.cfa = 0;
-            p.op = op;
             p.omega = rf::kOmega;
             p.delta = rf::kDelta;
             for (int i = 0; i < 3; ++i) p.iwb[i] = 1.0f / kWb[i];
             p.alpha = kAlpha;
             p.beta = kBeta;
-            p.gain = 1.0f;
-            const uint32_t gw = op == 3 ? W / 2 : W, gh = op == 3 ? H / 2 : H;
-            exec.record(cmd, ShaderId::RxFit,
-                        {{ib(0, op == 3 ? compI : rawI), ib(1, bgI), ib(2, accI), ib(3, outI), ib(4, flowI), ib(5, wI), ib(6, acc2I)}, {}},
-                        &p, sizeof(p), (gw + 15) / 16, (gh + 15) / 16);
-            for (auto* im : {&bgI, &outI, &wI}) barrier(cmd, im->i, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
-            if (op == 3) bgOut(0);
+            exec.record(cmd, rf::kShaders[op],
+                        {{ib(0, rawI), ib(1, bgI), ib(2, accI), ib(3, outI), ib(6, acc2I)}, {}},
+                        &p, sizeof(p), (W + 15) / 16, (H + 15) / 16);
+            for (auto* im : {&bgI, &outI}) barrier(cmd, im->i, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
+            if (op == 0) bgOut(0);
         }
         bgOut(bgB);
-        for (auto* im : {&outI, &wI}) barrier(cmd, im->i, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        barrier(cmd, outI.i, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         copy.bufferOffset = bgB + bgB;
         vkCmdCopyImageToBuffer(cmd, outI.i, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, down.b, 1, &copy);
-        copy.bufferOffset = bgB + bgB + outB;
-        copy.imageExtent = {W / 2, H / 2, 1};
-        vkCmdCopyImageToBuffer(cmd, wI.i, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, down.b, 1, &copy);
     });
-    std::vector<uint16_t> h16(size_t(bgB + bgB + outB + wB) / 2);
+    std::vector<uint16_t> h16(size_t(bgB + bgB + outB) / 2);
     vktest::ck(vkMapMemory(c.dev, down.m, 0, VK_WHOLE_SIZE, 0, &mapped), "map down");
-    std::memcpy(h16.data(), mapped, bgB + bgB + outB + wB);
+    std::memcpy(h16.data(), mapped, bgB + bgB + outB);
     vkUnmapMemory(c.dev, down.m);
     exec.reset();
     vktest::delBuf(c.dev, up);
@@ -215,11 +201,9 @@ Result run(Gpu& gpu, const std::vector<uint16_t>& raw, const std::vector<uint16_
     r.bg.resize(size_t(n) * 2);
     r.fit.resize(size_t(n));
     r.out.resize(size_t(n) * 4);
-    r.motion.resize(size_t(n) / 4);
     for (size_t i = 0; i < size_t(n) * 2; ++i) r.bg[i] = fromHalf(h16[i]);
     for (size_t i = 0; i < size_t(n); ++i) r.fit[i] = fromHalf(z0[i * 4 + 1]) + fromHalf(h16[size_t(n) * 2 + i * 2]);   // op 1 stores the change
     for (size_t i = 0; i < size_t(n) * 4; ++i) r.out[i] = fromHalf(h16[size_t(n) * 4 + i]);
-    for (size_t i = 0; i < size_t(n) / 4; ++i) r.motion[i] = fromHalf(h16[size_t(n) * 8 + i]);
     return r;
 }
 }  // namespace
@@ -290,12 +274,7 @@ int main() {
             }
         constexpr uint32_t kNanX = 20, kNanY = 70;   // a non-finite companion sum
         acc[(size_t(kNanY) * W + kNanX) * 4] = 0x7e00u;
-        // Companion: the base mosaic, except a 16 x 16 patch (columns 72..87, rows 8..23, in the flat area) that changed
-        // (something moved in): +0.15.
-        std::vector<uint16_t> companion = raw;
-        for (uint32_t y = 8; y < 24; ++y)
-            for (uint32_t x = 72; x < 88; ++x) companion[size_t(y) * W + x] = uint16_t(raw[size_t(y) * W + x] + std::lround(0.15f * (kWhite - kBlack)));
-        const Result r = run(gpu, raw, acc, acc2, z0h, companion);
+        const Result r = run(gpu, raw, acc, acc2, z0h);
         // 1) base green plane and its 3 x 3 variance
         float bgErr = 0, varErr = 0, varGot = 0, varRef = 0;
         uint32_t varAt[2] = {0, 0};
@@ -347,17 +326,7 @@ int main() {
                 chroma = std::max(chroma, std::fabs((o[2] * kWb[2] - o[1]) - (a[2] * kWb[2] - a[1])));
                 greenErr = std::max(greenErr, std::fabs(o[1] - r.fit[i]));
             }
-        // 7) motion weight: 1 on matching cells (away from the patch by 2 px), 0 inside the patch
-        float staticMin = 1.0f, movedMax = 0.0f;
-        for (uint32_t cy = 1; cy < H / 2 - 1; ++cy)
-            for (uint32_t cx = 1; cx < W / 2 - 1; ++cx) {
-                const float wgt = r.motion[size_t(cy) * (W / 2) + cx];
-                const bool inside = cx >= 37 && cx < 43 && cy >= 5 && cy < 11, near = cx >= 34 && cx < 46 && cy >= 2 && cy < 14;
-                if (inside) movedMax = std::max(movedMax, wgt);
-                else if (!near) staticMin = std::min(staticMin, wgt);
-            }
-        std::printf("motion weight: static min %.2f, moved patch max %.2f\n", staticMin, movedMax);
-        // 8) exact stencil: the merge is the truth (diagonal stripes, period 3.7 px), 6 companions at random sub-pixel offsets
+        // 7) exact stencil: the merge is the truth (diagonal stripes, period 3.7 px), 6 companions at random sub-pixel offsets
         // sample it exactly; sums as rx_accumulate keeps them. Nothing may change, and no checkerboard may appear.
         // Companion sums (rx_accumulate's, for a grey scene) of 6 green-sampling frames at random sub-pixel offsets, for the truth t2 and
         // its base mosaic raw2.
@@ -429,7 +398,7 @@ int main() {
                 }
             std::vector<uint16_t> a1, a2;
             sumsFor(t2, raw2, a1, a2);
-            const Result r2 = run(gpu, raw2, a1, a2, z2, raw2);
+            const Result r2 = run(gpu, raw2, a1, a2, z2);
             double chk = 0;
             int nchk = 0;
             for (uint32_t y = 4; y < H - 4; ++y)
@@ -442,7 +411,7 @@ int main() {
                 }
             checker = float(std::fabs(chk / nchk));
         }
-        // 9) bright and steep edges: the merge is the truth blurred by [1 2 1] / 4, companions sample the sharp truth, so op 1 wants a
+        // 8) bright and steep edges: the merge is the truth blurred by [1 2 1] / 4, companions sample the sharp truth, so op 1 wants a
         // large step at each edge. Columns 0..39: a clipped plateau (1.0) falling to 0.08 at x = 20; 40..79: 0.5 falling to 0.01
         // (50:1) at x = 60; 80..127: 0.5 falling to 0.2 (a moderate edge) at x = 104.
         float clipChange = 0, steepWorst = 0, steepReach = 0, controlChange = 0;
@@ -464,7 +433,7 @@ int main() {
                 }
             std::vector<uint16_t> a1, a2;
             sumsFor(t3, raw3, a1, a2);
-            const Result r3 = run(gpu, raw3, a1, a2, z3, raw3);
+            const Result r3 = run(gpu, raw3, a1, a2, z3);
             for (uint32_t y = 8; y < H - 8; ++y) {
                 for (uint32_t x = 16; x <= 20; ++x) {   // within 2 px of the clipped plateau (z0 = 1 up to x = 18): the step is faded out
                     const size_t i = size_t(y) * W + x;
@@ -502,8 +471,6 @@ int main() {
         if (!nanKept) throw std::runtime_error("a non-finite sum reaches the output");
         if (!(chroma < 2e-3f)) throw std::runtime_error("colour differences change");
         if (!(greenErr < 1e-3f)) throw std::runtime_error("the output green is not the fitted green");
-        if (!(staticMin > 0.99f)) throw std::runtime_error("a matching companion is down-weighted");
-        if (!(movedMax == 0.0f)) throw std::runtime_error("a moved patch is not rejected");
         if (!(consistentChange < 2e-3f)) throw std::runtime_error("companions that agree with the merge change it");
         if (!(checker < 1e-4f)) throw std::runtime_error("the fit leaves a checkerboard");
         if (!(clipChange < 1e-3f)) throw std::runtime_error("the step is not faded out next to a clipped plateau");

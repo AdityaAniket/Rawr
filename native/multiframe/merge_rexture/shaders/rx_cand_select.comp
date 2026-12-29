@@ -11,8 +11,13 @@
 #include "rx_common.glsl"
 
 layout(local_size_x = 8, local_size_y = 8) in;   // each thread handles 4 pixels of the 16 x 16 tile
+#ifdef RX_LEAN   // production: the fp16 pyramid, the moving frame filtered by the sampler (clamp to edge)
+layout(set = 0, binding = 0, r16f) readonly uniform image2D refI;
+layout(set = 0, binding = 1) uniform sampler2D movS;
+#else
 layout(set = 0, binding = 0, r32f) readonly uniform image2D refI;
 layout(set = 0, binding = 1, r32f) readonly uniform image2D movI;
+#endif
 layout(set = 0, binding = 2, rg32f) readonly uniform image2D coarseI;
 layout(set = 0, binding = 3, rg32f) writeonly uniform image2D flowI;
 #ifdef RX_LEAN
@@ -28,6 +33,9 @@ layout(push_constant) uniform P {
                      // a candidate one period off on repeating texture cannot win by sub-pixel phase; 0: the reference's integer shifts
 } p;
 
+#ifdef RX_LEAN
+float movBilinear(vec2 pos, ivec2 movMax) { return textureLod(movS, (pos + 0.5) / vec2(movMax + 1), 0.0).x; }
+#else
 float movBilinear(vec2 pos, ivec2 movMax) {   // clamped sampling, as the integer path
     const vec2 b = floor(pos), f = pos - b;
     const ivec2 i0 = ivec2(b);
@@ -35,6 +43,7 @@ float movBilinear(vec2 pos, ivec2 movMax) {   // clamped sampling, as the intege
     const float d = imageLoad(movI, clamp(i0 + ivec2(0, 1), ivec2(0), movMax)).x, e = imageLoad(movI, clamp(i0 + ivec2(1, 1), ivec2(0), movMax)).x;
     return mix(mix(a, c, f.x), mix(d, e, f.x), f.y);
 }
+#endif
 
 #ifdef RX_LEAN   // production: candidates at their exact shifts, no float-float tie re-sum
 #define EXACT_ON false
@@ -78,7 +87,11 @@ void main() {
     const ivec2 l = ivec2(gl_LocalInvocationID.xy);
     const int tid = l.y * 8 + l.x;
     const ivec2 cs = imageSize(coarseI);
+#ifdef RX_LEAN
+    const ivec2 movMax = textureSize(movS, 0) - 1;
+#else
     const ivec2 movMax = imageSize(movI) - 1;
+#endif
 
     int nx, ox, ny, oy;
     axisIndices(t.x, cs.x, nx, ox);
@@ -126,8 +139,12 @@ void main() {
             float refv = imageLoad(refI, q).x;
             meanSum += refv;
             [[unroll]] for (int k = 0; k < 4; ++k)
+#ifdef RX_LEAN
+                cost32[k] += abs(refv - movBilinear(vec2(q) + c[k] * p.scale, movMax));
+#else
                 cost32[k] += abs(refv - (FRAC_ON ? movBilinear(vec2(q) + c[k] * p.scale, movMax)
                                                          : imageLoad(movI, clamp(q + shift[k], ivec2(0), movMax)).x));
+#endif
         }
     sCost[tid] = cost32;
     sMean[tid] = meanSum;
@@ -158,6 +175,7 @@ void main() {
         }
         barrier();
     }
+#ifndef RX_LEAN
     if (EXACT_ON && sAmb != 0u) {
         float hi[4] = float[4](0.0, 0.0, 0.0, 0.0), lo[4] = float[4](0.0, 0.0, 0.0, 0.0);
         for (int j = 0; j < 2; ++j)
@@ -187,6 +205,7 @@ void main() {
             barrier();
         }
     }
+#endif
     if (tid == 0) {
         int sel = 0;
         float cBil;

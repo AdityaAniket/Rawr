@@ -49,10 +49,6 @@ class RextureRecorder final {
     // minimum + support / cover update.
     void recordRobustness(VkCommandBuffer, bool debug, std::uint32_t slot, float gain, bool allowShadow,
                           bool shortFrame = false) const;
-    // A companion's detail fit motion weight (rx_fit op 3), after its robustness, same slot; nothing when the fit is off.
-    void recordFitMotion(VkCommandBuffer, VkImageView rawU16, const MultiframeFrameParameters& f, float gain,
-                         std::uint32_t slot = 0) const;
-
     // Adds the aligned companion to the running per-pixel sums (after recordRobustness), scaled by gain (as in
     // recordPrepare); a companion exposed longer than the base (gain < 1) leaves its clipped samples out.
     void recordAccumulate(VkCommandBuffer, VkImageView rawU16, const MultiframeFrameParameters&, bool debug,
@@ -121,10 +117,9 @@ class RextureRecorder final {
     rawr::raw_merge_rexture_gpu::Config config_;
     void recordPyramid(VkCommandBuffer, bool base) const;
     void recordMovingRestore(VkCommandBuffer, VkImageView rawU16, const MultiframeFrameParameters& f) const;
-    // Detail fit (rx_fit.comp, config.detailRestore): op 0 base green plane, 1 fitted green (after the final pass), 2 its detail
-    // added to the output (after the grain pass), 3 a companion's motion weight.
-    void recordFit(VkCommandBuffer, std::int32_t op, VkImageView rawU16, const MultiframeFrameParameters& f, float gain = 1.0f,
-                   std::uint32_t slot = 0) const;
+    // Detail fit (rx_fit.comp, config.detailRestore): op 0 base green plane, 1 fitted green (after the final pass), 2
+    // its detail added to the output (after the grain pass).
+    void recordFit(VkCommandBuffer, std::int32_t op, VkImageView rawU16, const MultiframeFrameParameters& f) const;
     // input: a RAW16-style image holding rows [inY0, inY0 + inRows); merged = it is rx_mcfa (its own black / white levels).
     void recordRcd(VkCommandBuffer, VkImageView input, const MultiframeFrameParameters&, std::int32_t y0, std::int32_t rows,
                    bool gate, bool exportAndBound, std::int32_t inY0, std::int32_t inRows, bool merged) const;

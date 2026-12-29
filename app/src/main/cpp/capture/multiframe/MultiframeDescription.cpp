@@ -213,8 +213,9 @@ std::string formatMultiframeTimings(const MultiframeStageTimings& stages, Multif
     else
         out << "  - CPU alignment: off\n";
     out << "- Merge: " << ms1(stages.mergeTotalMs()) << " ms\n"
-        << "  - Noise estimate: " << ms1(stages.noiseMs) << " ms\n"
-        << "  - Reference stats: " << ms1(stages.refStatsMs) << " ms\n"
+        << "  - Noise estimate: " << ms1(stages.noiseMs) << " ms\n";
+    if (stages.hotPixelMs > 0.0) out << "  - Hot pixel detect: " << ms1(stages.hotPixelMs) << " ms (wall time)\n";
+    out << "  - Reference stats: " << ms1(stages.refStatsMs) << " ms\n"
         << "  - Kernel stats: " << ms1(stages.kernelMs) << " ms\n"
         << "  - Robustness: " << ms1(stages.robustnessMs) << " ms\n"
         << "  - Accumulation: " << ms1(stages.accumMs) << " ms\n"

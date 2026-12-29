@@ -1,0 +1,173 @@
+#version 450
+// Hot pixel removal, step 2: lists the defective pixels of the burst's mean frame (given as the per-pixel sum of N
+// frames). Hot pixels keep their place while the scene moves with the hand, so the mean shows them with little noise.
+// The union of four rules; "steps" are 10-bit codes above black, "same colour" the eight neighbours two pixels away.
+//  1. Lone outlier: rises above every same-colour neighbour by more than 5 steps and by twice their spread, and at most
+//     one touching pixel rises with it.
+//  2. Dark surround (after Paulo Goncalves): above 6 steps, with every same-colour and touching pixel below a third of
+//     it; one touching partner up to the same value is allowed and is defective too.
+//  3. Small group: an island of 3 or 4 touching pixels that rise together out of their surround. A blurred light lights
+//     more pixels than that and is left alone.
+//  4. Dim dot: in dark surroundings (same-colour median below 8 steps), a lone pixel only a step or so above them, which
+//     still shows once a dark shot is brightened. It must rise more than 0.8 steps on red and blue or 1.5 on green,
+//     and more when the noise left in the mean (from the noise model) is larger.
+// Rules 2 and 3 compare whole numbers, so a value exactly on a threshold decides the same way on every GPU.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0) readonly buffer Sum { uint s[]; };
+layout(set = 0, binding = 1) buffer List { uint count; uint site[]; };
+layout(push_constant) uniform P { vec4 black; int w, h, frames, row0; float white; int capacity; float alpha, beta; int green; } p;
+
+float scale;
+float blackAt(ivec2 n) { return p.black[(n.y & 1) * 2 + (n.x & 1)]; }
+int iblackAt(ivec2 n) { return int(blackAt(n) + 0.5); }
+int total(ivec2 n) { return int(s[n.y * p.w + n.x]); }
+float raw(ivec2 n) { return float(s[n.y * p.w + n.x]) / float(p.frames); }
+float at(ivec2 n) { return (raw(n) - blackAt(n)) * scale; }
+int meanCode(ivec2 n) { return (2 * total(n) + p.frames) / (2 * p.frames); }   // rounded half up
+void append(ivec2 q) {
+    uint i = atomicAdd(count, 1u);
+    if (i < uint(p.capacity)) site[i] = uint(q.y * p.w + q.x);
+}
+
+vec4 sort4(vec4 v) {
+    vec2 lo = min(v.xz, v.yw), hi = max(v.xz, v.yw);
+    float a = min(lo.x, lo.y), b = max(lo.x, lo.y), c = min(hi.x, hi.y), d = max(hi.x, hi.y);
+    return vec4(a, min(b, c), max(b, c), d);
+}
+ivec4 sort4(ivec4 v) {
+    ivec2 lo = min(v.xz, v.yw), hi = max(v.xz, v.yw);
+    int a = min(lo.x, lo.y), b = max(lo.x, lo.y), c = min(hi.x, hi.y), d = max(hi.x, hi.y);
+    return ivec4(a, min(b, c), max(b, c), d);
+}
+// 4th + 5th smallest of the eight, from the two sorted halves.
+float middleSum(vec4 A, vec4 B) {
+    float m4 = min(min(max(A.x, B.z), max(A.y, B.y)), min(max(A.z, B.x), min(A.w, B.w)));
+    float m5 = max(max(A.x, B.x), max(min(A.y, B.w), max(min(A.z, B.z), min(A.w, B.y))));
+    return m4 + m5;
+}
+int middleSum(ivec4 A, ivec4 B) {
+    int m4 = min(min(max(A.x, B.z), max(A.y, B.y)), min(max(A.z, B.x), min(A.w, B.w)));
+    int m5 = max(max(A.x, B.x), max(min(A.y, B.w), max(min(A.z, B.z), min(A.w, B.y))));
+    return m4 + m5;
+}
+float median8(ivec2 c) {
+    vec4 A = sort4(vec4(at(c + ivec2(-2, -2)), at(c + ivec2(0, -2)), at(c + ivec2(2, -2)), at(c + ivec2(-2, 0))));
+    vec4 B = sort4(vec4(at(c + ivec2(2, 0)), at(c + ivec2(-2, 2)), at(c + ivec2(0, 2)), at(c + ivec2(2, 2))));
+    return 0.5 * middleSum(A, B);
+}
+int rise2(ivec2 c) {   // twice the rise over the same-colour median, in sum units
+    ivec4 A = sort4(ivec4(total(c + ivec2(-2, -2)), total(c + ivec2(0, -2)), total(c + ivec2(2, -2)), total(c + ivec2(-2, 0))));
+    ivec4 B = sort4(ivec4(total(c + ivec2(2, 0)), total(c + ivec2(-2, 2)), total(c + ivec2(0, 2)), total(c + ivec2(2, 2))));
+    return 2 * total(c) - middleSum(A, B);
+}
+
+void island(ivec2 q) {
+    if (q.x < 8 || q.y < 8 || q.x >= p.w - 8 || q.y >= p.h - 8) return;
+    float step1 = (p.white - p.black.x) / 959.0 * float(p.frames);       // one step, in sum units
+    int S = total(q), five = int(floor(5.0 * step1));
+    if (S - p.frames * iblackAt(q) <= five) return;
+    int m1 = -2147483647, m2 = -2147483647, low = 2147483647;
+    for (int dy = -2; dy <= 2; dy += 2)
+        for (int dx = -2; dx <= 2; dx += 2) {
+            if (dx == 0 && dy == 0) continue;
+            int u = total(q + ivec2(dx, dy));
+            if (u > m1) { m2 = m1; m1 = u; } else if (u > m2) m2 = u;
+            low = min(low, u);
+            if (m2 != -2147483647 && S - m2 <= five) return;
+        }
+    int e = S - m2;
+    if (!(e > five && e > 2 * (m2 - low))) return;
+    int least2 = int(floor(2.0 * step1));
+    ivec2 isl[5]; isl[0] = q; int n = 1;
+    for (int k = 0; k < n; ++k) {
+        ivec2 m = isl[k];
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) {
+                if (dx == 0 && dy == 0) continue;
+                ivec2 t = m + ivec2(dx, dy);
+                bool seen = false;
+                for (int j = 0; j < n; ++j) seen = seen || isl[j] == t;
+                if (seen) continue;
+                int x2 = rise2(t);
+                if (x2 <= least2 || 10 * x2 <= e) continue;
+                if (n == 4) return;          // a fifth pixel: too big to be a defect group
+                isl[n++] = t;
+            }
+    }
+    if (n < 3) return;
+    for (int k = 0; k < n; ++k) append(isl[k]);
+}
+
+void dim(ivec2 q) {
+    if (q.x < 4 || q.y < 4 || q.x >= p.w - 4 || q.y >= p.h - 4) return;
+    float med = median8(q), e = at(q) - med;
+    if (med >= 8.0 || e <= 0.8) return;
+    float noise = 959.0 * sqrt(max(p.alpha * med / 959.0, 0.0) + p.beta) / sqrt(float(p.frames));   // of the mean, in steps
+    bool isGreen = ((q.x + q.y) & 1) == p.green;
+    if (e <= (isGreen ? max(1.5, 9.0 * noise) : max(0.8, 5.0 * noise))) return;
+    int high = 0;   // one same-colour neighbour may be half as high; more means grain or texture
+    for (int dy = -2; dy <= 2; dy += 2)
+        for (int dx = -2; dx <= 2; dx += 2) {
+            if (dx == 0 && dy == 0) continue;
+            if (at(q + ivec2(dx, dy)) - med >= 0.5 * e && ++high > 1) return;
+        }
+    int rises = 0;  // and at most one touching pixel rises with it
+    for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx) {
+            if (dx == 0 && dy == 0) continue;
+            ivec2 t = q + ivec2(dx, dy);
+            if (at(t) - median8(t) > 0.35 * e && ++rises > 1) return;
+        }
+    append(q);
+}
+
+void main() {
+    ivec2 q = ivec2(int(gl_GlobalInvocationID.x), int(gl_GlobalInvocationID.y) + p.row0);
+    if (q.x < 2 || q.y < 2 || q.x >= p.w - 2 || q.y >= p.h - 2) return;
+    scale = 959.0 / (p.white - p.black.x);
+    dim(q);
+    float v = at(q);
+    if (v <= 5.0) return;
+    island(q);
+    // Rule 2 in whole numbers: codes above black, times 959, against thresholds in units of the black-to-white span.
+    int span = int(p.white - p.black.x + 0.5);
+    int tv = (meanCode(q) - iblackAt(q)) * 959;
+    bool mine = q.x >= 4 && q.y >= 4 && q.x < p.w - 4 && q.y < p.h - 4, other = tv > 6 * span;
+    int floorLevel = 2 * span;
+    float top = -1e9, low = 1e9;
+    for (int dy = -2; dy <= 2; dy += 2)
+        for (int dx = -2; dx <= 2; dx += 2) {
+            if (dx == 0 && dy == 0) continue;
+            ivec2 n = q + ivec2(dx, dy);
+            if (mine) { float u = at(n); top = max(top, u); low = min(low, u); if (!(v - u > 5.0)) mine = false; }
+            if (other && !(3 * max((meanCode(n) - iblackAt(n)) * 959, floorLevel) < tv)) other = false;
+            if (!mine && !other) return;
+        }
+    if (mine) {
+        float e = v - top;
+        if (e > 5.0 && e > 2.0 * (top - low)) {
+            int rises = 0;
+            for (int dy = -1; dy <= 1 && rises <= 1; ++dy)
+                for (int dx = -1; dx <= 1 && rises <= 1; ++dx) {
+                    if (dx == 0 && dy == 0) continue;
+                    ivec2 t = q + ivec2(dx, dy);
+                    if (at(t) - median8(t) > 0.25 * e) ++rises;
+                }
+            if (rises <= 1) append(q);
+        }
+    }
+    if (other) {
+        int partners = 0; ivec2 partner = q;
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) {
+                if (dx == 0 && dy == 0) continue;
+                ivec2 n = q + ivec2(dx, dy);
+                int u = max((meanCode(n) - iblackAt(n)) * 959, floorLevel);
+                if (3 * u < tv) continue;
+                if (u <= tv && partners == 0) { partners = 1; partner = n; continue; }
+                return;
+            }
+        append(q);
+        if (partners != 0) append(partner);
+    }
+}
