@@ -50,7 +50,8 @@ class MonitorRecorder final {
                              const std::array<float, 3>& channelCeilings = {},
                              const std::array<float, 4>& focus = {},
                              const std::array<float, 4>& sample = {}, float inputScale = 1.0f,
-                             const std::array<float, 4>& window = {}) const;
+                             const std::array<float, 4>& window = {},
+                             const std::array<float, 3>& sampleGains = {1.0f, 1.0f, 1.0f}) const;
     void present(const MonitorFrame& frame, uint32_t cropX = 0, uint32_t cropY = 0, uint32_t cropW = 0,
                  uint32_t cropH = 0) const;
     void recordVideoScopes(VkCommandBuffer command, uint32_t frameSlot, VkImageView monitorView, VkImage monitorImage,

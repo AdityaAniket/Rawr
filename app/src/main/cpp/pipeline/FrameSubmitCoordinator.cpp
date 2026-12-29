@@ -1314,7 +1314,7 @@ void FrameSubmitCoordinator::submitSplitVideoAndMonitor(const SubmitParams& para
                     live ? params.wb : delayed->wb,
                     toCrop(diagnosticsPort_.sceneMeteringSpot()), diagnosticsPort_.sceneMeteringWeighting(),
                     toCrop(diagnosticsPort_.sceneMeteringFocus()), toCrop(diagnosticsPort_.sceneWbSample()),
-                    lofic.headroom);
+                    lofic.headroom, /*window=*/{}, /*balanced=*/false);
             };
         }
         // Rawr 17U fork, mikebilly (Dec 14): auto exposure meters the live frame, not the delayed one the ring hands
@@ -1978,7 +1978,6 @@ void FrameSubmitCoordinator::meterFirstFrame(const SubmitParams& params, AImage*
     in.black = params.black;
     in.white = params.white;
     in.wb = params.wb;
-    in.beforeWb = video && videoOutput_;
     const auto cameraToAp1 = RawDevelopRecorder::composeCameraToAp1(params.sensorToSrgb);
     constexpr std::array<float, 3> ap1Luma{0.2722287168f, 0.6740817658f, 0.0536895174f};  // as recordSceneExposure
     for (size_t c = 0; c < 3; ++c)

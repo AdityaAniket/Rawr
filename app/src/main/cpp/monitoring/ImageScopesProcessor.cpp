@@ -270,7 +270,8 @@ void ImageScopesProcessor::recordSceneExposure(VkCommandBuffer command, uint32_t
                                                const std::array<float, 3>& channelCeilings,
                                                const std::array<float, 4>& focus,
                                                const std::array<float, 4>& sample, float inputScale,
-        const std::array<float, 4>& window) {
+                                               const std::array<float, 4>& window,
+                                               const std::array<float, 3>& sampleGains) {
     if (!backend_ || frameSlot >= rawrcam::imaging::kRealtimeFramesInFlight || linearView == VK_NULL_HANDLE) return;
     auto& rb = sceneStatsReadback_[frameSlot];
     rb.recorded = false;
@@ -283,6 +284,7 @@ void ImageScopesProcessor::recordSceneExposure(VkCommandBuffer command, uint32_t
     const bool wbSampleActive = sample[2] > sample[0] && sample[3] > sample[1];
     const float gpuScale = (rawScale > 1.0f && wbSampleActive) ? std::max(1.0f, rawScale / 16.0f) : 1.0f;
     sceneMeterScale_[frameSlot] = rawScale > 1.0f ? (rawScale / gpuScale) : 1.0f;
+    sceneSampleGains_[frameSlot] = sampleGains;
     image_scopes::SceneExposureStatsRecordInfo info{};
     info.commandBuffer = command;
     info.input = {linearView, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_GENERAL, width, height};
@@ -337,6 +339,10 @@ std::optional<SceneExposureStats> ImageScopesProcessor::consumeSceneExposure(uin
     SceneExposureStats out{};
     if (!readReadback(sceneStatsReadback_[frameSlot], &out, sizeof(out))) return std::nullopt;
     if (out.sampleCount == 0) return std::nullopt;
+    // The WB sampler's sums are handed on white-balanced whatever picture was metered.
+    for (size_t c = 0; c < 3; ++c)
+        out.wbSampleSum[c] = static_cast<uint32_t>(
+            std::min(double(out.wbSampleSum[c]) * sceneSampleGains_[frameSlot][c] + 0.5, double(UINT32_MAX)));
     return out;
 }
 
