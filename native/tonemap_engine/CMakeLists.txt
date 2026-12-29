@@ -39,6 +39,8 @@ set(TONEMAP_LOOK_SOURCES
     src/tonemappers/ProfileCurve.cpp
     src/tonemappers/ScreenFit.cpp
     src/tonemappers/Sigmoid.cpp)
+# The look tables are baked on the CPU (65^3 nodes): more than 2x slower at -O0, so device Debug builds optimize them too.
+set_source_files_properties(${TONEMAP_LOOK_SOURCES} PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
 
 add_library(tonemap_math INTERFACE)
 target_include_directories(tonemap_math INTERFACE

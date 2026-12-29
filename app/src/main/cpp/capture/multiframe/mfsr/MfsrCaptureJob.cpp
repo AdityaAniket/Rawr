@@ -586,6 +586,9 @@ void MfsrCaptureJob::runStages(Published& published) {
     std::optional<develop::demosaic::rcd::RcdStillProcessor> mergedRcdSlot;
     std::future<double> demosaicPrewarm;  // its wall time, or < 0 when it failed (the demosaic then builds as before)
     double demosaicPrewarmMs = -1.0;
+    // The render engine builds beside the merge in the same way: a lens switch, a return to the app or a new look drops it,
+    // and rebuilding it (the look's tables, pipelines, a full-size image) costs ~200 ms after the merge.
+    std::future<void> renderPrewarm;
     const auto joinDemosaicPrewarm = [&] {
         if (!demosaicPrewarm.valid()) return;
         demosaicPrewarmMs = demosaicPrewarm.get();
@@ -866,6 +869,27 @@ void MfsrCaptureJob::runStages(Published& published) {
             quadBaseView = {};
             quadBaseUpload.reset();
         };
+        if (jpegRequested && ctx.persistentEngine)
+            try {
+                RenderedStillContext early{};
+                if (job->referenceMetadata.cameraContext)
+                    early.dcpProfile = job->referenceMetadata.cameraContext->dcpProfile;
+                early.width = ctx.rawWidth;
+                early.height = ctx.rawHeight;
+                develop::applyDevelopSettings(early, mergedJpeg.develop);
+                // The full-size image only at 12 MP-class sizes, as for the demosaicers below.
+                const bool frameSized = std::uint64_t(ctx.rawWidth) * ctx.rawHeight <= kDemosaicPrewarmWorkspacePixels;
+                renderPrewarm = std::async(std::launch::async, [&ctx, early = std::move(early), frameSized] {
+                    try {
+                        const double ms = ctx.renderedStill.prewarm(ctx.vulkan, ctx.queue0Mutex, early, frameSized);
+                        LOGI("MULTIFRAME_RENDER_PREWARM ms=%.1f frameSized=%d", ms, frameSized ? 1 : 0);
+                    } catch (const std::exception& e) {
+                        LOGE("MULTIFRAME_RENDER_PREWARM_FAILED %s", e.what());  // the render builds its engine as before
+                    }
+                });
+            } catch (const std::exception& e) {
+                LOGE("MULTIFRAME_RENDER_PREWARM_SKIPPED %s", e.what());
+            }
         if (stripMode) {
             // Each window: its rows of every frame from the journal, merged and
             // projected like a whole burst, then crossfaded into the full CFA.
@@ -1403,6 +1427,7 @@ void MfsrCaptureJob::runStages(Published& published) {
             // has no merged-CFA entry point and falls back to RCD+VNG4.
             // (Possibly configured and prewarmed during the merge; destroyed at the end of this block as before.)
             joinDemosaicPrewarm();  // the build never runs beside the demosaic itself
+            if (renderPrewarm.valid()) renderPrewarm.get();
             if (mergeResult && (mergeResult->outputExtent.width != ctx.rawWidth ||
                                 mergeResult->outputExtent.height != ctx.rawHeight)) {
                 // Prewarmed for the raw size; a merge at another size configures its own demosaicer.

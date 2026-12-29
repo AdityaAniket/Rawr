@@ -51,6 +51,12 @@ class StillImageRenderer final {
                // chain on the multiframe queue so preview submits on queue0 no
                // longer wait behind the whole still render in one FIFO.
                VkQueue queueOverride = VK_NULL_HANDLE, std::mutex* queueSubmitMutexOverride = nullptr);
+    // Builds the engines the coming start() needs, so that it finds them ready: call it on another thread while the merge
+    // runs, and let it finish before start(). Only the render's sizes, look, FCC and defringe settings are read.
+    // frameSized: also the post-demosaic stage, which holds a full-size image. Needs engine persistence. Returns the
+    // wall time, or < 0 when it did nothing.
+    double prewarm(const rawrcam::vulkan::VulkanContext& context, std::mutex& queueSubmitMutex,
+                   const RenderedStillContext& rendered, bool frameSized);
     std::optional<RenderedStillCompletion> pollCompletion();
     [[nodiscard]] bool busy() const noexcept;
     [[nodiscard]] const void* pixelData() const noexcept { return resources_.outputView().pixels; }

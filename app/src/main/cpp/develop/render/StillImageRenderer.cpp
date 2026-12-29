@@ -60,6 +60,21 @@ bool StillImageRenderer::start(const rawrcam::vulkan::VulkanContext& context, st
     return true;
 }
 
+double StillImageRenderer::prewarm(const rawrcam::vulkan::VulkanContext& context, std::mutex& queueSubmitMutex,
+                                   const RenderedStillContext& rendered, bool frameSized) {
+    if (!context.device() || !context.physicalDevice() || !resources_.enginePersistenceEnabled()) return -1.0;
+    {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        if (busy_ || completion_ || resources_.holdsOutput()) return -1.0;
+    }
+    joinWorker();
+    resources_.bind({context.physicalDevice(), context.device(), context.queue(), context.queueFamily(), &queueSubmitMutex});
+    if (frameSized) return resources_.prepareEngines(rendered);
+    const auto begin = std::chrono::steady_clock::now();
+    resources_.prepareTone(rendered);
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
+}
+
 std::optional<RenderedStillCompletion> StillImageRenderer::pollCompletion() {
     std::optional<RenderedStillCompletion> out;
     {

@@ -32,7 +32,11 @@ class RenderResources final {
     void releasePixels() noexcept;
     void reset() noexcept;
     void bind(const RenderDeviceContext& context) noexcept;
+    // Builds the engines `rendered` needs, or keeps the ones that match. Returns the wall time.
     double prepareEngines(const RenderedStillContext& rendered);
+    // prepareEngines' tone engine alone (the look's tables and pipelines, a few MB whatever the frame size). True when
+    // it was already there.
+    bool prepareTone(const RenderedStillContext& rendered);
     void setAssetManager(AAssetManager* assets) noexcept { assetManager_.store(assets); }
     void setEnginePersistenceEnabled(bool value) noexcept { enginePersistenceEnabled_.store(value); }
     [[nodiscard]] bool enginePersistenceEnabled() const noexcept { return enginePersistenceEnabled_.load(); }
