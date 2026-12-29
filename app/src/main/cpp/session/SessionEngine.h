@@ -507,6 +507,12 @@ class SessionEngine {
     uint32_t framesSinceFocusLook();
     uint32_t prepareLongExposureBurst(uint32_t maxFrames, int64_t exposureTimeNs);
     uint32_t prepareFlashBurst(uint32_t maxFrames);
+    uint32_t collectMultiframeBurst(uint32_t maxFrames, uint32_t longFrames, bool bracket, bool quadMerge);
+    void applyMultiframeSwitchLocked();
+    // The multiframe switch as last asked for. A press still collecting or holding its frames keeps the ring, so
+    // switching off waits for it.
+    bool multiframeWanted_ = false;
+    bool multiframePressInFlight_ = false;
     uint32_t adoptCollectedBurst(const std::shared_ptr<rawrcam::capture::multiframe::BracketCollector>& collector,
                                  std::chrono::steady_clock::time_point deadline, const char* label,
                                  std::chrono::milliseconds idle = std::chrono::milliseconds(0));

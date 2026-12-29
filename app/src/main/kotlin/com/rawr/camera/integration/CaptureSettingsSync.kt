@@ -188,7 +188,10 @@ internal class CaptureSettingsSync(
         }
         syncSetting({ it.effectiveVideoBitDepth() }) { prewarmVideo() }
         syncSetting({ it.experimentalZeroCopyEnabled }) { previewCoordinator.setExperimentalZeroCopy(it) }
-        syncSetting({ it.experimentalMultiframeEnabled }) { previewCoordinator.setExperimentalMultiframeEnabled(it) }
+        // Video takes no burst, and the multiframe frame ring costs hundreds of MB and a RAW copy every frame.
+        syncSetting({ it.experimentalMultiframeEnabled && !it.isVideo }) {
+            previewCoordinator.setExperimentalMultiframeEnabled(it)
+        }
         syncSetting({
             if (!it.isVideo && it.experimentalMultiframeEnabled &&
                 it.activeMultiframeTuning.mergeAlgorithm == MultiframeMergeAlgorithm.HdrPlusBracketed
