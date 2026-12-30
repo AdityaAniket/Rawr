@@ -37,7 +37,7 @@ struct DngCaptureContext {
     std::string deviceDisplayModel;  // Optional friendly EXIF Model, frozen at capture.
     std::string displayName;
     std::optional<tinydng_gps> gps;
-    // Camera attitude at the shutter press. Not part of the capture journal: a recovered capture has none.
+    // Camera attitude at the shutter press.
     std::optional<rawrcam::metadata::CaptureLevel> level;
     // Auxiliary sensor readings (light, flicker, ToF, pressure) at the shutter press; absent on phones without them.
     std::optional<rawrcam::metadata::CaptureAmbient> ambient;

@@ -226,6 +226,10 @@ rawr_test(ultrahdr_map_fit_test
 rawr_test(raw_image_ring_queue_test
   "${RAWR_ROOT}/tests/native/raw_image_ring_queue_test.cpp"
   "${RAWR_ROOT}/native/zsl_ring/src/RawImageRing.cpp")
+rawr_test(multiframe_frame_ring_test
+  "${RAWR_ROOT}/tests/native/multiframe_frame_ring_test.cpp"
+  "${APP}/capture/multiframe/MultiframeFrameRing.cpp"
+  "${RAWR_ROOT}/native/zsl_ring/src/RawImageRing.cpp")
 rawr_test(dng_capture_test native/dng_capture_test.cpp
   "${APP}/encoding/dng/DngExif.cpp"
   "${APP}/encoding/dng/DngGainMapOpcode.cpp"

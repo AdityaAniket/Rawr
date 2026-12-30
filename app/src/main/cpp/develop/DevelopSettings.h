@@ -53,7 +53,7 @@ struct DevelopSettings {
     // the burst fit / frame count (independent of the single-frame denoise).
     bool multiframeChromaDenoise = false;
     // Rexture only: the JPEG renders from the merged RGB (LSC + clamp) instead of re-mosaicking it and running the
-    // demosaic setting. Not stored in the burst journal: a capture restored from disk uses the standard path.
+    // demosaic setting.
     bool multiframeNativeRgb = false;
     bool lensShadingCorrectionEnabled = false;
     bool highlightReconstructionEnabled = true;

@@ -44,6 +44,8 @@ class RawImageRing final : public std::enable_shared_from_this<RawImageRing> {
     void discardUnsubmitted(RawFrameId frameId) noexcept;
     void markReady(RawFrameId frameId) noexcept;
     std::size_t frameCount() const;
+    // Whether the frame still occupies a slot (in flight, ready or pinned).
+    bool holds(RawFrameId frameId) const;
     std::uint64_t usedBytes() const noexcept { return usedBytes_; }
     class Snapshot final {
        public:
@@ -87,7 +89,6 @@ class RawImageRing final : public std::enable_shared_from_this<RawImageRing> {
     VkPhysicalDevice physical_ = VK_NULL_HANDLE;
     VkDevice device_ = VK_NULL_HANDLE;
     std::uint32_t width_ = 0, height_ = 0;
-    std::size_t maxFrames_ = 0, next_ = 0;
     std::uint64_t usedBytes_ = 0;
     mutable std::mutex mutex_;
     std::vector<Entry> entries_;

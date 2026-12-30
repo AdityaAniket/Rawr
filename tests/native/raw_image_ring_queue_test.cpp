@@ -4,65 +4,8 @@
 #include <iostream>
 #include <stdexcept>
 
-// Fake Vulkan allocations let this test exercise production pin/capacity logic on
-// the host without a GPU. GPU execution/synchronization still needs device testing.
-namespace {
-uintptr_t nextHandle = 1;
-int images = 0, memories = 0, views = 0, allocations = 0;
-int failAllocation = -1;
-int imageCopies = 0, bufferCopies = 0;
-uint32_t lastBufferRowLength = 0, lastBufferExtentW = 0;
-template <class T>
-T handle() {
-    return reinterpret_cast<T>(nextHandle++);
-}
-}  // namespace
-extern "C" {
-VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceMemoryProperties(VkPhysicalDevice, VkPhysicalDeviceMemoryProperties* p) {
-    *p = {};
-    p->memoryTypeCount = 1;
-    p->memoryTypes[0].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-}
-VKAPI_ATTR VkResult VKAPI_CALL vkCreateImage(VkDevice, const VkImageCreateInfo*, const VkAllocationCallbacks*,
-                                             VkImage* p) {
-    *p = handle<VkImage>();
-    ++images;
-    return VK_SUCCESS;
-}
-VKAPI_ATTR void VKAPI_CALL vkGetImageMemoryRequirements(VkDevice, VkImage, VkMemoryRequirements* p) {
-    *p = {};
-    p->size = 1024;
-    p->memoryTypeBits = 1;
-}
-VKAPI_ATTR VkResult VKAPI_CALL vkAllocateMemory(VkDevice, const VkMemoryAllocateInfo*, const VkAllocationCallbacks*,
-                                                VkDeviceMemory* p) {
-    if (++allocations == failAllocation) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
-    *p = handle<VkDeviceMemory>();
-    ++memories;
-    return VK_SUCCESS;
-}
-VKAPI_ATTR VkResult VKAPI_CALL vkBindImageMemory(VkDevice, VkImage, VkDeviceMemory, VkDeviceSize) { return VK_SUCCESS; }
-VKAPI_ATTR VkResult VKAPI_CALL vkCreateImageView(VkDevice, const VkImageViewCreateInfo*, const VkAllocationCallbacks*,
-                                                 VkImageView* p) {
-    *p = handle<VkImageView>();
-    ++views;
-    return VK_SUCCESS;
-}
-VKAPI_ATTR void VKAPI_CALL vkDestroyImage(VkDevice, VkImage, const VkAllocationCallbacks*) { --images; }
-VKAPI_ATTR void VKAPI_CALL vkFreeMemory(VkDevice, VkDeviceMemory, const VkAllocationCallbacks*) { --memories; }
-VKAPI_ATTR void VKAPI_CALL vkDestroyImageView(VkDevice, VkImageView, const VkAllocationCallbacks*) { --views; }
-VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier(VkCommandBuffer, VkPipelineStageFlags, VkPipelineStageFlags,
-                                                VkDependencyFlags, uint32_t, const VkMemoryBarrier*, uint32_t,
-                                                const VkBufferMemoryBarrier*, uint32_t, const VkImageMemoryBarrier*) {}
-VKAPI_ATTR void VKAPI_CALL vkCmdCopyImage(VkCommandBuffer, VkImage, VkImageLayout, VkImage, VkImageLayout, uint32_t,
-                                          const VkImageCopy*) { ++imageCopies; }
-VKAPI_ATTR void VKAPI_CALL vkCmdCopyBufferToImage(VkCommandBuffer, VkBuffer, VkImage, VkImageLayout, uint32_t,
-                                                  const VkBufferImageCopy* regions) {
-    ++bufferCopies;
-    lastBufferRowLength = regions->bufferRowLength;
-    lastBufferExtentW = regions->imageExtent.width;
-}
-}
+#include "fake_ring_vulkan.h"
+
 int main() {
     using rawr::zsl_ring::RawImageRing;
     auto physical = handle<VkPhysicalDevice>();

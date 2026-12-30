@@ -10,7 +10,7 @@ void check(VkResult r, const char* w) {
 }
 }  // namespace
 RawImageRing::RawImageRing(VkPhysicalDevice p, VkDevice d, std::uint32_t w, std::uint32_t h, std::size_t n)
-    : physical_(p), device_(d), width_(w), height_(h), maxFrames_(n) {
+    : physical_(p), device_(d), width_(w), height_(h) {
     if (!p || !d || !w || !h || !n) throw std::invalid_argument("raw image ring: invalid configuration");
     entries_.resize(n);
     try {
@@ -97,26 +97,17 @@ std::optional<RawImageRef> RawImageRing::recordPushWith(VkCommandBuffer c, RawFr
                                                         const std::function<void(VkImage)>& recordCopy) {
     std::lock_guard<std::mutex> l(mutex_);
     if (!c) return std::nullopt;
-    const std::size_t active =
-        std::count_if(entries_.begin(), entries_.end(), [](const Entry& e) { return e.occupied; });
+    // An empty slot, else the oldest frame nobody holds: what stays is then the newest unbroken run of frames.
     std::size_t chosen = entries_.size();
-    if (active < maxFrames_) {
-        for (std::size_t k = 0; k < entries_.size(); ++k) {
-            const std::size_t i = (next_ + k) % entries_.size();
-            if (!entries_[i].occupied) {
-                chosen = i;
-                break;
-            }
+    for (std::size_t i = 0; i < entries_.size(); ++i) {
+        const Entry& entry = entries_[i];
+        if (!entry.occupied) {
+            chosen = i;
+            break;
         }
-    }
-    if (chosen == entries_.size()) {
-        for (std::size_t k = 0; k < entries_.size(); ++k) {
-            const std::size_t i = (next_ + k) % entries_.size();
-            if (entries_[i].pins == 0 && (!entries_[i].occupied || entries_[i].ready)) {
-                chosen = i;
-                break;
-            }
-        }
+        if (entry.pins == 0 && entry.ready &&
+            (chosen == entries_.size() || entry.ref.frameId < entries_[chosen].ref.frameId))
+            chosen = i;
     }
     if (chosen == entries_.size()) {
         // All images are pinned by accepted captures or are still in flight.
@@ -148,7 +139,6 @@ std::optional<RawImageRef> RawImageRing::recordPushWith(VkCommandBuffer c, RawFr
     e.ref = {id, ts, width_, height_};
     e.occupied = true;
     e.ready = false;
-    next_ = (chosen + 1) % entries_.size();
     return e.ref;
 }
 void RawImageRing::discardUnsubmitted(RawFrameId id) noexcept {
@@ -172,6 +162,11 @@ void RawImageRing::markReady(RawFrameId id) noexcept {
 std::size_t RawImageRing::frameCount() const {
     std::lock_guard<std::mutex> l(mutex_);
     return std::count_if(entries_.begin(), entries_.end(), [](const Entry& e) { return e.occupied && e.ready; });
+}
+bool RawImageRing::holds(RawFrameId id) const {
+    std::lock_guard<std::mutex> l(mutex_);
+    return std::any_of(entries_.begin(), entries_.end(),
+                       [id](const Entry& e) { return e.occupied && e.ref.frameId == id; });
 }
 struct RawImageRing::Snapshot::Impl {
     std::shared_ptr<RawImageRing> owner;
