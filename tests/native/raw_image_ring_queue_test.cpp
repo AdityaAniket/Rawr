@@ -87,6 +87,41 @@ int main() {
         assert(ring.frameCount() == 1 && ring.snapshot()->gpuImage(2));
     }
     assert(images == 0 && memories == 0 && views == 0);
+    {
+        // CPU-readable slots: buffer frames go through the store shader, the CPU sees the slot's memory, and frames
+        // arriving as images before anything else move the ring back to device-only slots.
+        fakeLinear = true;
+        const uint32_t code[1] = {};
+        const rawr::zsl_ring::StoreShader store{code, sizeof(code)};
+        {
+            RawImageRing ring(physical, device, 8, 4, 2, store);
+            assert(ring.cpuReadable());
+            const int copiesBefore = bufferCopies;
+            assert(ring.recordPushFromBuffer(command, 1, 1000, handle<VkBuffer>(), 10));
+            assert(dispatches == 1 && bufferCopies == copiesBefore);
+            assert(lastPush[0] == 4 && lastPush[1] == 5);
+            ring.markReady(1);
+            const auto shot = ring.snapshot();
+            assert(shot->gpuImage(1)->cpu == fakeMapped && shot->gpuImage(1)->cpuRowBytes == 64);
+            assert(ring.recordPushFromBuffer(command, 2, 2000, handle<VkBuffer>(), 9));  // odd stride: plain copy
+            assert(dispatches == 1 && bufferCopies == copiesBefore + 1);
+            assert(ring.recordPush(command, 3, 3000, source, VK_IMAGE_LAYOUT_GENERAL) == std::nullopt);  // both held
+            assert(ring.cpuReadable());  // already in use: it stays as it is
+        }
+        assert(images == 0 && memories == 0);
+        {
+            RawImageRing ring(physical, device, 8, 4, 2, store);
+            assert(ring.recordPush(command, 1, 1000, source, VK_IMAGE_LAYOUT_GENERAL));
+            assert(!ring.cpuReadable() && images == 2);
+            ring.markReady(1);
+            assert(!ring.snapshot()->gpuImage(1)->cpu);
+        }
+        assert(images == 0 && memories == 0 && views == 0);
+        fakeLinear = false;
+        RawImageRing plain(physical, device, 8, 4, 2, store);  // no linear support: device-only
+        assert(!plain.cpuReadable());
+    }
+    assert(images == 0 && memories == 0 && views == 0);
     failAllocation = allocations + 2;
     try {
         RawImageRing ring(physical, device, 4, 4, 3);

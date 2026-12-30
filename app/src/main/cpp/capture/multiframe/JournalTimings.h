@@ -10,6 +10,7 @@ struct JournalTimings {
     double readbackMs = 0.0;     // reading the frames off the GPU (0 when they were on the CPU already)
     bool gpuReadback = false;    // frames came from GPU images (the live ring)
     bool cachedReadback = false;  // ... through CPU-cached memory
+    bool mappedRing = false;      // frames read where they lie in the live ring
 };
 
 }  // namespace rawrcam::capture::multiframe

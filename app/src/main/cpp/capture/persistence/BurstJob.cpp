@@ -98,6 +98,35 @@ multiframe::JournalTimings saveBurstFrames(const std::string& path, CaptureJob& 
             static_cast<unsigned long long>(requestId), burst.frames.size(), totalMs, readMs);
         return {true, totalMs, readMs, false, false};
     }
+    // A CPU-readable ring: the frames are read where they lie, with no copy off the GPU.
+    if (!burst.frames.empty() && burst.frames.front().raw.cpu) {
+        double readMs = 0.0;
+        const auto read = [&](size_t i, std::vector<uint8_t>& pixels) {
+            const auto begin = std::chrono::steady_clock::now();
+            const auto& raw = burst.frames[i].raw;
+            const size_t row = size_t(job.frame.width) * 2u;
+            pixels.resize(row * job.frame.height);
+            for (size_t y = 0; y < job.frame.height; ++y)
+                std::memcpy(pixels.data() + y * row, raw.cpu + y * raw.cpuRowBytes, row);
+            readMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
+        };
+        // CPU alignment (trial): the reference first, out of journal order, as below.
+        if (cpuFlow) {
+            std::vector<uint8_t> reference;
+            read(burst.referenceIndex, reference);
+            cpuFlow->offerReference(reference);
+        }
+        saveOverlapped(path, job, [&](size_t i, std::vector<uint8_t>& pixels) {
+            read(i, pixels);
+            if (cpuFlow) cpuFlow->offer(i, pixels);
+        });
+        const double totalMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+        __android_log_print(ANDROID_LOG_INFO, "RawrCamNative",
+            "BURST_SAVE requestId=%llu frames=%zu source=ring_mapped totalMs=%.1f readMs=%.1f",
+            static_cast<unsigned long long>(requestId), burst.frames.size(), totalMs, readMs);
+        return {true, totalMs, readMs, false, false, true};
+    }
     rawr::raw_multiframe_output::MultiframeOutputAdapter adapter;
     adapter.setPreferCachedReadback(multiframe::multiframeCopyFixes());
     adapter.initialize(

@@ -14,8 +14,8 @@ constexpr std::uint64_t kStaleNs = 250'000'000u;
 }  // namespace
 
 MultiframeFrameRing::MultiframeFrameRing(VkPhysicalDevice physical, VkDevice device, std::uint32_t width,
-                                         std::uint32_t height, std::size_t capacity)
-    : ring_(std::make_shared<rawr::zsl_ring::RawImageRing>(physical, device, width, height, capacity)) {}
+                                         std::uint32_t height, std::size_t capacity, rawr::zsl_ring::StoreShader store)
+    : ring_(std::make_shared<rawr::zsl_ring::RawImageRing>(physical, device, width, height, capacity, store)) {}
 
 bool MultiframeFrameRing::observeSubmit(VkCommandBuffer command, VkImage rawCopyImage, std::uint64_t timestampNs,
                                         const rawrcam::metadata::FrameMetadataSnapshot& metadata,
@@ -189,6 +189,7 @@ std::optional<FrozenBurst> MultiframeFrameRing::freeze(std::size_t maxFrames, st
     return out;
 }
 
+bool MultiframeFrameRing::cpuReadable() const { return ring_ && ring_->cpuReadable(); }
 std::size_t MultiframeFrameRing::frameCount() const { return ring_ ? ring_->frameCount() : 0; }
 std::uint64_t MultiframeFrameRing::usedBytes() const { return ring_ ? ring_->usedBytes() : 0; }
 

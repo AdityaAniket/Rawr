@@ -21,8 +21,9 @@ namespace rawrcam::capture::multiframe {
 // retireZslSlot, prepareExperimentalMultiframeOnShutter.
 class MultiframeFrameRing {
    public:
+    // With the store shader the ring's frames are CPU-readable where the device allows (RawImageRing).
     MultiframeFrameRing(VkPhysicalDevice physical, VkDevice device, std::uint32_t width, std::uint32_t height,
-                        std::size_t capacity);
+                        std::size_t capacity, rawr::zsl_ring::StoreShader store = {});
     ~MultiframeFrameRing() = default;
 
     // Record the just-submitted preview command buffer's RAW copy. Returns false when disabled.
@@ -51,6 +52,7 @@ class MultiframeFrameRing {
     std::optional<FrozenBurst> freezeFrame(std::uint64_t frameId);
 
     std::size_t frameCount() const;
+    bool cpuReadable() const;
     std::uint64_t usedBytes() const;
 
    private:

@@ -1,0 +1,19 @@
+#version 450
+// Stores a RAW16 camera buffer into a ring slot, which is a linear image the CPU can also read. The buffer is read as
+// bytes at its own row stride (an image import can sample at the driver's pitch instead), two pixels per word.
+layout(local_size_x = 64, local_size_y = 1) in;
+layout(set = 0, binding = 0, std430) readonly buffer Source { uint source[]; };
+layout(set = 0, binding = 1, r16ui) uniform writeonly uimage2D slot;
+layout(push_constant) uniform Push { uint words; uint sourceStride; } p;
+
+void main() {
+    const uint x = gl_GlobalInvocationID.x * 4u, y = gl_GlobalInvocationID.y;
+    const uint from = y * p.sourceStride + x;
+    // Four words at a time; the last group of a row may be shorter.
+    for (uint i = 0u; i < 4u && x + i < p.words; ++i) {
+        const uint two = source[from + i];
+        const ivec2 at = ivec2(2u * (x + i), y);
+        imageStore(slot, at, uvec4(two & 0xffffu));
+        imageStore(slot, at + ivec2(1, 0), uvec4(two >> 16u));
+    }
+}

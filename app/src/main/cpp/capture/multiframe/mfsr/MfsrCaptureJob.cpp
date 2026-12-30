@@ -136,6 +136,8 @@ std::string formatJournalTimings(const std::function<JournalTimings()>& source) 
     if (t.gpuReadback)
         out << " (GPU readback " << t.readbackMs << " ms, " << (t.cachedReadback ? "cached" : "uncached")
             << " memory; not in the total)\n";
+    else if (t.mappedRing)
+        out << " (read in place from the ring " << t.readbackMs << " ms; not in the total)\n";
     else
         out << " (not in the total)\n";
     return out.str();
