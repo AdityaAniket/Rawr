@@ -12,7 +12,6 @@
 #include "color/FilmExposure.h"
 #include "diagnostics/probes/PipelineDiagnostics.h"
 #include "diagnostics/probes/RawIntegrityProbe.h"
-#include "diagnostics/probes/RawIntegrityProbePolicy.h"
 #include "diagnostics/timing/GpuTimingTracker.h"
 #include "geometry/OrientationTransform.h"
 #include "monitoring/ImageScopesProcessor.h"

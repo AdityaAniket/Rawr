@@ -114,23 +114,8 @@ void SessionEngine::setExperimentalZeroCopy(bool enabled) {
 
 void SessionEngine::setPipelineDiagnostic(uint32_t mode) {
     std::lock_guard<std::mutex> lock(mu_);
-    static constexpr const char* kNames[] = {"camera_transfer",
-                                             "screen_checker",
-                                             "tone_pattern",
-                                             "linear_pattern",
-                                             "linear_actual",
-                                             "uv_transform",
-                                             "raw_copy",
-                                             "raw_storage_viz",
-                                             "raw_sampled_viz",
-                                             "raw_transfer_copy",
-                                             "camera_direct",
-                                             "zero_copy_mixed_cpu",
-                                             "zero_copy_mixed_gpu",
-                                             "zero_copy_compute_cpu",
-                                             "zero_copy_compute_gpu",
-                                             "zero_copy_final",
-                                             "zero_copy_buffer"};
+    static constexpr const char* kNames[] = {"camera_transfer", "screen_checker", "tone_pattern",
+                                             "linear_pattern",  "linear_actual",  "uv_transform"};
     static constexpr uint32_t kDiagnosticModeCount = static_cast<uint32_t>(sizeof(kNames) / sizeof(kNames[0]));
     if (mode >= kDiagnosticModeCount) mode = 0u;
     diagnosticMode_ = mode;
@@ -144,14 +129,6 @@ void SessionEngine::setPipelineDiagnostic(uint32_t mode) {
         appendDiagnostic(
             "RAW_INGRESS_POLICY mode=production bridge=vkCmdCopyImage imported_AHB_TRANSFER_SRC->owned_R16_UINT "
             "zeroCopy=false reason=direct_storage_access_corrupt_on_target");
-    } else if (mode == 10u) {
-        appendDiagnostic(
-            "RAW_INGRESS_POLICY mode=diagnostic_direct imported_AHB_STORAGE->raw_preview zeroCopy=true "
-            "knownBrokenOnTarget=true");
-    } else if (mode == 16u) {
-        appendDiagnostic(
-            "RAW_INGRESS_POLICY mode=buffer_parity bridge=vkCmdCopyImage imported_AHB_TRANSFER_SRC->owned_R16_UINT "
-            "plus imported_AHB_storage_buffer parity zeroCopy=buffer_view");
     }
 }
 

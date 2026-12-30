@@ -13,6 +13,7 @@
 #include "tonemap/LookSpec.h"
 #include "diagnostics/timing/GpuTimingTracker.h"
 #include "metadata/FrameMetadataSnapshot.h"
+#include "pipeline/FrameRoute.h"
 #include "pipeline/FrameSlotPool.h"
 #include "pipeline/MonitorRecorder.h"
 
@@ -60,7 +61,7 @@ struct RawDevelopRecordInput {
     uint32_t previewHeight = 0;
     uint32_t cfa = 0;
     uint32_t diagnosticMode = 0;
-    bool experimentalZeroCopy = false;
+    FrameRoute route{};  // planFrame(): what the viewfinder reads and how the ring is filled
     bool lensShadingCorrectionEnabled = false;
     bool highlightReconstructionEnabled = true;
     uint32_t queueFamily = 0;
@@ -74,9 +75,6 @@ struct RawDevelopRecordInput {
     const rawrcam::metadata::FrameMetadataSnapshot& metadata;
     const tonemap::TonemapParams& tonemapParams;
     bool renderedExposureFeedbackEnabled = false;
-    // When true the multiframe ring consumes the bridge-owned copy, so the
-    // bridge must run even though compute stages read the import buffer.
-    bool multiframeEnabled = false;
     // Film simulation (spektrafilm), appended last to preserve the
     // positional aggregate-init order above. film==nullptr (recorder member)
     // disables the branch; otherwise filmEnabled selects per frame.
@@ -132,8 +130,6 @@ struct RawDevelopRecordInput {
 
 struct RawDevelopRecordResult {
     VkPipelineStageFlags rawWaitStage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-    // The ring already took this frame (pushMultiframeFromBuffer ran).
-    bool multiframePushed = false;
 };
 
 // Per-session pipeline audit lines cover only the first frames: the submit

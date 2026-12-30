@@ -36,7 +36,6 @@
 #include "color/ColorCalibration.h"
 #include "develop/render/DenoiseProfile.h"
 #include "diagnostics/logging/RuntimeTraceRecorder.h"
-#include "diagnostics/probes/RawImportProbeOptions.h"
 #include "diagnostics/timing/GpuTimingTracker.h"
 #include "imaging/FrameLimits.h"
 #include "imaging/FramePairer.h"
@@ -770,9 +769,8 @@ rawrcam::vulkan::ImportedRaw& FrameSubmitCoordinator::ingestRaw(const SubmitPara
         !raw16ImageImportLatched_.load(std::memory_order_relaxed) && config_.cfaBlock <= 1u) {
         try {
             rawrcam::vulkan::ImportedRaw& raw =
-                resources_.importer()->import(params.ahb, config_.rawWidth, config_.rawHeight, importedRawUsage(),
-                                              diagnostics::rawImportProbeOptions(config_.diagnosticMode));
-            if (config_.diagnosticMode == 16u || config_.diagnosticMode == 0u)
+                resources_.importer()->import(params.ahb, config_.rawWidth, config_.rawHeight, importedRawUsage());
+            if (config_.diagnosticMode == 0u)
                 resources_.importer()->ensureBufferImport(params.ahb);
             return raw;
         } catch (const rawrcam::vulkan::RawImportCacheFull& e) {
@@ -1019,8 +1017,10 @@ void FrameSubmitCoordinator::submitSplitVideoAndMonitor(const SubmitParams& para
     auto* slot = acquired.slot;
     const uint32_t slotIndex = acquired.slotIndex;
     const auto& metadata = *params.metadata;
-    const bool directBuffer = acquired.raw->importBufferAvailable;
-    const bool bridgeCopy = !directBuffer && slot->rawCopy.image != VK_NULL_HANDLE;
+    const FrameRoute route =
+        planVideoFrame(acquired.raw->importBufferAvailable, slot->rawCopy.image != VK_NULL_HANDLE);
+    const bool directBuffer = route.readBuffer;
+    const bool bridgeCopy = route.fillBridge;
     // A GPU-unpacked frame reads the camera buffer in a compute dispatch
     // ahead of any bridge copy, so the camera fence must gate compute too.
     const VkPipelineStageFlags rawWaitStage =
@@ -1655,7 +1655,7 @@ FrameSubmitCoordinator::RecordedSubmit FrameSubmitCoordinator::recordSubmitComma
                                                          config_.previewHeight,
                                                          config_.cfa,
                                                          config_.diagnosticMode,
-                                                         config_.experimentalZeroCopy,
+                                                         {},
                                                          config_.lensShadingCorrectionEnabled,
                                                          highlightReconstructionEnabled_,
                                                          vulkanContext_.queueFamily(),
@@ -1670,23 +1670,22 @@ FrameSubmitCoordinator::RecordedSubmit FrameSubmitCoordinator::recordSubmitComma
                                                          frameTonemapParams,
                                                          renderedExposureFeedbackEnabled,
                                                          false,
-                                                         false,
                                                          {},
                                                          2u,
                                                          true,
                                                          {}};
     recordInput.meterScale = lofic.headroom;
     // The live viewfinder of a recording frame: the recording's own pass meters and owns the multiframe ring.
-    recordInput.multiframeEnabled = !liveMonitorPass_ && capturePort_.multiframeEnabled();
-    const bool ringDirect = recordInput.multiframeEnabled && config_.diagnosticMode == 0u &&
-                            acquired.raw->importBufferAvailable && ringFromImportBuffer();
-    // A frame the ring can only take through the bridge, while the bridge images are not allocated (skipped at
-    // configure because frames normally fill the ring from their import buffer): this frame records as without
-    // multiframe and skips the ring; the session allocates the bridge before the next frame.
-    bool ringStarved = false;
-    if (recordInput.multiframeEnabled && !ringDirect && slot->rawCopy.image == VK_NULL_HANDLE) {
-        recordInput.multiframeEnabled = false;
-        ringStarved = true;
+    const FrameRoute route = planFrame({/*cameraFrame=*/config_.diagnosticMode == 0u,
+                                        /*hasBuffer=*/acquired.raw->importBufferAvailable,
+                                        /*multiframe=*/!liveMonitorPass_ && capturePort_.multiframeEnabled(),
+                                        /*zeroCopy=*/config_.experimentalZeroCopy,
+                                        /*ringFromBuffer=*/ringFromImportBuffer(),
+                                        /*bridgeAllocated=*/slot->rawCopy.image != VK_NULL_HANDLE});
+    recordInput.route = route;
+    // Bridge images are skipped at configure while frames fill the ring from their buffer: a frame that needs them
+    // skips the ring, and the session allocates them before the next frame.
+    if (route.ringStarved) {
         bridgeRequested_.store(true, std::memory_order_release);
         if (multiframeStarveLoggedGeneration_ != config_.generation) {
             multiframeStarveLoggedGeneration_ = config_.generation;
@@ -1695,7 +1694,7 @@ FrameSubmitCoordinator::RecordedSubmit FrameSubmitCoordinator::recordSubmitComma
                 std::string(acquired.raw->importBufferAvailable ? "yes" : "no") + " remedy=allocate_bridge");
         }
     }
-    if (ringDirect) {
+    if (route.ring == RingFill::FromBuffer) {
         recordInput.pushMultiframeFromBuffer = [&, command = slot->command](VkBuffer buffer, uint32_t rowLengthPixels) {
             capturePort_.recordMultiframeFrameFromBuffer(command, buffer, rowLengthPixels, params.timestampNs, metadata,
                                                          colorState);
@@ -1722,9 +1721,8 @@ FrameSubmitCoordinator::RecordedSubmit FrameSubmitCoordinator::recordSubmitComma
     if (acquired.videoIndex && videoOutput_) {
         const auto cameraToAp1 = RawDevelopRecorder::composeCameraToAp1(params.sensorToSrgb);
         rawrcam::video::VideoDemosaic::Frame videoFrame{};
-        const bool directBuffer = acquired.raw->importBufferAvailable;
-        videoFrame.rawView = (directBuffer || config_.experimentalZeroCopy) ? acquired.raw->view : slot->rawCopy.view;
-        if (directBuffer) {
+        videoFrame.rawView = route.fillBridge ? slot->rawCopy.view : acquired.raw->view;
+        if (acquired.raw->importBufferAvailable) {
             videoFrame.rawBuffer = acquired.raw->importBuffer;
             videoFrame.rawStridePixels = acquired.raw->importBufferStridePixels;
         }
@@ -1773,9 +1771,14 @@ FrameSubmitCoordinator::RecordedSubmit FrameSubmitCoordinator::recordSubmitComma
     if (recordInput.idleVideoStabilize)
         markStabilizerFrame(metadata, params.timestampNs, config_.rawWidth, config_.rawHeight, false);
     const auto recordResult = resources_.recorder()->record(recordInput, pipelineAuditSubmitCount_);
-    if (capturePort_.multiframeEnabled() && !recordResult.multiframePushed && !ringStarved) {
-        capturePort_.recordMultiframeFrame(slot->command, slot->rawCopy.image, params.timestampNs, metadata,
-                                           colorState);
+    switch (route.ring) {
+        case RingFill::FromBridge:
+            capturePort_.recordMultiframeFrame(slot->command, slot->rawCopy.image, params.timestampNs, metadata,
+                                               colorState);
+            break;
+        case RingFill::FromBuffer:  // pushed inside the recorder, next to its barriers
+        case RingFill::None:
+            break;
     }
     trace.record(rawrcam::diagnostics::RuntimeTraceStage::RecordEnd, params.timestampNs, metadata.frameOrdinal,
                  static_cast<int32_t>(slotIndex), metadata.exposureTimeNs, metadata.sensitivity);
@@ -2402,25 +2405,13 @@ void FrameSubmitCoordinator::releaseCompletedSlots(bool force) {
 }
 
 VkImageUsageFlags FrameSubmitCoordinator::importedRawUsage() const noexcept {
-    if (config_.diagnosticMode == 8u) return VK_IMAGE_USAGE_SAMPLED_BIT;
-    if (config_.diagnosticMode == 0u) {
-        if (!config_.experimentalZeroCopy) return VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-        // The multiframe ring is fed from the owned bridge copy via
-        // vkCmdCopyImage, which requires TRANSFER_SRC on the import. Preview
-        // itself keeps reading the import buffer (zero-copy). Request the
-        // union regardless of the multiframe toggle: reader usage is fixed
-        // at configure time and the toggle must not force a restart.
-        return VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-    }
-    if (config_.diagnosticMode == 9u) return VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-    if (config_.diagnosticMode == 11u || config_.diagnosticMode == 12u)
-        return VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    if (config_.diagnosticMode == 13u || config_.diagnosticMode == 14u)
-        return VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    if (config_.diagnosticMode == 16u) return VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-    if (config_.diagnosticMode == 15u)
-        return VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    return VK_IMAGE_USAGE_STORAGE_BIT;
+    // The screen test patterns only need the import bound.
+    if (config_.diagnosticMode != 0u) return VK_IMAGE_USAGE_STORAGE_BIT;
+    if (!config_.experimentalZeroCopy) return VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    // The multiframe ring is fed from the owned bridge copy via vkCmdCopyImage, which requires TRANSFER_SRC on the
+    // import. Preview itself keeps reading the import buffer (zero-copy). Request the union regardless of the
+    // multiframe toggle: reader usage is fixed at configure time and the toggle must not force a restart.
+    return VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 }
 
 }  // namespace rawrcam::pipeline

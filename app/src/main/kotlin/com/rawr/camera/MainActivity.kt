@@ -422,17 +422,6 @@ class MainActivity : ComponentActivity() {
                 "linear_pattern" -> 3
                 "linear_actual" -> 4
                 "uv", "uv_transform" -> 5
-                "raw_copy", "copy_raw" -> 6
-                "raw_storage_viz", "raw_viz_storage" -> 7
-                "raw_sampled_viz", "raw_viz_sampled" -> 8
-                "raw_transfer_copy", "transfer_raw" -> 9
-                "camera_direct", "direct_storage" -> 10
-                "zero_copy_ab", "raw_zero_copy_ab", "zero_copy_mixed_cpu" -> 11
-                "zero_copy_mixed_gpu" -> 12
-                "zero_copy_compute_cpu", "zero_copy_storage_cpu" -> 13
-                "zero_copy_compute_gpu", "zero_copy_storage_gpu" -> 14
-                "zero_copy_final", "zero_copy_advanced" -> 15
-                "zero_copy_buffer", "raw_zero_copy_buffer" -> 16
                 else -> 0
             }
         captureViewModel.previewCoordinator.setPipelineDiagnostic(diagnosticMode)

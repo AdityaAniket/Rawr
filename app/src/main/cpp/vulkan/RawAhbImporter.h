@@ -11,14 +11,13 @@
 #include <unordered_map>
 
 #include "vulkan/DeviceObjects.h"
-#include "vulkan/RawImportOptions.h"
 namespace rawr::raw_ingress {
 class Raw10Unpacker;
 class RawRemosaicker;
 }
 namespace rawrcam::vulkan {
 // Borrowed view of one imported camera AHB. The importer's cache entry owns
-// every handle here (and any the diagnostic hooks add) until clear().
+// every handle here until clear().
 // The import cache is full of identities still in use: transient (a session
 // restart, e.g. 30 -> 60 fps for a recording, brings a new buffer set while the
 // old one is still warm). Callers must not latch a fallback path on it.
@@ -31,48 +30,10 @@ struct ImportedRaw {
     VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
-    // Diagnostic-only TRANSFER_SRC alias used when the primary zero-copy
-    // candidate is STORAGE-only. Both images reference the same camera AHB.
-    VkImage referenceTransferImage = VK_NULL_HANDLE;
-    VkImageView referenceTransferView = VK_NULL_HANDLE;
-    bool referenceTransferAvailable = false;
-    // Diagnostic-only second import of the same camera AHB as a LINEAR image.
-    // This is never used by production preview; it exists solely to test whether
-    // legal linear-tiled addressing can provide full-frame zero-copy RAW16.
-    VkImage linearImage = VK_NULL_HANDLE;
-    VkImageView linearView = VK_NULL_HANDLE;
-    bool linearCandidateAvailable = false;
-    // fix54 diagnostic-only Android external-format import. The VkImage remains
-    // bound to the SAME camera AHB; the conversion/view/sampler are owned by the
-    // diagnostics layer so production import ownership stays unchanged.
-    VkImage externalFormatImage = VK_NULL_HANDLE;
-    bool externalFormatCandidateAvailable = false;
-    uint64_t externalFormat = 0;
-    VkFormatFeatureFlags externalFormatFeatures = 0;
-    VkComponentMapping externalComponents{};
-    VkSamplerYcbcrModelConversion externalSuggestedModel = VK_SAMPLER_YCBCR_MODEL_CONVERSION_RGB_IDENTITY;
-    VkSamplerYcbcrRange externalSuggestedRange = VK_SAMPLER_YCBCR_RANGE_ITU_FULL;
-    VkChromaLocation externalSuggestedX = VK_CHROMA_LOCATION_COSITED_EVEN;
-    VkChromaLocation externalSuggestedY = VK_CHROMA_LOCATION_COSITED_EVEN;
-
-    // fix54 diagnostic-only DRM-modifier import of the SAME AHB. This is only
-    // populated when a genuinely non-linear modifier survives the format/external
-    // memory intersection query and bind succeeds.
-    VkImage drmImage = VK_NULL_HANDLE;
-    VkImageView drmView = VK_NULL_HANDLE;
-    VkImageUsageFlags drmUsage = 0;
-    bool drmCandidateAvailable = false;
-
-    // fix54 diagnostic-only transfer destination. This is deliberately app-owned
-    // memory: it measures vkCmdCopyImageToBuffer as a fallback, not zero-copy.
-    VkBuffer copyBuffer = VK_NULL_HANDLE;
-    bool copyBufferAvailable = false;
-    // Buffer-view zero-copy candidate (diagnostic mode 16): second dedicated
-    // import of the SAME camera AHB bound to a VkBuffer. Shader-side byte
-    // math (y * stride + x) bypasses sampler pitch granularity, which the
-    // texture unit cannot satisfy for odd camera strides (e.g. 4080x16bpp
-    // rows are 8160B, but sampled lines walk at 64B granularity). Lazily
-    // populated by ensureBufferImport(); never throws.
+    // Second dedicated import of the SAME camera AHB bound to a VkBuffer. Shader-side byte math (y * stride + x)
+    // bypasses sampler pitch granularity, which the texture unit cannot satisfy for odd camera strides (e.g.
+    // 4080x16bpp rows are 8160B, but sampled lines walk at 64B granularity). Lazily populated by
+    // ensureBufferImport(); never throws.
     VkBuffer importBuffer = VK_NULL_HANDLE;
     uint32_t importBufferStridePixels = 0;
     bool importBufferAvailable = false;
@@ -120,8 +81,7 @@ class RawAhbImporter {
                    PFN_vkGetAndroidHardwareBufferPropertiesANDROID getProperties, Diagnostic diagnostic);
     ~RawAhbImporter();
     uint64_t requiredHardwareBufferUsage(VkImageUsageFlags usage) const;
-    ImportedRaw& import(AHardwareBuffer* ahb, uint32_t expectedWidth, uint32_t expectedHeight, VkImageUsageFlags usage,
-                        RawImportOptions options = {});
+    ImportedRaw& import(AHardwareBuffer* ahb, uint32_t expectedWidth, uint32_t expectedHeight, VkImageUsageFlags usage);
     // Idempotent per-AHB second import bound to a storage buffer (see
     // ImportedRaw::importBuffer). Operates on an existing image-import entry
     // only; never throws. Failures mark the entry unavailable with a

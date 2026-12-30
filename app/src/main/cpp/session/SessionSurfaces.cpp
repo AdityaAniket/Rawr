@@ -280,17 +280,7 @@ ANativeWindow* SessionEngine::createRawInputWindow(uint64_t generation, uint32_t
 
         const uint32_t diagnosticMode = realtime_.coordinator().diagnosticMode();
         const VkImageUsageFlags importedVkUsage = realtime_.coordinator().importedRawUsage();
-        uint64_t baselineReaderUsage = realtime_.importer()->requiredHardwareBufferUsage(importedVkUsage);
-        // fix53a: COMPUTE sweep modes use a second, TRANSFER_SRC-only import of
-        // the same AHB as the full-frame oracle. The reader must therefore be
-        // allocated with the union of the AHB usage required by BOTH legal
-        // VkImage import contracts. The candidate VkImage remains pure
-        // STORAGE|SAMPLED; this only makes the independent oracle import legal.
-        if (diagnosticMode == 13u || diagnosticMode == 14u) {
-            baselineReaderUsage |= realtime_.importer()->requiredHardwareBufferUsage(VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-        }
-        const bool zeroCopySweep = diagnosticMode >= 11u && diagnosticMode <= 15u;
-
+        const uint64_t baselineReaderUsage = realtime_.importer()->requiredHardwareBufferUsage(importedVkUsage);
         // Some grallocs (MT6878 / Mali-G615) refuse RAW16 with the GPU usage
         // Vulkan asks for: the session runs but every request fails. Ask the
         // allocator up front with the bits the camera adds, and go straight to
@@ -316,34 +306,20 @@ ANativeWindow* SessionEngine::createRawInputWindow(uint64_t generation, uint32_t
                 return createRawReader(generation, width, height, format, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN);
             }
         }
-        const bool sweepCpuReader = diagnosticMode == 11u || diagnosticMode == 13u || diagnosticMode == 15u;
         const bool cpuReadableRawRequested =
-            zeroCopySweep ? sweepCpuReader : (capture_.single().rawSnapshotConfigured() || rawCpuCopyProbe_.enabled());
-
-        if (zeroCopySweep) {
-            std::ostringstream out;
-            out << "RAW_ZERO_COPY_SWEEP_CONFIG mode=" << diagnosticMode
-                << " readerCpu=" << (sweepCpuReader ? "yes" : "no") << " importedVkUsage="
-                << ((diagnosticMode == 11u || diagnosticMode == 12u || diagnosticMode == 15u) ? "MIXED" : "COMPUTE");
-            appendDiagnostic(out.str());
-        }
+            capture_.single().rawSnapshotConfigured() || rawCpuCopyProbe_.enabled();
 
         if (cpuReadableRawRequested) {
             const uint64_t cpuReaderUsage = baselineReaderUsage | AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN;
             {
                 std::ostringstream out;
                 out << "RAW_STILL_CAPTURE_READER_USAGE baseline=0x" << std::hex << baselineReaderUsage
-                    << " requested=0x" << cpuReaderUsage
-                    << " reason=" << (zeroCopySweep ? "zero_copy_sweep_cpu_reader" : "one_shot_cpu_snapshot");
+                    << " requested=0x" << cpuReaderUsage << " reason=one_shot_cpu_snapshot";
                 appendDiagnostic(out.str());
             }
             try {
                 return createRawReader(generation, width, height, format, cpuReaderUsage);
             } catch (const std::exception& e) {
-                if (zeroCopySweep) {
-                    appendDiagnostic(std::string("RAW_ZERO_COPY_SWEEP_READER_FAILURE reason=") + e.what());
-                    throw;
-                }
                 appendDiagnostic(std::string("RAW_STILL_CAPTURE_READER_USAGE_FALLBACK reason=") + e.what());
                 capture_.single().disableRawSnapshot("cpu_readable_reader_configuration_failed");
                 rawCpuCopyProbe_.disable("cpu_readable_reader_configuration_failed");

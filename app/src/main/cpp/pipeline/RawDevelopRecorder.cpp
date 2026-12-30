@@ -23,7 +23,6 @@
 #include "color/SceneMeterColor.h"
 #include "diagnostics/probes/PipelineDiagnostics.h"
 #include "diagnostics/probes/RawIntegrityProbe.h"
-#include "diagnostics/probes/RawIntegrityProbePolicy.h"
 #include "geometry/LensDistortion.h"
 #include "geometry/OrientationTransform.h"
 #include "geometry/Stabilizer.h"
@@ -320,98 +319,24 @@ RawDevelopRecordResult RawDevelopRecorder::record(const RawDevelopRecordInput& i
                                     in.tonemapParams.shadowLiftEV,
                                     in.tonemapParams.blackPointEV};
 
-    const bool rawStorageViz = in.diagnosticMode == 7u;
-    const bool rawSampledViz = in.diagnosticMode == 8u;
-    const bool zeroCopySweep = in.diagnosticMode >= 11u && in.diagnosticMode <= 15u;
-    const bool separateTransferReference = zeroCopySweep && in.raw.referenceTransferAvailable;
-    // Mode 16 runs the production bridge path plus a byte-addressed
-    // buffer-view parity probe of the same camera AHB (no sampler involved).
-    const bool bufferImportParity = in.diagnosticMode == 16u;
-    // The multiframe ring consumes the owned bridge copy, so the bridge must
-    // be filled even when experimentalZeroCopy would otherwise skip the
-    // transfer path entirely. Preview keeps reading the import buffer
-    // (useBufferDirect) while the bridge feeds the ring.
-    const bool multiframeBridgeFill = in.diagnosticMode == 0u && in.multiframeEnabled && in.experimentalZeroCopy;
-    const bool rawTransferCopy = (in.diagnosticMode == 0u && !in.experimentalZeroCopy) || in.diagnosticMode == 9u ||
-                                 zeroCopySweep || bufferImportParity || multiframeBridgeFill;
+    const FrameRoute& route = in.route;
+    const bool rawTransferCopy = route.acquireForTransfer;
     const VkPipelineStageFlags rawReadStage =
-        separateTransferReference
-            ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
-            : (rawTransferCopy ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-    const VkAccessFlags rawReadAccess =
-        separateTransferReference ? VK_ACCESS_SHADER_READ_BIT
-                                  : (rawTransferCopy ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_SHADER_READ_BIT);
+        rawTransferCopy ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    const VkAccessFlags rawReadAccess = rawTransferCopy ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_SHADER_READ_BIT;
 
-    bool multiframePushed = false;
     acquireRawInputImage(slot.command, in.raw, in.queueFamily, rawReadStage, rawReadAccess);
-    if (separateTransferReference) {
-        rawrcam::vulkan::acquireForeignImage(slot.command, in.raw.referenceTransferImage, in.queueFamily,
-                                             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-    }
-    if (zeroCopySweep && in.raw.linearCandidateAvailable) {
-        rawrcam::vulkan::acquireForeignImage(slot.command, in.raw.linearImage, in.queueFamily,
-                                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
-    }
-    if (in.diagnosticMode == 15u && in.raw.externalFormatCandidateAvailable) {
-        rawrcam::vulkan::acquireForeignImage(slot.command, in.raw.externalFormatImage, in.queueFamily,
-                                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
-    }
-    if (in.diagnosticMode == 15u && in.raw.drmCandidateAvailable) {
-        rawrcam::vulkan::acquireForeignImage(slot.command, in.raw.drmImage, in.queueFamily,
-                                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
-    }
     const bool repeatProbe = (auditSubmitCount < 6u) && in.diagnosticMode == 0u;
     performance_.beginFrame(slot.command, in.slotIndex, repeatProbe);
 
-    if (rawStorageViz || rawSampledViz) {
-        performance_.markRawInputReady(slot.command, in.slotIndex);
-        performance_.markVideoProcessBegin(slot.command, in.slotIndex, false);
-        performance_.markVideoProcessDone(slot.command, in.slotIndex);
-        diagnostics_.recordRawVisualization(slot.command, in.slotIndex, in.raw.view, rawSampledViz, in.black, in.white);
-        performance_.markRawDone(slot.command, in.slotIndex);
-        performance_.markTonemapInputReady(slot.command, in.slotIndex);
-        performance_.markTonemapDone(slot.command, in.slotIndex);
-        performance_.markTonemapRepeatInputReady(slot.command, in.slotIndex);
-        performance_.markTonemapRepeatDone(slot.command, in.slotIndex);
-        releaseRawInputImage(slot.command, in.raw, in.queueFamily, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             VK_ACCESS_SHADER_READ_BIT);
-        auto diagnosticMonitor = monitorFrame;
-        diagnosticMonitor.overlayPresentationEnabled = false;
-        monitor_.present(diagnosticMonitor);
-        performance_.markScopesDone(slot.command, in.slotIndex);
-        performance_.markOverlayDone(slot.command, in.slotIndex);
-        performance_.markPresentationDone(slot.command, in.slotIndex);
-        performance_.markFrameDone(slot.command, in.slotIndex);
-        return {rawReadStage, multiframePushed};
-    }
 
     VkImageView rawPreviewInputView = in.raw.view;
-    const VkImage transferOracleImage = separateTransferReference ? in.raw.referenceTransferImage : in.raw.image;
-    // Buffer-direct ingress: demosaic reads the imported AHB words
-    // (exact on every stride); the bridge copy is then redundant. Active in
-    // production and in the mode-16 parity harness whenever the buffer import
-    // succeeded; otherwise the legacy bridge path runs unchanged.
-    const bool useBufferDirect = (in.diagnosticMode == 0u || in.diagnosticMode == 16u) && in.raw.importBufferAvailable;
-    // The multiframe ring consumes the owned copy, so the bridge must run
-    // whenever multiframe is enabled even though compute reads the buffer.
-    const bool skipBridgeCopy = in.diagnosticMode == 0u && in.raw.importBufferAvailable && !in.multiframeEnabled;
-    // Bridge was released at configure time (e.g. multiframe enabled
-    // mid-session without reconfigure) but preview can still use the import
-    // buffer: keep preview alive and let the ring starve into a single-frame
-    // fallback (coordinator logs MULTIFRAME_RING_STARVED) instead of dropping
-    // every frame until the next reconfigure.
-    const bool bridgeMissingPreviewOnly =
-        in.diagnosticMode == 0u && useBufferDirect && !skipBridgeCopy && slot.rawCopy.image == VK_NULL_HANDLE;
-    // In production the bridge copies from the import buffer, addressed by the
-    // AHB row stride: the R16 image import can bind yet sample with the
-    // driver's own pitch (e.g. 4096 for 4080-px rows), striping the ring.
-    const bool bridgeFromBuffer = in.diagnosticMode == 0u && useBufferDirect;
-    // The ring can read the import buffer itself: no bridge copy at all (the bridge exists only to feed the ring here).
-    const bool ringFromBuffer = bridgeFromBuffer && in.multiframeEnabled && static_cast<bool>(in.pushMultiframeFromBuffer);
+    // Buffer-direct ingress: demosaic reads the imported camera words (exact on every stride; an R16 image import can
+    // bind yet sample with the driver's own pitch, so the bridge copies from the buffer too).
+    const bool useBufferDirect = route.readBuffer;
     if (useBufferDirect) {
         // Imported camera memory was written externally; make it visible to
-        // the bridge copy and the compute stages that read it below. Covers
-        // demosaic and (in mode 16) the parity probe's own dispatch as well.
+        // the bridge copy and the compute stages that read it below.
         VkBufferMemoryBarrier importBarrier{};
         importBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
         importBarrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
@@ -425,40 +350,23 @@ RawDevelopRecordResult RawDevelopRecorder::record(const RawDevelopRecordInput& i
                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 1,
                              &importBarrier, 0, nullptr);
     }
-    if (in.diagnosticMode == 6u) {
-        if (slot.rawCopy.image == VK_NULL_HANDLE)
-            throw std::runtime_error(
-                "raw_copy visualization requested without owned image (relaunch in this diagnostic mode)");
-        diagnostics_.recordRawCopy(slot.command, in.slotIndex, in.raw.view);
-        rawrcam::vulkan::computeWriteToComputeRead(slot.command, slot.rawCopy.image);
-        releaseRawInputImage(slot.command, in.raw, in.queueFamily, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             VK_ACCESS_SHADER_READ_BIT);
-        rawPreviewInputView = slot.rawCopy.view;
-    } else if (rawTransferCopy) {
+    if (rawTransferCopy) {
         if (auditSubmitCount < kPipelineAuditFrames && audit_) {
             audit_("PIPELINE_RAW_TRANSFER_RECORDED generation=" + std::to_string(in.generation) +
                    " timestampNs=" + std::to_string(in.timestampNs) + " raw=" + std::to_string(in.rawWidth) + "x" +
                    std::to_string(in.rawHeight));
         }
-        if (in.diagnosticMode == 15u && in.raw.copyBufferAvailable)
-            integrityProbe_.beginProductionRawBenchmark(slot.command, in.slotIndex);
-        if (ringFromBuffer) {
+        if (route.ring == RingFill::FromBuffer) {
             in.pushMultiframeFromBuffer(in.raw.importBuffer, in.raw.importBufferStridePixels);
-            multiframePushed = true;
             if (auditSubmitCount < 3u && audit_) {
                 audit_("MULTIFRAME_RING_FROM_BUFFER generation=" + std::to_string(in.generation) +
                        " timestampNs=" + std::to_string(in.timestampNs) +
                        " stridePixels=" + std::to_string(in.raw.importBufferStridePixels) + " bridgeSkipped=true");
             }
-        } else if (skipBridgeCopy || bridgeMissingPreviewOnly) {
+        } else if (!route.fillBridge) {
             if (auditSubmitCount < 3u && audit_) {
-                if (bridgeMissingPreviewOnly) {
-                    audit_("MULTIFRAME_BRIDGE_MISSING generation=" + std::to_string(in.generation) +
-                           " timestampNs=" + std::to_string(in.timestampNs) + " fallback=preview_only_single_frame");
-                } else {
-                    audit_("RAW_INGRESS_BUFFER_DIRECT generation=" + std::to_string(in.generation) +
-                           " stridePixels=" + std::to_string(in.raw.importBufferStridePixels) + " bridgeSkipped=true");
-                }
+                audit_("RAW_INGRESS_BUFFER_DIRECT generation=" + std::to_string(in.generation) +
+                       " stridePixels=" + std::to_string(in.raw.importBufferStridePixels) + " bridgeSkipped=true");
             }
         } else {
             if (slot.rawCopy.image == VK_NULL_HANDLE)
@@ -466,12 +374,12 @@ RawDevelopRecordResult RawDevelopRecorder::record(const RawDevelopRecordInput& i
                     "bridge copy requested without owned image (bridge image "
                     "released; relaunch/reconfigure the session with multiframe enabled "
                     "so FRAME_SLOTS_BRIDGE_COPY is retained)");
-            if (multiframeBridgeFill && auditSubmitCount < 3u && audit_) {
+            if (route.ring == RingFill::FromBridge && auditSubmitCount < 3u && audit_) {
                 audit_("MULTIFRAME_BRIDGE_FILL generation=" + std::to_string(in.generation) +
-                       " timestampNs=" + std::to_string(in.timestampNs) + " zeroCopyBackground=true" +
-                       " source=" + (bridgeFromBuffer ? "import_buffer" : "import_image"));
+                       " timestampNs=" + std::to_string(in.timestampNs) +
+                       " source=" + (useBufferDirect ? "import_buffer" : "import_image"));
             }
-            if (bridgeFromBuffer) {
+            if (useBufferDirect) {
                 VkBufferImageCopy region{};
                 region.bufferRowLength = in.raw.importBufferStridePixels;
                 region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -479,38 +387,20 @@ RawDevelopRecordResult RawDevelopRecorder::record(const RawDevelopRecordInput& i
                 vkCmdCopyBufferToImage(slot.command, in.raw.importBuffer, slot.rawCopy.image, VK_IMAGE_LAYOUT_GENERAL,
                                        1, &region);
             } else {
-                rawrcam::vulkan::recordImageCopy(slot.command, transferOracleImage, slot.rawCopy.image, in.rawWidth,
+                rawrcam::vulkan::recordImageCopy(slot.command, in.raw.image, slot.rawCopy.image, in.rawWidth,
                                                  in.rawHeight);
             }
             rawrcam::vulkan::transferWriteToComputeRead(slot.command, slot.rawCopy.image);
         }
-        if (zeroCopySweep) {
-            if (!separateTransferReference) {
-                VkImageMemoryBarrier directRead{};
-                directRead.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-                directRead.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-                directRead.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-                directRead.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-                directRead.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-                directRead.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                directRead.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                directRead.image = in.raw.image;
-                directRead.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-                vkCmdPipelineBarrier(slot.command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                     0, 0, nullptr, 0, nullptr, 1, &directRead);
-            }
-        } else {
-            releaseRawInputImage(slot.command, in.raw, in.queueFamily, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                 VK_ACCESS_TRANSFER_READ_BIT);
-        }
+        // The ring's copy out of the camera buffer may be a compute dispatch.
+        const bool ringReadsBuffer = route.ring == RingFill::FromBuffer;
+        const VkPipelineStageFlags ringStage = ringReadsBuffer ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : 0;
+        const VkAccessFlags ringAccess = ringReadsBuffer ? VK_ACCESS_SHADER_READ_BIT : 0;
+        releaseRawInputImage(slot.command, in.raw, in.queueFamily, VK_PIPELINE_STAGE_TRANSFER_BIT | ringStage,
+                             VK_ACCESS_TRANSFER_READ_BIT | ringAccess);
         // Without the bridge the owned copy is stale; point image consumers
         // at the fresh import (compute stages read the buffer instead).
-        rawPreviewInputView =
-            (skipBridgeCopy || bridgeMissingPreviewOnly || ringFromBuffer) ? in.raw.view : slot.rawCopy.view;
-    }
-    if (bufferImportParity && in.raw.importBufferAvailable) {
-        integrityProbe_.recordBufferImportParity(slot.command, slot.rawCopy.view, in.raw.importBuffer,
-                                                 in.raw.importBufferStridePixels, in.slotIndex, in.timestampNs);
+        rawPreviewInputView = route.fillBridge ? slot.rawCopy.view : in.raw.view;
     }
 
     performance_.markRawInputReady(slot.command, in.slotIndex);
@@ -535,7 +425,7 @@ RawDevelopRecordResult RawDevelopRecorder::record(const RawDevelopRecordInput& i
         performance_.markOverlayDone(slot.command, in.slotIndex);
         performance_.markPresentationDone(slot.command, in.slotIndex);
         performance_.markFrameDone(slot.command, in.slotIndex);
-        return {rawReadStage, multiframePushed};
+        return {rawReadStage};
     }
 
     raw_preview::RawFrameParameters params{};
@@ -602,23 +492,6 @@ RawDevelopRecordResult RawDevelopRecorder::record(const RawDevelopRecordInput& i
     const bool displaySdr = previewResult.sdrImage != VK_NULL_HANDLE && in.diagnosticMode != 3u;
     const VkImage displayImage = displaySdr ? previewResult.sdrImage : slot.linear.image;
     const VkImageView displayView = displaySdr ? previewResult.sdrView : slot.linear.view;
-    if (in.diagnosticMode == 15u && in.raw.copyBufferAvailable) {
-        integrityProbe_.endProductionRawBenchmark(slot.command, in.slotIndex);
-        rawrcam::diagnostics::RawIntegrityProbe::BufferPreviewParams bufferParams{};
-        for (size_t i = 0; i < 4; ++i) {
-            bufferParams.black[i] = params.blackLevel[i];
-            bufferParams.whiteBalance[i] = params.whiteBalance[i];
-        }
-        bufferParams.whiteLevel = params.whiteLevel;
-        bufferParams.clipThreshold = params.clipThreshold;
-        bufferParams.edgeStrength = params.edgeStrength;
-        bufferParams.chromaBlend = params.chromaBlend;
-        bufferParams.highlightWarningThreshold = params.highlightWarningThreshold;
-        bufferParams.shadowWarningThreshold = params.shadowWarningThreshold;
-        bufferParams.pattern = static_cast<uint32_t>(params.pattern);
-        integrityProbe_.recordBufferPreviewBenchmark(slot.command, in.slotIndex, transferOracleImage, in.raw.copyBuffer,
-                                                     bufferParams);
-    }
     if (auditSubmitCount < kPipelineAuditFrames && audit_) {
         audit_("PIPELINE_RAW_PREVIEW_RECORDED generation=" + std::to_string(in.generation) +
                " timestampNs=" + std::to_string(in.timestampNs) + " input=" + std::to_string(rawRecord.width) + "x" +
@@ -943,53 +816,12 @@ RawDevelopRecordResult RawDevelopRecorder::record(const RawDevelopRecordInput& i
         diagnostics_.recordTonePattern(slot.command, in.slotIndex);
     }
 
-    if (integrityProbe_.readyForCapture() &&
-        rawrcam::diagnostics::RawIntegrityProbePolicy::shouldCapture(in.diagnosticMode)) {
-        rawrcam::diagnostics::RawIntegrityProbe::AdvancedCandidates advanced{};
-        if (in.diagnosticMode == 15u) {
-            advanced.drmImage = in.raw.drmImage;
-            advanced.drmView = in.raw.drmView;
-            advanced.drmUsage = in.raw.drmUsage;
-            advanced.drmAvailable = in.raw.drmCandidateAvailable;
-            advanced.copyBuffer = in.raw.copyBuffer;
-            advanced.copyBufferAvailable = in.raw.copyBufferAvailable;
-            advanced.externalFormatImage = in.raw.externalFormatImage;
-            advanced.externalFormatAvailable = in.raw.externalFormatCandidateAvailable;
-            advanced.externalFormat = in.raw.externalFormat;
-            advanced.externalFormatFeatures = in.raw.externalFormatFeatures;
-            advanced.externalComponents = in.raw.externalComponents;
-            advanced.externalModel = in.raw.externalSuggestedModel;
-            advanced.externalRange = in.raw.externalSuggestedRange;
-            advanced.externalX = in.raw.externalSuggestedX;
-            advanced.externalY = in.raw.externalSuggestedY;
-        }
-        integrityProbe_.record(slot.command, zeroCopySweep ? in.raw.view : rawPreviewInputView, rawPreviewInputView,
-                               zeroCopySweep, in.raw.linearCandidateAvailable ? in.raw.linearView : rawPreviewInputView,
-                               zeroCopySweep && in.raw.linearCandidateAvailable, advanced, slot.linear.view,
-                               slot.tonemapped.view, slot.linear.image, slot.tonemapped.image, in.slotIndex,
-                               in.timestampNs);
+    if (integrityProbe_.readyForCapture() && in.diagnosticMode == 0u) {
+        integrityProbe_.record(slot.command, rawPreviewInputView, slot.linear.view, slot.tonemapped.view,
+                               slot.linear.image, slot.tonemapped.image, in.slotIndex, in.timestampNs);
     }
 
-    if (zeroCopySweep) {
-        if (separateTransferReference) {
-            rawrcam::vulkan::releaseForeignImage(slot.command, in.raw.referenceTransferImage, in.queueFamily,
-                                                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-        }
-        if (in.raw.linearCandidateAvailable) {
-            rawrcam::vulkan::releaseForeignImage(slot.command, in.raw.linearImage, in.queueFamily,
-                                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
-        }
-        if (in.diagnosticMode == 15u && in.raw.externalFormatCandidateAvailable) {
-            rawrcam::vulkan::releaseForeignImage(slot.command, in.raw.externalFormatImage, in.queueFamily,
-                                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
-        }
-        if (in.diagnosticMode == 15u && in.raw.drmCandidateAvailable) {
-            rawrcam::vulkan::releaseForeignImage(slot.command, in.raw.drmImage, in.queueFamily,
-                                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
-        }
-        releaseRawInputImage(slot.command, in.raw, in.queueFamily, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             VK_ACCESS_SHADER_READ_BIT);
-    } else if (in.diagnosticMode != 6u && !rawTransferCopy) {
+    if (!rawTransferCopy) {
         releaseRawInputImage(slot.command, in.raw, in.queueFamily, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                              VK_ACCESS_SHADER_READ_BIT);
     }
@@ -1104,7 +936,7 @@ RawDevelopRecordResult RawDevelopRecorder::record(const RawDevelopRecordInput& i
     stab.active = false;
     performance_.markPresentationDone(slot.command, in.slotIndex);
     performance_.markFrameDone(slot.command, in.slotIndex);
-    return {rawReadStage, multiframePushed};
+    return {rawReadStage};
 }
 
 std::array<float, 9> RawDevelopRecorder::composeCameraToAp1(const std::array<float, 9>& matrix) {

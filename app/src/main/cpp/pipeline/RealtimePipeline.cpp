@@ -24,6 +24,7 @@
 #include "monitoring/MonitoringCoordinator.h"
 #include "pipeline/FrameSlotPool.h"
 #include "pipeline/FrameSubmitCoordinator.h"
+#include "pipeline/FrameRoute.h"
 #include "pipeline/RingFillPolicy.h"
 #include "pipeline/PreviewLookController.h"
 #include "pipeline/RawDevelopRecorder.h"
@@ -165,7 +166,8 @@ void RealtimePipeline::emit(const std::string& line) const {
 bool RealtimePipeline::ringSkipsBridge() const {
     const bool bufferImportCapable =
         (vulkanContext_.ahbExternalBufferFeatures() & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) != 0;
-    return bufferImportCapable && realtime_.diagnosticMode() == 0u && pipeline::ringFromImportBuffer();
+    return pipeline::ringSkipsBridge(realtime_.diagnosticMode() == 0u, bufferImportCapable,
+                                     pipeline::ringFromImportBuffer());
 }
 void RealtimePipeline::ensureMultiframeBridge(bool frameNeedsIt) {
     if (!configured_ || !vulkanContext_.device()) return;
@@ -409,8 +411,7 @@ bool RealtimePipeline::configureGeometry(uint64_t generation, uint32_t width, ui
 
         // Skip the owned R16 bridge image unless some consumer needs it: the
         // bridge fallback itself, the multiframe ring (fed from the owned
-        // copy), the copy visualizations (modes 6/9), or the sweep/oracle
-        // harnesses (modes 11-16, whose references are bridge outputs).
+        // copy).
         // Everywhere else demosaic reads the import buffer (or the
         // import image directly), so the ~25MB/slot image stays unallocated.
         // Mid-session multiframe enables allocate it in place
@@ -421,9 +422,9 @@ bool RealtimePipeline::configureGeometry(uint64_t generation, uint32_t width, ui
             (vulkanContext_.ahbExternalBufferFeatures() & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) != 0;
         const uint32_t diagMode = realtime_.diagnosticMode();
         // Multiframe needs it only for frames without an import buffer (allocated on the first such frame).
-        const bool bridgeNeeded = !realtime_.experimentalZeroCopy() || !bufferImportCapable ||
-                                  (capturePort_.multiframeEnabled() && !ringSkipsBridge()) || diagMode == 6u ||
-                                  diagMode == 9u || (diagMode >= 11u && diagMode <= 16u);
+        const bool bridgeNeeded = pipeline::bridgeNeededAtConfigure(
+            diagMode == 0u, bufferImportCapable, capturePort_.multiframeEnabled(), realtime_.experimentalZeroCopy(),
+            pipeline::ringFromImportBuffer());
         if (audit_) {
             audit_(std::string("FRAME_SLOTS_BRIDGE_COPY ") + (bridgeNeeded ? "retained" : "released") +
                    " bufferImportCapable=" + (bufferImportCapable ? "yes" : "no") + " multiframe=" +
@@ -474,19 +475,17 @@ bool RealtimePipeline::configureGeometry(uint64_t generation, uint32_t width, ui
         }
 
         rawIntegrityProbe_.initialize(vulkanContext_.physicalDevice(), vulkanContext_.device(), rawWidth_, rawHeight_,
-                                      previewWidth_, previewHeight_, rawrcam::imaging::kRealtimeFramesInFlight);
+                                      previewWidth_, previewHeight_);
 
         {
-            std::array<VkImageView, rawrcam::imaging::kRealtimeFramesInFlight> rawCopyViews{};
             std::array<VkImageView, rawrcam::imaging::kRealtimeFramesInFlight> linearViews{};
             std::array<VkImageView, rawrcam::imaging::kRealtimeFramesInFlight> tonemappedViews{};
             for (uint32_t i = 0; i < rawrcam::imaging::kRealtimeFramesInFlight; ++i) {
-                rawCopyViews[i] = frameSlots_[i].rawCopy.view;
                 linearViews[i] = frameSlots_[i].linear.view;
                 tonemappedViews[i] = frameSlots_[i].tonemapped.view;
             }
-            pipelineDiagnostics_.initialize(vulkanContext_.device(), rawWidth_, rawHeight_, previewWidth_,
-                                            previewHeight_, rawCopyViews, linearViews, tonemappedViews);
+            pipelineDiagnostics_.initialize(vulkanContext_.device(), previewWidth_, previewHeight_, linearViews,
+                                            tonemappedViews);
         }
 
         createFrameProcessor();

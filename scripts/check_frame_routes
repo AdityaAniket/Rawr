@@ -1,0 +1,132 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["pillow"]
+# ///
+"""Take one multiframe photo down each camera-frame route and report how its recovery backup was saved.
+
+    scripts/check_frame_routes               all routes
+    scripts/check_frame_routes cpu-copy      only the named ones
+
+The routes are the ones in app/src/main/cpp/pipeline/FrameRoute.h, forced with debug.rawr.* properties, so one phone
+covers devices it is not. The expectations are for a phone whose GPU can read camera buffers. Needs the debug app with
+multiframe on and the phone unlocked. Each route adds one photo to the gallery; the properties are put back and the
+app is closed at the end.
+"""
+import io
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parent.parent
+UI = str(ROOT / "scripts" / "ui")
+PKG = "com.rawr.camera.debug"
+PHOTOS = "/sdcard/DCIM/Camera"
+PROPS = ("debug.rawr.force_cpu_ingress", "debug.rawr.raw16_buffer_ingress", "debug.rawr.cpu_ring")
+IN_PLACE = "read in place from the ring"
+READBACK = "GPU readback"
+INGRESS = ("RAW_INGRESS_CPU_UPLOAD", "RAW_INGRESS_GPU_COPY", "RAW_INGRESS_GPU_REMOSAIC")
+
+# name: (what it stands for, properties, expected ingress line or None, expected backup)
+ROUTES = {
+    "buffer": ("GPU reads the camera buffer", {}, None, IN_PLACE),
+    "cpu-copy": ("the CPU copies each frame", {"debug.rawr.force_cpu_ingress": "1"}, "RAW_INGRESS_CPU_UPLOAD", IN_PLACE),
+    "gpu-convert": ("the GPU converts first", {"debug.rawr.raw16_buffer_ingress": "1"}, "RAW_INGRESS_GPU_COPY",
+                    READBACK),
+    "ring-gpu-only": ("ring the CPU cannot read", {"debug.rawr.cpu_ring": "0"}, None, READBACK),
+}
+
+
+def adb(*args: str) -> bytes:
+    return subprocess.run(["adb", *args], capture_output=True, check=True).stdout
+
+
+def shell(command: str) -> str:
+    return adb("shell", command).decode(errors="replace").strip()
+
+
+def ui(*args: str) -> None:
+    subprocess.run([UI, *args], check=True, capture_output=True)
+
+
+def set_prop(name: str, value: str) -> None:
+    shell(f"setprop {name} '{value}'" if value else f'setprop {name} ""')
+
+
+def photos() -> set[str]:
+    return set(shell(f"ls {PHOTOS} | grep '^RAWR_.*\\.jpg$' || true").split())
+
+
+def take_photo() -> tuple[str, str]:
+    """Press the shutter; return the new JPEG's name and the notes stored in it."""
+    before = photos()
+    ui("tap", "capture_shutter")
+    deadline = time.monotonic() + 90
+    while not (new := photos() - before):
+        if time.monotonic() > deadline:
+            raise RuntimeError("no photo appeared within 90 s")
+        time.sleep(1)
+    name = sorted(new)[-1]
+    size = None
+    while (now := shell(f"stat -c %s {PHOTOS}/{name}")) != size:
+        size = now
+        time.sleep(1)
+    data = adb("exec-out", "cat", f"{PHOTOS}/{name}")
+    return name, str(Image.open(io.BytesIO(data)).getexif().get(270, ""))
+
+
+def run_route(name: str) -> bool:
+    meaning, props, ingress, backup = ROUTES[name]
+    ui("stop")
+    for prop in PROPS:
+        set_prop(prop, props.get(prop, ""))
+    ui("app")
+    ui("wait", "capture_viewfinder", "-t", "20")
+    time.sleep(4)  # let the ring fill
+    photo, notes = take_photo()
+    # The app's own log of this launch: the system log is too chatty on some phones to still hold the first frames.
+    log = adb("exec-out", "run-as", PKG, "cat", "files/rawrcam_validation_current.txt").decode(errors="replace")
+
+    frames = re.search(r"^- Frames: (\d+)", notes, re.MULTILINE)
+    got_ingress = next((line for line in INGRESS if line in log), None)
+    got_backup = IN_PLACE if IN_PLACE in notes else READBACK if READBACK in notes else "not recorded"
+    crashed = not shell(f"pidof {PKG} || true")
+    problems = []
+    if not frames:
+        problems.append("not a multiframe photo (is multiframe on?)")
+    if got_ingress != ingress:
+        problems.append(f"ingress {got_ingress or 'camera buffer'}, expected {ingress or 'camera buffer'}")
+    if got_backup != backup:
+        problems.append(f"backup {got_backup}, expected {backup}")
+    if crashed:
+        problems.append("the app is no longer running (see adb logcat -b crash)")
+
+    print(f"{'ok  ' if not problems else 'FAIL'} {name:14} {meaning}: {frames.group(1) if frames else 1} frames, "
+          f"backup {got_backup}  [{photo}]")
+    for problem in problems:
+        print(f"       {problem}")
+    return not problems
+
+
+def main() -> int:
+    names = sys.argv[1:] or list(ROUTES)
+    if unknown := [n for n in names if n not in ROUTES]:
+        sys.exit(f"unknown route {unknown}; choose from {list(ROUTES)}")
+    if "mDreamingLockscreen=true" in shell("dumpsys window"):
+        sys.exit("unlock the phone first")
+    saved = {prop: shell(f"getprop {prop}") for prop in PROPS}
+    try:
+        results = [run_route(name) for name in names]
+    finally:
+        for prop, value in saved.items():
+            set_prop(prop, value)
+        ui("stop")
+    return 0 if all(results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
