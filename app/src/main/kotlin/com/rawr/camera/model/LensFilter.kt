@@ -23,6 +23,9 @@ enum class LensFilter(val label: String) {
     }
 
     companion object {
+        /** The lens Photo or Video was on, brought back as the mode changed: nobody picked it, so it takes no filter off. */
+        @Volatile var broughtBack: String? = null
+
         private val dualGainModes = setOf("DCG", "DSG", "DAG")
         private val fullResName = Regex("(^|\\s)\\d+(MP|>\\d+| SF)(\\s|$)", RegexOption.IGNORE_CASE)
 

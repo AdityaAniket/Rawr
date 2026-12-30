@@ -172,6 +172,8 @@ class NativeCaptureScreenController(
                     if (before.selectedLensId.isNotEmpty()) rememberModeLens(before.captureMode, zoomed ?: before.selectedLensId)
                     if (zoomed != null) com.rawr.camera.settings.model.DigitalZoomSettings.set(before.selectedLensId, 1f)
                     val target = modeLens(state.value.captureMode)
+                    // Its button keeps the filter set on it (Paulo, Dec 30: DG ALL left the 1x on the way through Video).
+                    com.rawr.camera.model.LensFilter.broughtBack = target ?: state.value.selectedLensId
                     if (target != null && target != state.value.selectedLensId) selectLens(target)
                 }
                 if (action !is RestoreCapturePreferences && action.isDurableCapturePreference()) {

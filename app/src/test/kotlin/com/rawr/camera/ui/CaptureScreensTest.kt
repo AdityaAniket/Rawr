@@ -56,6 +56,23 @@ class CaptureScreensTest {
         return answer
     }
 
+    /** DG ALL on the 1x, its Video on 1x Normal: there and back the filter stays; another lens that is not in it takes it off. */
+    @Test
+    fun theLensFilterStaysOverAChangeBetweenPhotoAndVideo() {
+        fun lens(id: String) = com.rawr.camera.model.LensCapability(id, id, "1", "", "wide")
+        DockLayout.useForTests(0)
+        LensFilterStore.set(context, mapOf("wide" to LensFilter.DgAll))
+        LensFilterStore.used(context, lens("1x DCG"))
+        LensFilter.broughtBack = "1x Normal"
+        LensFilterStore.used(context, lens("1x Normal"))
+        assertEquals(LensFilter.DgAll, LensFilterStore.filters["wide"])
+        LensFilter.broughtBack = "1x DCG"
+        LensFilterStore.used(context, lens("1x DCG"))
+        assertEquals(LensFilter.DgAll, LensFilterStore.filters["wide"])
+        LensFilterStore.used(context, lens("1x 50MP"))
+        assertEquals(null, LensFilterStore.filters["wide"])
+    }
+
     private fun show(style: Int) {
         LensFilterStore.clear(context)
         DockLayout.useForTests(style)

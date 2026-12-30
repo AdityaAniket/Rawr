@@ -16,6 +16,7 @@ internal object LensFilterStore {
     private const val PREFS = "rawr_lens_groups"
     private const val KEY = "filter:"
     private var loaded = false
+    private var opened = false
     /** As set in the panel, on whichever screen. */
     var saved by mutableStateOf<Map<String, LensFilter>>(emptyMap())
         private set
@@ -68,14 +69,22 @@ internal object LensFilterStore {
         return LensFilter.shown(members, selectedId, filter, prefs(context).getString(memoryKey(key, filter), null))
     }
 
-    /** The lens [lens] is in use, however it was picked: its button remembers it, and drops a filter that does not hold it. */
+    /**
+     * The lens [lens] is in use, however it was picked: its button remembers it, and drops a filter that does not hold it -
+     * but not when a change between Photo and Video brought it back, nor for the lens Rawr opens on.
+     */
     fun used(context: Context, lens: LensCapability) {
         load(context)
+        if (!opened && LensFilter.broughtBack == null) LensFilter.broughtBack = lens.id
+        opened = true
+        val broughtBack = LensFilter.broughtBack == lens.id
+        if (!broughtBack) LensFilter.broughtBack = null
         val key = lens.barGroup
         val filter = filterOf(key)
         // An in-sensor zoom is left again for the lens it came from, in the filter that one had.
         if (filter != LensFilter.All && LensFilter.isIsz(lens.id)) return
         if (!filter.holds(lens)) {
+            if (broughtBack) return
             set(context, filters - key)
             prefs(context).edit().putString(key, lens.id).apply()
         } else prefs(context).edit().putString(memoryKey(key, filter), lens.id).apply()
