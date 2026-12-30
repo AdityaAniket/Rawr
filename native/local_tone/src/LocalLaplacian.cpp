@@ -60,6 +60,8 @@ constexpr std::uint32_t kBindings = 13;  // 0-6 buffers, 7 image, 8 coefficients
 constexpr bool isImageBinding(std::uint32_t b) { return b == 7 || b == 11; }
 constexpr std::uint32_t kAnchorsPerBatch = 4;
 constexpr std::uint32_t kRemapStrip = 8;  // llf_remap0.comp STRIP
+constexpr std::uint64_t kLivePixels = 4u << 20;  // ensureRemap
+constexpr std::uint32_t kLiveBatches = 8;  // 32 anchors, 0.66 stops apart (llfPlan)
 constexpr std::uint32_t kHistBins = 4096;  // 1/128 stop over [-16, 16) stops
 constexpr float kHistLo = -16.0f, kHistScale = 128.0f;
 constexpr std::uint32_t kFlagDebug = 1u, kFlagCoarseIsG = 2u, kFlagTarget2 = 4u;
@@ -326,8 +328,11 @@ struct LocalLaplacianProcessor::Impl {
 
     // The remapped pyramids of all batches: their number is known with the plan. Only grows; the slot is not in flight
     // and the analysis recorded before does not use R.
+    // Rawr 17U fork: a viewfinder or video image takes room at once for the widest scene (16 stops under 1.0 to 5 over it),
+    // so a view that widens while recording never allocates.
     void ensureRemap(Slot& slot, std::uint32_t batches) {
         if (slot.batches >= batches) return;
+        if (std::uint64_t(slot.w) * slot.h <= kLivePixels) batches = std::max(batches, kLiveBatches);
         rawr::vk::DeviceObjects fresh(gpu.device);
         std::uint64_t bytes = 0;
         slot.r = buffer(fresh, std::uint64_t(slot.rStride) * batches * (config.halfPyramid ? 8 : 16), false, bytes);
