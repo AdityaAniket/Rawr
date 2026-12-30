@@ -392,8 +392,14 @@ void SessionFrameCallbacks::updateRawrAe(const image_scopes::SceneExposureStatsD
     // controller (kept for its return) but must not set the new lens's exposure.
     // Rawr 17U fork: Ed's #249 reads a recording's picture right, 0 to 0.5 EV lighter than before (about 0.3 on the 17U), so
     // recordings would come out that much darker. This keeps their brightness, and gives the viewfinder before REC the same.
+    // On the key, before the highlight guard: the misreading left green right, so in a scene with strong highlights the
+    // guard took nearly all of it back (Dec 30, 14:45 and 14:49: added after the guard, 0.3 EV lighter than before).
     const float videoLiftEv = context.video ? videoLift() : 0.0f;
-    if (const auto step = rawrAe_->update(f, settings, context.userEv + videoLiftEv, meterPolicy, filterPolicy);
+    if (videoLiftEv != 0.0f) {
+        meterPolicy.targetKey *= std::exp2(videoLiftEv);
+        meterPolicy.linearMeanTarget *= std::exp2(videoLiftEv);
+    }
+    if (const auto step = rawrAe_->update(f, settings, context.userEv, meterPolicy, filterPolicy);
         step && (generation == 0 || context.generation == 0 || generation == context.generation)) {
         if (const auto mean = rawrcam::camera::histogramMeanEv(stats->weightedBins, clipLuma); mean && generation != 0 && !loficActive)
             shownExposure_ = {generation, timestampNs, *mean - exposure->logExposure(), step->targetLogExposure};
