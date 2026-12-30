@@ -70,6 +70,12 @@ class VideoFastPath final {
     };
     bool localToneAvailable() const noexcept { return filmLowPipeline_ != VK_NULL_HANDLE; }
 
+    // Rawr 17U fork (Dec 29): a colour step ahead of the bake, for a lens's DCP profile. The render is a table of
+    // white-balanced camera colours, the very basis a DCP stage edits, so the stage runs on a copy of the table's grid
+    // (n x n*n texels) in place of the 4K frame, and the regular tonemap bakes that copy. Without it nothing changes:
+    // the shared grid is baked as before. Not in film mode (no bake there).
+    using GridPass = std::function<void(VkCommandBuffer, VkImageView grid, uint32_t width, uint32_t height)>;
+
     // Rawr 17U fork: the scene meter's image (auto exposure while recording). The full path meters its demosaiced
     // frame; this pass has none, so with [meter] it bins the RAW into a quarter-size linear camera-colour image
     // (RGBA16F, GENERAL, ready for compute reads) the caller hands to the meter. Without it Rawr AE got no frames
@@ -94,7 +100,7 @@ class VideoFastPath final {
                 const EncoderTarget& target, uint32_t queueFamily, VkImageView monitorView, bool monitorEnabled, VkQueryPool stagePool,
                 const Warp* warp = nullptr, const std::function<void()>& beforeRelease = {},
                 const FilmPass* film = nullptr, bool meter = false, const VideoDemosaic::Frame* meterFrame = nullptr,
-                const LocalTonePass* localTone = nullptr);
+                const LocalTonePass* localTone = nullptr, const GridPass* gridPass = nullptr);
     // Rawr 17U fork: whether the last record() metered `meterFrame` (the live frame) rather than `frame`.
     bool meteredLive() const noexcept { return meteredLive_; }
 
@@ -136,6 +142,7 @@ class VideoFastPath final {
     // Film mode, per frame slot: the image the engine films and its film frame (RGBA16F, sampled by the pass).
     std::array<rawrcam::vulkan::OwnedImage, kSlots> filmIn_{}, filmOut_{};
     std::array<rawrcam::vulkan::OwnedImage, kSlots> toneIn_{};  // Local tone without the film: its small image
+    std::array<rawrcam::vulkan::OwnedImage, kSlots> gridEdit_{};  // GridPass: the grid's copy it edits, per frame slot
     // The scene meter's image per slot, and the descriptor sets that write it (binding 8).
     VkPipeline meterLowPipeline_ = VK_NULL_HANDLE;
     std::array<rawrcam::vulkan::OwnedImage, kSlots> meter_{};

@@ -40,6 +40,8 @@ bool VideoRecorder::stabilizerWarpPossible() const noexcept {
     return demosaic && !(demosaic->resampled() && !demosaic->liveAtBase()) && (demosaic->sensorScale() == 1u || demosaic->sensorScale() == 2u);
 }
 
+static bool dcpFastEnabled();  // below
+
 int VideoRecorder::stabilizerReach(const VideoProcessingConfig& config, bool dcp) const noexcept {
     const auto* demosaic = resources_.demosaic_.get();
     if (!demosaic) return -1;
@@ -54,7 +56,7 @@ int VideoRecorder::stabilizerReach(const VideoProcessingConfig& config, bool dcp
     if (!(fast->half() ? demosaic->fastHalfGeometry() : demosaic->fastGeometry())) return 1;
     if (config.highlightEnabled || config.waveletDenoiseStrength > 0.0f) return 1;
     if (resources_.processingKey_.fccSteps != 0u || resources_.processingKey_.defringeStrength > 0.0f) return 1;
-    if (dcp) return 1;
+    if (dcp && !dcpFastEnabled()) return 1;
     if (film_ && !fast->filmAvailable()) return 1;
     if (!live && demosaic->sensorScale() != 1u) return 1;
     const bool level = rawrcam::geometry::stabilizerEngine().levelHorizon();
@@ -75,6 +77,21 @@ static bool fastZoomEnabled() {
     if ((calls.fetch_add(1, std::memory_order_relaxed) % 120u) == 0u) {
         char value[PROP_VALUE_MAX]{};
         cached.store(!(__system_property_get("debug.rawr.fast_zoom", value) > 0 && value[0] == '0'),
+                     std::memory_order_relaxed);
+    }
+    return cached.load(std::memory_order_relaxed);
+}
+
+// Rawr 17U fork (Dec 29): a lens's DCP profile inside the fast pass (applied to its colour table, VideoFastPath's
+// GridPass) instead of sending the recording to the full path, whose 4K DCP step left the GPU no room on the 17U (4K30:
+// ~25 ms a frame, frames lost once the phone warmed up). Off with `adb shell setprop debug.rawr.video.dcp_fast 0` (the
+// full path, as before).
+static bool dcpFastEnabled() {
+    static std::atomic<uint32_t> calls{0};
+    static std::atomic<bool> cached{true};
+    if ((calls.fetch_add(1, std::memory_order_relaxed) % 120u) == 0u) {
+        char value[PROP_VALUE_MAX]{};
+        cached.store(!(__system_property_get("debug.rawr.video.dcp_fast", value) > 0 && value[0] == '0'),
                      std::memory_order_relaxed);
     }
     return cached.load(std::memory_order_relaxed);
@@ -723,7 +740,7 @@ void VideoRecorder::record(VkCommandBuffer command, uint32_t frameSlot, uint32_t
         fastReason = "denoise";
     else if (resources_.processingKey_.fccSteps != 0u || resources_.processingKey_.defringeStrength > 0.0f)
         fastReason = "fcc_defringe";
-    else if (dcp)
+    else if (dcp && !dcpFastEnabled())
         fastReason = "dcp";
     else if (lensDistortion || lensMirror != 0u)
         fastReason = "geometry";
@@ -738,9 +755,11 @@ void VideoRecorder::record(VkCommandBuffer command, uint32_t frameSlot, uint32_t
     // colour on its own, which a gain cannot carry: the full path.
     const auto toneLuma =
         develop::rendered::dynamicRangeLuma(cameraToAp1, params.aePostGain * std::exp2(params.exposureEV));
-    const auto fastLook = resources_.fastBake_ && resources_.fastBake_->lookEngine()
-                              ? resources_.requestedLook()
-                              : std::optional<tonemap_integration::LookSpec>{};
+    auto fastLook = resources_.fastBake_ && resources_.fastBake_->lookEngine()
+                        ? resources_.requestedLook()
+                        : std::optional<tonemap_integration::LookSpec>{};
+    // The camera profile's own tone curve is what the Profile curve tonemap uses (as on the full path).
+    if (fastLook && dcp) fastLook->profileToneCurve = dcp->toneCurve;
     const auto fastRange =
         fastLook ? tonemap_integration::decodeDynamicRange(*fastLook) : tonemap_integration::LookDynamicRange{};
     const bool fastTone = fastLook && fastRange.localLaplacian();
@@ -752,10 +771,10 @@ void VideoRecorder::record(VkCommandBuffer command, uint32_t frameSlot, uint32_t
     videoPathState().store(fastReason ? fastReason : "fast", std::memory_order_relaxed);
     if (!resources_.fastLogged_) {
         resources_.fastLogged_ = true;
-        __android_log_print(ANDROID_LOG_INFO, "RawrNativeVideo", "VIDEO_FAST_PATH active=%d reason=%s live=%d localTone=%d shadows=%.0f range=%.1f",
+        __android_log_print(ANDROID_LOG_INFO, "RawrNativeVideo", "VIDEO_FAST_PATH active=%d reason=%s live=%d localTone=%d shadows=%.0f range=%.1f dcp=%d",
                             fastReason ? 0 : 1, fastReason ? fastReason : "none",
                             resources_.demosaic_->liveZoom() ? 1 : 0, fastTone ? 1 : 0, double(fastRange.shadows),
-                            double(fastRange.target));
+                            double(fastRange.target), dcp ? 1 : 0);
         resources_.fastZoomed_ = fastReason && std::strcmp(fastReason, "zoom") == 0;
     } else if (resources_.fast_ && resources_.demosaic_->liveZoom()) {
         const bool zoomed = fastReason && std::strcmp(fastReason, "zoom") == 0;
@@ -785,6 +804,16 @@ void VideoRecorder::record(VkCommandBuffer command, uint32_t frameSlot, uint32_t
         tonemap::TonemapRecordInfo bakeTone{};
         bakeTone.cameraToWorkingColumnMajor3x3 = cameraToAp1.data();
         bakeTone.params = params;
+        // Rawr 17U fork (Dec 29): the lens's DCP profile, on the pass's colour table (Ed's stage, this slot's own).
+        VideoFastPath::GridPass dcpPass;
+        if (dcp)
+            dcpPass = [&](VkCommandBuffer cmd, VkImageView grid, uint32_t gridWidth, uint32_t gridHeight) {
+                auto& processor = resources_.dcp_[frameSlot];
+                if (!processor) processor = std::make_unique<develop::rendered::DcpRenderStage>(
+                    resources_.context_.physicalDevice(), resources_.context_.device(), true);
+                processor->record(cmd, dcp, rawFrame.cameraToLinearSrgb, dcpWeight1, gridWidth, gridHeight, grid,
+                                  VK_NULL_HANDLE, !resources_.fastBake_->lookEngine());
+            };
         const auto& buffer = *output_.yuvFrames_[imageIndex].buffer;
         VideoFastPath::FilmPass filmPass{};
         if (filmFused) {
@@ -815,7 +844,7 @@ void VideoRecorder::record(VkCommandBuffer command, uint32_t frameSlot, uint32_t
                                      output_.recordPip(command, imageIndex, pipSpace[0], pipSpace[1]);
                                  },
                                  filmFused ? &filmPass : nullptr, bool(sceneMeter), meterFrame,
-                                 fastTone ? &tonePass : nullptr);
+                                 fastTone ? &tonePass : nullptr, dcp ? &dcpPass : nullptr);
         meteredLive_ = bool(sceneMeter) && resources_.fast_->meteredLive();
         // Rawr 17U fork: the scene meter (auto exposure while recording) on the pass's small camera-colour image -
         // the fast pass has no demosaiced frame for it, and without it the exposure froze when the recording began.

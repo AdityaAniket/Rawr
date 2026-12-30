@@ -370,6 +370,7 @@ void VideoFastPath::destroy() noexcept {
     meterLowPipeline_ = VK_NULL_HANDLE;
     for (auto& image : meter_) rawrcam::vulkan::destroyOwnedImage(device_, image);
     for (auto& image : toneIn_) rawrcam::vulkan::destroyOwnedImage(device_, image);
+    for (auto& image : gridEdit_) rawrcam::vulkan::destroyOwnedImage(device_, image);
     for (auto& image : filmIn_) rawrcam::vulkan::destroyOwnedImage(device_, image);
     for (auto& image : filmOut_) rawrcam::vulkan::destroyOwnedImage(device_, image);
     if (pipelineLayout_) vkDestroyPipelineLayout(device_, pipelineLayout_, nullptr);
@@ -391,7 +392,8 @@ void VideoFastPath::record(VkCommandBuffer command, uint32_t frameSlot, const Vi
                            tonemap::TonemapRecordInfo tone, const EncoderTarget& target, uint32_t queueFamily,
                            VkImageView monitorView, bool monitorEnabled, VkQueryPool stagePool, const Warp* warp,
                            const std::function<void()>& beforeRelease, const FilmPass* film, bool meter,
-                           const VideoDemosaic::Frame* meterFrame, const LocalTonePass* localTone) {
+                           const VideoDemosaic::Frame* meterFrame, const LocalTonePass* localTone,
+                           const GridPass* gridPass) {
     meteredLive_ = false;
     if (frameSlot >= kSlots || !target.buffer || (!frame.rawBuffer && !frame.rawView) || frame.cfa > 3u ||
         frame.white <= 0.0f)
@@ -482,7 +484,38 @@ void VideoFastPath::record(VkCommandBuffer command, uint32_t frameSlot, const Vi
     const rawrcam::vulkan::OwnedImage* low =
         filmMode ? &filmIn_[frameSlot] : (toneMode ? &toneIn_[frameSlot] : nullptr);
     tone.commandBuffer = command;
-    tone.input = {grid_.view, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_GENERAL, n, n * n};
+    // Rawr 17U fork (Dec 29): with a GridPass (a lens's DCP profile) the bake reads this slot's own copy of the grid,
+    // filled from the same upload buffer and edited by the pass; otherwise the shared grid, as before.
+    VkImageView bakeInput = grid_.view;
+    if (!filmMode && gridPass != nullptr && *gridPass) {
+        auto& image = gridEdit_[frameSlot];
+        const bool fresh = image.image == VK_NULL_HANDLE;
+        if (fresh)
+            image = rawrcam::vulkan::createOwnedImage(physical_, device_, n, n * n, VK_FORMAT_R16G16B16A16_SFLOAT,
+                                                      VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        // Rewritten whole: what this slot's previous frame left in it is not kept.
+        VkImageMemoryBarrier fill = imageBarrier(image.image, VK_IMAGE_LAYOUT_UNDEFINED,
+                                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                                 fresh ? 0 : VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+        vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &fill);
+        VkBufferImageCopy copy{};
+        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.imageExtent = {n, n * n, 1};
+        vkCmdCopyBufferToImage(command, gridUpload_.buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        VkImageMemoryBarrier filled =
+            imageBarrier(image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+                         VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+        vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0,
+                             nullptr, 0, nullptr, 1, &filled);
+        (*gridPass)(command, image.view, n, n * n);
+        VkImageMemoryBarrier edited = imageBarrier(image.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                                                   VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+        vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0,
+                             nullptr, 0, nullptr, 1, &edited);
+        bakeInput = image.view;
+    }
+    tone.input = {bakeInput, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_GENERAL, n, n * n};
     tone.output = {lut_.view, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_GENERAL, n, n * n};
     tone.monitor = {bakeMonitor_.view, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_LAYOUT_GENERAL, (n + 1u) / 2u,
                     (n * n + 1u) / 2u};
