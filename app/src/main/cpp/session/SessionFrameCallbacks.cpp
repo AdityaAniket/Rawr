@@ -27,6 +27,14 @@
 #include "geometry/StabilizerTuning.h"
 
 namespace rawrcam::session {
+namespace {
+// Rawr 17U fork: added to auto exposure in Video, EV (see its use). debug.rawr.video_lift: hundredths of an EV, to compare.
+float videoLift() noexcept {
+    char value[PROP_VALUE_MAX] = {};
+    if (__system_property_get("debug.rawr.video_lift", value) <= 0) return 0.3f;
+    return std::clamp(float(std::atoi(value)) * 0.01f, -1.0f, 1.0f);
+}
+}  // namespace
 
 SessionFrameCallbacks::SessionFrameCallbacks(SessionEngine* engine) : engine_(engine) {}
 
@@ -252,6 +260,7 @@ void SessionFrameCallbacks::updateRawrAe(const image_scopes::SceneExposureStatsD
     auto* controller = engine_->cameraControls_.controller();
     if (!controller) return;
     const auto context = controller->rawrAeContext();
+    videoMode_.store(context.video, std::memory_order_relaxed);
     // Night Astro's probe (Dec 9): every viewfinder frame's brightness, also when rawr AE isn't running (Night sets
     // a manual exposure; the viewfinder runs it at 1/5 s with the ISO raised for the rest).
     if (stats && clipLuma > 0.0f && !(metadata.optimizedStillRequestId && *metadata.optimizedStillRequestId != 0)) {
@@ -381,7 +390,10 @@ void SessionFrameCallbacks::updateRawrAe(const image_scopes::SceneExposureStatsD
     filterPolicy.sensorLeadsDarkening = responsiveVideo;
     // Only the lens in use asks for an exposure: a frame still in flight from the lens just left meters its own
     // controller (kept for its return) but must not set the new lens's exposure.
-    if (const auto step = rawrAe_->update(f, settings, context.userEv, meterPolicy, filterPolicy);
+    // Rawr 17U fork: Ed's #249 reads a recording's picture right, 0 to 0.5 EV lighter than before (about 0.3 on the 17U), so
+    // recordings would come out that much darker. This keeps their brightness, and gives the viewfinder before REC the same.
+    const float videoLiftEv = context.video ? videoLift() : 0.0f;
+    if (const auto step = rawrAe_->update(f, settings, context.userEv + videoLiftEv, meterPolicy, filterPolicy);
         step && (generation == 0 || context.generation == 0 || generation == context.generation)) {
         if (const auto mean = rawrcam::camera::histogramMeanEv(stats->weightedBins, clipLuma); mean && generation != 0 && !loficActive)
             shownExposure_ = {generation, timestampNs, *mean - exposure->logExposure(), step->targetLogExposure};
@@ -395,7 +407,7 @@ void SessionFrameCallbacks::updateRawrAe(const image_scopes::SceneExposureStatsD
             __android_log_print(ANDROID_LOG_INFO, "RawrAe",
                                 "RAWR_AE_METER mode=%d metering=%d spot=%d focusArea=%d video=%d ev100=%.1f needEv=%.2f "
                                 "guardEv=%.2f headroomEv=%.2f userEv=%.2f t=%lldus iso=%d tuned17u=%d brightLiftEv=%.2f recoverEv=%.2f shadows=%.0f "
-                                "rangeCut=%.2f dimLiftEv=%.2f dimOverEv=%.2f peakNeedEv=%.2f highlights=-%.0f blacks=-%.2f brightOverEv=%.2f brightTenthEv=%.2f baseRange=%.2f darkTenthEv=%.2f cloudy=%.2f",
+                                "rangeCut=%.2f dimLiftEv=%.2f dimOverEv=%.2f peakNeedEv=%.2f highlights=-%.0f blacks=-%.2f brightOverEv=%.2f brightTenthEv=%.2f baseRange=%.2f darkTenthEv=%.2f cloudy=%.2f videoLiftEv=%.2f",
                                 context.mode, context.config.metering, context.spotActive ? 1 : 0,
                                 context.focusArea ? 1 : 0, context.video ? 1 : 0, double(step->metered.sceneEv100),
                                 step->metered.highlightNeedEv, double(step->metered.guardEv), double(step->headroomEv),
@@ -404,7 +416,8 @@ void SessionFrameCallbacks::updateRawrAe(const image_scopes::SceneExposureStatsD
                                 double(step->metered.guardRecoverEv), double(sceneShadows_), double(sceneRangeCut_),
                                 double(step->metered.dimLiftEv), double(step->metered.dimOverEv),
                                 double(step->metered.peakNeedEv), double(sceneHighlightsCut_), double(sceneBlacks_), double(step->metered.brightOverEv),
-                                double(step->metered.brightTenthEv), double(sceneBaseRange), double(step->metered.darkTenthEv), double(step->metered.cloudy));
+                                double(step->metered.brightTenthEv), double(sceneBaseRange), double(step->metered.darkTenthEv), double(step->metered.cloudy),
+                                double(videoLiftEv));
         int64_t normalNs = 0;
         if (loficPhoto && !context.spotActive && settings.mode != ae::Mode::ShutterPriority) {
             normalNs = lae::normalShutter(step->metered, settings, loficNormal_, timestampNs, filterPolicy);
@@ -722,8 +735,9 @@ void SessionFrameCallbacks::updateWbPick(const image_scopes::SceneExposureStatsD
     {
         std::lock_guard<std::mutex> lock(engine_->wbPickMutex_);
         if (!engine_->wbPickPending_) return;
-        // The meter input is camera RGB after the frame's WB gains: equal
-        // channels there are neutral in the render. Needs enough unclipped
+        // The sums are camera RGB after the frame's WB gains (the scopes
+        // processor balances a recording's picture): equal channels are neutral
+        // in the render. Needs enough unclipped
         // samples with signal; otherwise try the next frames, then give up.
         constexpr uint32_t kMinSamples = 16;
         const bool usable = stats && stats->wbSampleCount >= kMinSamples && stats->wbSampleSum[1] > 0u;

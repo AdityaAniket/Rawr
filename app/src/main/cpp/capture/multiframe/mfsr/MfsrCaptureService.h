@@ -73,6 +73,11 @@ class MfsrCaptureService {
     // Persistent render engines toggle (Settings > Experimental > Persistent
     // Engine). Safe any time; takes effect on the next capture at the latest.
     // Default off preserves per-capture rebuilds exactly.
+    // Rawr 17U fork: the merge engines are kept ready for the lens in use (configure with warmEnabled).
+    [[nodiscard]] bool warm() noexcept {
+        std::lock_guard<std::mutex> lock(queueMutex_);
+        return warmArenaBytes_ != 0;
+    }
     void setPersistentEngineEnabled(bool enabled) noexcept {
         persistentEngineEnabled_ = enabled;
         renderedStill_.setEnginePersistenceEnabled(enabled);

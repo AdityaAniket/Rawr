@@ -919,6 +919,8 @@ void SessionEngine::consumeIngress(imaging::FrameIngressQueue::Event event, imag
         // leases on those events rather than depending on an idle ingress poll.
         realtime_.coordinator().releaseCompletedSlots(false);
         if (realtime_.coordinator().takeBridgeRequest()) realtime_.ensureMultiframeBridge(/*frameNeedsIt=*/true);
+        // Rawr 17U fork: the ring that waited for HDR+ Bracketed's last frames (applyMultiframeSwitchLocked).
+        if (!multiframeWanted_ && !multiframePressInFlight_) applyMultiframeSwitchLocked();
         if (raw)
             realtime_.coordinator().onRawFrame(std::move(std::get<imaging::RawFrameLease>(event.payload)));
         else if (const auto* metadata = std::get_if<metadata::FrameMetadataSnapshot>(&event.payload))

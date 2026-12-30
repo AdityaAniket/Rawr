@@ -386,7 +386,9 @@ void SessionEngine::detachPresentationSurface() noexcept {
     // Surface retirement already follows Camera2 retirement and the GPU idle
     // wait above. A detached still defers this entire function until done.
     // Keep multiframe lifecycle outside this single-frame optimization.
-    if (!hqStillDetachedWorkActive() && !capture_.multiframe().experimentalMultiframeEnabled()) {
+    // Rawr 17U fork: in Video multiframe is off only for its ring (Ed's #252): the viewfinder's resources stay, as before.
+    if (!hqStillDetachedWorkActive() && !capture_.multiframe().experimentalMultiframeEnabled() &&
+        !pipelineCallbacks_.videoMode()) {
         try {
             realtime_.coordinator().releaseCompletedSlots(true);
             realtime_.releaseIdlePreviewResources();

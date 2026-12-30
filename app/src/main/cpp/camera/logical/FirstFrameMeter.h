@@ -29,10 +29,6 @@ struct FirstFrameInput {
     float white = 0.0f;
     std::array<float, 4> wb{};        // R, Gr, Gb, B
     std::array<float, 3> lumaRow{};   // camera RGB (after wb) -> luma
-    // Rawr 17U fork (Dec 28): while recording the GPU's meter reads the picture before the white balance (VideoFastPath's meter image,
-    // the full path's demosaic), against the same ceilings. Read after it here, each new lens counted 0.3 to 0.5 EV brighter and came
-    // on that much too dark (Paulo's beach recording, Dec 28).
-    bool beforeWb = false;
     const float* shading = nullptr;   // 4 gains (R, Gr, Gb, B) a point, row by row; none = 1
     uint32_t shadingWidth = 0, shadingHeight = 0;
     std::array<float, 4> area{0.0f, 0.0f, 1.0f, 1.0f};  // the part of the frame shown (the recording's crop)
@@ -90,7 +86,7 @@ inline FirstFrameStats meterFirstFrame(const FirstFrameInput& in, uint32_t colum
             for (uint32_t s = 0; s < 4; ++s) {
                 const uint32_t c = site[s];
                 const float range = std::max(1.0f, in.white - in.black[c]);
-                ch[c] = std::clamp((float(raw[s]) - in.black[c]) / range, 0.0f, 1.0f) * (in.beforeWb ? 1.0f : in.wb[c]) * (gains ? gains[c] : 1.0f);
+                ch[c] = std::clamp((float(raw[s]) - in.black[c]) / range, 0.0f, 1.0f) * in.wb[c] * (gains ? gains[c] : 1.0f);
             }
             const float rgb[3] = {ch[0], 0.5f * (ch[1] + ch[2]), ch[3]};
             float luma = 0.0f, peak = 0.0f;

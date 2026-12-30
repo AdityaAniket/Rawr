@@ -35,6 +35,8 @@ class SessionFrameCallbacks final : public pipeline::FrameLifecyclePort,
         float blue = 0.0f;  // the share of the deeper daylight blue, as the viewfinder shows it
     };
     Daylight17u daylight17u() const;
+    // Rawr 17U fork: the camera is in Video (as the last metered frame said).
+    [[nodiscard]] bool videoMode() const noexcept { return videoMode_.load(std::memory_order_relaxed); }
     // While on, the scene meter runs on every viewfinder frame even with rawr AE off (Night's manual exposure).
     void setNightProbeActive(bool on) {
         nightProbeActive_.store(on, std::memory_order_relaxed);
@@ -135,6 +137,7 @@ class SessionFrameCallbacks final : public pipeline::FrameLifecyclePort,
     mutable std::mutex probeMutex_;
     NightProbe probe_;
     std::atomic<bool> nightProbeActive_{false};
+    std::atomic<bool> videoMode_{false};  // Rawr 17U fork
     // Rawr 17U fork (Dec 15): one controller per lens (camera generation). A lens switch keeps the one it leaves (the
     // lens stays parked at that controller's last request) and takes back the one of the lens it returns to, so
     // fast dialing never starts a lens's exposure over; the in-flight frames of the lens left meter their own.

@@ -93,18 +93,6 @@ int main() {
     }
     // Nothing to read: nothing said.
     assert(meterFirstFrame(FirstFrameInput{}).data.sampleCount == 0);
-    // Recording: before the white balance, as the GPU's meter there, against the same clip.
-    {
-        const auto pixels = raw(3, grey, 0.0f, 0.0f);
-        auto in = input(pixels, 3);
-        const auto after = meterFirstFrame(in);
-        in.beforeWb = true;
-        const auto before = meterFirstFrame(in);
-        const float own = 0.3f * grey[0] + 0.6f * grey[1] + 0.1f * grey[2];
-        assert(std::abs(key(before) - std::log2(own)) < 0.1f && std::abs(key(after) - std::log2(0.1f)) < 0.1f);
-        assert(before.clipLuma == after.clipLuma);
-    }
-
     // Dec 28: an in-sensor zoom's RAW, the same colours in 2x2 blocks, reads as the plain one.
     {
         const float sea[3] = {0.03f, 0.10f, 0.14f};

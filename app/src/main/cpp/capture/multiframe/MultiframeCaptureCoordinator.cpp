@@ -84,8 +84,8 @@ void MultiframeCaptureCoordinator::configureFullSize(uint32_t width, uint32_t he
     mfsrService_->configure(config_, experimentalMultiframeEnabled_);
 }
 void MultiframeCaptureCoordinator::configure(uint32_t width, uint32_t height, uint32_t cfa) {
-    if (configured_ && !fullSizeOnly_ && !fullSizeExpected_ && experimentalMultiframeEnabled_ && recordingProbe_ &&
-        recordingProbe_()) {
+    // Also with multiframe off for Video (Ed's #252): the merge engines are left alone while recording just the same.
+    if (configured_ && !fullSizeOnly_ && !fullSizeExpected_ && recordingProbe_ && recordingProbe_()) {
         cancelPreparedMultiframeCapture();
         abandonActiveBracket();
         config_ = {width, height, cfa};
@@ -125,6 +125,9 @@ void MultiframeCaptureCoordinator::setExperimentalMultiframeEnabled(bool enabled
     // separate opt-in compressed path and does not keep the RAW ring alive.
     resetZsl();
     if (experimentalMultiframeEnabled_) initializeZslIfNeeded();
+    // Rawr 17U fork: back from Video, where a lens change may have let the merge engines go: ready for the first photo.
+    if (experimentalMultiframeEnabled_ && configured_ && !fullSizeOnly_ && !mfsrService_->warm())
+        mfsrService_->configure(config_, true);
 }
 
 void MultiframeCaptureCoordinator::setPersistZslRingEnabled(bool enabled) noexcept {
