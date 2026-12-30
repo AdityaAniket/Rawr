@@ -374,6 +374,8 @@ std::unique_ptr<multiframe::MultiframeWorkItem> loadBurst(const std::string& pat
     });
     auto& b = *work->capture;
     b.recoveryImages = uploaded;
+    // Quad frames must not take the Bayer hot pixel step: two pixels away is another colour there.
+    b.quadMerge = job.tuning.quadMerge != 0;
     // A quad merge builds its Bayer base from the journal's reference, loaded whole or not.
     if (!lazy && job.tuning.quadMerge) b.readJournalFrame = journalFrameReader(path);
     b.metadata = job.metadata;
