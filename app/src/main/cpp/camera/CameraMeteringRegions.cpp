@@ -35,6 +35,10 @@ std::optional<CameraMeteringRegion> tapFocusRegion(const metadata::SensorGeometr
     return pointRegion(geometry, point, 10);
 }
 
+std::optional<CameraMeteringRegion> centreFocusRegion(const metadata::SensorGeometry& geometry) {
+    return pointRegion(geometry, {0.5f, 0.5f}, 6);
+}
+
 std::optional<CameraMeteringRegion> faceFocusRegion(const metadata::SensorGeometry& geometry,
                                                     const FaceDetection& face) {
     const auto* base = meteringArray(geometry);

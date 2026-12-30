@@ -261,6 +261,23 @@ FrameColorTransform deriveFrameColorTransform(const metadata::FrameMetadataSnaps
     return out;
 }
 
+bool setDaylightWhite(metadata::FrameMetadataSnapshot& f, float kelvin) {
+    if (!f.cameraContext || !(kelvin >= 4000.0f && kelvin <= 7000.0f)) return false;
+    // CIE daylight locus, 4000 to 7000 K.
+    const double t = 1000.0 / double(kelvin);
+    const double x = 0.244063 + 0.09911 * t + 2.9678 * t * t - 4.6070 * t * t * t;
+    const double y = -3.0 * x * x + 2.870 * x - 0.275;
+    const auto neutral = math::dngCameraNeutralForWhite(dngColorSpecInput(f.cameraContext->color),
+                                                        {static_cast<float>(x), static_cast<float>(y), true});
+    if (!neutral) return false;
+    const float r = 1.0f / (*neutral)[0], b = 1.0f / (*neutral)[2];
+    if (!std::isfinite(r) || !std::isfinite(b) || r < 1.0f || b < 1.0f || r > 4.0f || b > 4.0f) return false;
+    f.neutralColorPoint = {(*neutral)[0], 1.0f, (*neutral)[2]};
+    f.hasNeutralColorPoint = true;
+    f.colorCorrectionGainsRggb = {r, 1.0f, 1.0f, b};
+    return true;
+}
+
 std::string describe(const FrameColorTransform& state, const metadata::FrameMetadataSnapshot& frameMetadata) {
     std::ostringstream s;
     s << "PREVIEW_COLOR_STATE generation="

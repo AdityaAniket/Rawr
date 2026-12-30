@@ -6,6 +6,7 @@
 
 #include <spektrafilm/SpektraFilm.h>
 
+#include "camera/LensHandover.h"
 #include "diagnostics/timing/GpuTimingTracker.h"
 #include "geometry/Stabilizer.h"
 #include "geometry/StabilizerTuning.h"
@@ -37,7 +38,10 @@ class VideoRecorder final {
     bool meteredLive() const noexcept { return meteredLive_; }
     // Rawr 17U fork (Dec 23, audit 10): the zoom of the frame the next record() draws (its own lens's, camera/
     // DigitalZoom.h frameDigitalZoom); taken once, as setMeterFrame. <= 0: the one zoom (currentDigitalZoom).
-    void setFrameZoom(float zoom) noexcept { frameZoom_ = zoom; }
+    void setFrameZoom(rawrcam::camera::LensAim aim) noexcept {
+        frameZoom_ = aim.zoom;
+        frameAim_ = aim;
+    }
 
     // Rawr 17U fork: film in video. With an engine set, SDR recordings (not LOG, HLG or PQ, no DCP) run the frame
     // through the Spektrafilm engine instead of the tonemap, and the film frame is blitted into the encoder's image
@@ -49,6 +53,7 @@ class VideoRecorder final {
 
    private:
     const VideoDemosaic::Frame* meterFrame_ = nullptr;
+    rawrcam::camera::LensAim frameAim_{};  // with frameZoom_: where its window lies
     float frameZoom_ = -1.0f;
     bool meteredLive_ = false;
     bool runFilmEngine(VkCommandBuffer command, uint32_t frameSlot, VkImageView input, VkImageView output,

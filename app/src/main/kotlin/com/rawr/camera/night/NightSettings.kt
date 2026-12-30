@@ -62,6 +62,14 @@ object NightSettings {
     /** Seconds; 0 = Auto (Astro 4 min, Low light 8 frames). */
     val timeS: StateFlow<Int> = timeFlow.asStateFlow()
 
+    /**
+     * Rawr 17U fork: the cameras whose focus ASTRO / STAR TRAILS put at infinity and have not given back to AF yet; kept
+     * across launches.
+     */
+    var focusHeldOn: Set<String>
+        get() = runCatching { prefs?.getStringSet("focus_held", null)?.toSet() }.getOrNull().orEmpty()
+        set(value) { prefs?.edit()?.putStringSet("focus_held", value)?.apply() }
+
     fun init(context: Context) {
         if (prefs != null) return
         val p = context.applicationContext.getSharedPreferences("rawr_night", Context.MODE_PRIVATE)

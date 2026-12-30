@@ -37,6 +37,38 @@ CameraControlState CameraDeviceSession::physicalInitialControls(const LensRoute&
     c.tapAfSupported = o.tapAfSupported;
     return state;
 }
+void CameraDeviceSession::noteSensorMode(const LensRoute& route) {
+    if (namesSensorMode(route)) sensorModesUsed_ = true;
+}
+void CameraDeviceSession::resolveSharedReaders() {
+    if (groupLenses_.empty() || !viewfinderRoute_) return;
+    if (readerBase_ == 0) readerBase_ = generation_;
+    noteSensorMode(*viewfinderRoute_);
+    for (auto& g : groupLenses_)
+        if (!g.sharesReader && g.readerBase == 0) g.readerBase = g.generation;
+    for (auto& g : groupLenses_) {
+        if (!g.sharesReader || g.window) continue;
+        if (viewfinderRoute_->physicalCameraId == g.route.physicalCameraId) {
+            g.window = rawWindow_;
+            g.readerBase = readerBase_;
+            continue;
+        }
+        for (const auto& other : groupLenses_)
+            if (!other.sharesReader && other.route.physicalCameraId == g.route.physicalCameraId) {
+                g.window = other.window;
+                g.readerBase = other.readerBase;
+            }
+    }
+}
+bool CameraDeviceSession::sharesEarlierReader(const GroupLens& g) const {
+    if (!g.window) return false;
+    if (g.window == rawWindow_) return true;
+    for (const auto& other : groupLenses_) {
+        if (&other == &g) return false;
+        if (other.window == g.window) return true;
+    }
+    return false;
+}
 CameraDeviceSession::GroupLens CameraDeviceSession::takeSelectedAsGroupLens(const LensRoute& selected) const {
     GroupLens g;
     g.route = selected;
@@ -82,6 +114,7 @@ std::optional<LensRoute> CameraDeviceSession::activateGroupLens(const std::strin
     out.generation = generation_;
     out.context = cameraContext_;
     out.window = rawWindow_;
+    out.readerBase = readerBase_;
     out.staticLevels = staticLevels_;
     out.captureStaticLevels = captureStaticLevels_;
     // Its own limits: known from its last activation, else read now (generation_ is still its own here).
@@ -95,6 +128,8 @@ std::optional<LensRoute> CameraDeviceSession::activateGroupLens(const std::strin
     readerGeneration_ = in.generation;
     cameraContext_ = in.context;
     rawWindow_ = in.window;
+    if (in.readerBase) readerBase_ = in.readerBase;
+    noteSensorMode(in.route);
     staticLevels_ = in.staticLevels;
     captureStaticLevels_ = in.captureStaticLevels;
     if (sessionContext_) sessionContext_->lensGeneration.store(generation_, std::memory_order_release);
@@ -121,6 +156,7 @@ bool CameraDeviceSession::applyGroupLensKeys(const std::string& lensId, const Di
     if (!request_) return false;
     for (const auto& g : groupLenses_) {
         if (g.route.lensId != lensId) continue;
+        noteSensorMode(g.route);
         const auto keys = keysForLens(g.route);
         // The lens in use's off too, as activateGroupLens does: its frames from the cut request on are not shown.
         const int cleared = clearCameraKeySettings(request_.get(), characteristics_, resultKeys_, keys,

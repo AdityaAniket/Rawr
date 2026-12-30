@@ -360,6 +360,8 @@ void MfsrCaptureJob::runStages(Published& published) {
     MultiframeTuningView tuningView{};
     tuningView.outputScale = tuning.outputScale;
     tuningView.mergeAlgorithm = tuning.mergeAlgorithm;
+    if (stacker && tuning.mergeAlgorithm == kMergeAlgorithmAstro)
+        tuningView.frameSeconds = double(job->referenceMetadata.exposureTimeNs) * 1.0e-9;
     tuningView.hdrplusStrength = tuning.hdrplusStrength;
     tuningView.hdrplusTileSize = tuning.hdrplusTileSize;
     tuningView.bracketEv = tuning.bracketEv;
@@ -491,6 +493,16 @@ void MfsrCaptureJob::runStages(Published& published) {
         if (stacker && !job->frames.empty()) {
             const std::int64_t frameNs = std::max<std::int64_t>(job->referenceMetadata.exposureTimeNs, 33'333'333);
             captured->metadata.exposureTimeNs = frameNs * static_cast<std::int64_t>(job->frames.size());
+            // Rawr 17U fork: ASTRO also says how many frames of what (LONG stands for one long exposure).
+            if (work->tuning.mergeAlgorithm == kMergeAlgorithmAstro) {
+                const auto count = static_cast<std::uint32_t>(job->frames.size());
+                const auto [first, last] = std::minmax_element(
+                    job->metadata.begin(), job->metadata.end(),
+                    [](const auto& a, const auto& b) { return a.timestampNs < b.timestampNs; });
+                captured->metadata.sourceFrames = {count, count, job->referenceMetadata.exposureTimeNs,
+                    first == job->metadata.end() ? 0
+                        : static_cast<std::int64_t>(last->timestampNs - first->timestampNs) + last->exposureTimeNs};
+            }
         }
         captured->colorState = job->referenceColor;
         captured->raw16 = std::move(packed.pixels);
@@ -940,6 +952,7 @@ void MfsrCaptureJob::runStages(Published& published) {
                 cfg.lookFalloff.assign(kAstroFalloff17u.begin(), kAstroFalloff17u.end());
                 cfg.lookFalloffCols = kAstroFalloff17uCols;
                 cfg.lookFalloffRows = kAstroFalloff17uRows;
+                cfg.lookEvenLevel = kAstroSkyLevel17u;
             }
             if (astro) {
                 const auto wb = rawrcam::geometry::reorderRggbByCode(job->referenceColor.baselineWbRggb, ctx.cfa);
@@ -980,6 +993,9 @@ void MfsrCaptureJob::runStages(Published& published) {
                 look.pixels.resize(packed.pixels.size());
                 std::memcpy(look.pixels.data(), stacked.lookCfa.data(), look.pixels.size());
             }
+            // The even night's own exposure (Paulo, Dec 27): lamps on the ground as dim as they looked. In the post-gain, which
+            // the SDR picture, film and the HDR gain map all read; the DNG keeps its own recipe.
+            if (stacked.lookEven && astroJpegCfa) frozenTonemap.aePostGain *= std::exp2(kAstroNightEv17u);
             stitched = std::move(packed);
             rawr::raw_gpu_pipeline::BurstRunResult r{};
             r.referenceIndex = cfg.reference;
@@ -988,10 +1004,10 @@ void MfsrCaptureJob::runStages(Published& published) {
             r.timings.totalMs = stacked.totalMs;
             mergeResult = std::move(r);
             LOGI("LONG_STACK requestId=%llu combine=%d frames=%u aligned=%u hot=%u clippedOut=%u readMB=%.0f totalMs=%.0f "
-                 "skyMotionPx=%.1f skyShare=%.2f look=%d",
+                 "skyMotionPx=%.1f skyShare=%.2f look=%d even=%d",
                  static_cast<unsigned long long>(requestId), motionCombine, frameCount, stacked.alignedFrames,
                  stacked.hotPixels, stacked.clippedOut, double(stacked.bytesRead) / 1048576.0, stacked.totalMs,
-                 double(stacked.skyMotionPx), double(stacked.skyFraction), astroJpegCfa ? 1 : 0);
+                 double(stacked.skyMotionPx), double(stacked.skyFraction), astroJpegCfa ? 1 : 0, stacked.lookEven ? 1 : 0);
         } else {
             if (jpegRequested && !nativeRgb && multiframePrewarmDemosaic() && job->referenceMetadata.cameraContext)
                 try {

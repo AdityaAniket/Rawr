@@ -56,11 +56,28 @@ internal object PanelPlace {
     var cleanRecording by mutableStateOf(false)
     /** Rawr 17U fork, dock layout: the panel beside the picture's top edge on screen (window px), for lists it opens. */
     var sideTopPx by mutableStateOf(0)
+    /** Rawr 17U fork (Paulo, Dec 28): recording held sideways, the lens bar is at the picture's foot as held, not in the panel. */
+    var lensFoot by mutableStateOf(false)
+    /** Its height while it is there. */
+    var lensFootPx by mutableStateOf(0)
+    /** Where it is on the screen (root pixels). */
+    var lensFootBounds = androidx.compose.ui.geometry.Rect.Zero
 }
 
 /** Rawr 17U fork: turns a control's content upright when the bottom layout is kept held sideways (PanelPlace). */
 internal fun Modifier.uprightWhenKept(): Modifier =
     if (PanelPlace.keptLandscape) graphicsLayer { rotationZ = DeviceLandscapeSide.turnDegrees } else this
+
+/**
+ * Rawr 17U fork: held sideways with the bottom layout kept, the room that the Fn row and NIGHT's or DRIVE's row take of the
+ * picture's length, at its end by the controls: what opens along the picture's foot as held stops before it.
+ */
+@Composable
+internal fun keptFootEnd(): androidx.compose.ui.unit.Dp {
+    val rows = maxOf(DockLayout.occupied["night_row"]?.height ?: 0f, DockLayout.occupied["burst_row"]?.height ?: 0f)
+    return (if (DockLayout.fnRow) CaptureDimens.TopBarHeight + 4.dp else 0.dp) +
+        (if (rows > 0f) with(androidx.compose.ui.platform.LocalDensity.current) { rows.toDp() } + 10.dp else 0.dp)
+}
 
 internal object LookSheetState {
     var open by mutableStateOf(false)

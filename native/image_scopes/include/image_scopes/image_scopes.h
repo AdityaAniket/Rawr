@@ -55,6 +55,8 @@ struct SceneExposureStatsRecordInfo {
     // The input RGB is read times this (lumaWeights, clipLuma and channelCeilings are in the scaled units).
     // Rawr 17U fork: the LOFIC viewfinder's merged frame is normalised to a higher white than the meter's units.
     float inputScale = 1.0f;
+    // Rawr 17U fork: only this part of the input is metered, as shares of it (the digital zoom's window); empty = all.
+    float windowX0 = 0.0f, windowY0 = 0.0f, windowX1 = 0.0f, windowY1 = 0.0f;
 };
 
 struct DisplayWaveformRecordInfo {

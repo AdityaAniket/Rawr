@@ -349,6 +349,41 @@ inline bool companionStreamEnabled(const LensRoute& route, bool forced, bool aut
     return !route.disableCompanion && (route.photoStream || route.companionSize || forced || automatic);
 }
 
+// From Steve (his patch v70, Dec 27; Rawr 17U fork): the 17 Ultra's sensor modes. The sensor mode key, and the mode each rear lens reports with none asked
+// (ISZ probe 2, Dec 27: 0.6x 1, 1x 1, tele 4). -1: not known.
+inline constexpr const char* kSensorModeTag = "org.codeaurora.qcamera3.sensor_meta_data.current_mode";
+inline int normalSensorMode(const std::string& physicalCameraId) {
+    return physicalCameraId == "2" || physicalCameraId == "3" ? 1 : physicalCameraId == "4" ? 4 : -1;
+}
+// The route asks for a sensor mode with each request (DCG, DSG, in-sensor zoom).
+inline bool namesSensorMode(const LensRoute& route) {
+    for (const auto& key : route.vendorKeys)
+        if (key.enabled && key.tag == kSensorModeTag && key.scope == CameraKeySetting::Scope::Request) return true;
+    return false;
+}
+// The highest ISO a sensor mode gives on the 17 Ultra, whatever is asked (the probes' results; DSG by its lens profile):
+// the shutter takes what is past it. 0: not known, or none.
+inline int32_t sensorModeIsoMax(const LensRoute& route) {
+    if (!namesSensorMode(route)) return 0;
+    if (route.exposure.isoMax > 0) return route.exposure.isoMax;
+    const auto& camera = route.physicalCameraId.empty() ? route.cameraId : route.physicalCameraId;
+    if (camera == "4") return route.sensorLayoutBlock == 2 ? 1280 : 320;
+    return camera == "3" ? 500 : 0;
+}
+// An in-sensor zoom lens camera 0 can carry in its plain lens's reader (17 Ultra: 1x ISZ, Tele ISZ): a 2x2 colour layout and
+// nothing but the sensor mode (and the tele's optics position) asked with each request.
+inline bool sharedInSensorZoom(const LensRoute& r) {
+    if (r.sensorLayoutBlock != 2 || !namesSensorMode(r) || !r.physicalCameraId.empty() || r.photoStream || r.opMode || r.lofic ||
+        r.highResLive || r.auxJpegSize || r.companionSize || !r.vendorGate.empty() || r.rawBufferUsage || r.rawBufferCount ||
+        normalSensorMode(r.cameraId) < 0)
+        return false;
+    for (const auto& key : r.vendorKeys)
+        if (key.enabled && (key.scope != CameraKeySetting::Scope::Request ||
+                            (key.tag != kSensorModeTag && key.tag.rfind("xiaomi.zoomRatio.debug.", 0) != 0)))
+            return false;
+    return true;
+}
+
 inline bool requiresStillExposureGuard(const LensRoute& route) {
     return route.photoStream && (route.companionSize || route.disableCompanion);
 }

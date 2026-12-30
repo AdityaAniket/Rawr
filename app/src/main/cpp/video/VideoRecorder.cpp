@@ -91,8 +91,8 @@ static VideoFastPath::Warp zoomOnlyWarp(const VideoDemosaic& demosaic, bool half
     plan.subpixel = true;
     plan.horizonLevelling = false;
     plan.scale = s;
-    plan.centerX = float(base.x) + 0.5f * float(base.width);
-    plan.centerY = float(base.y) + 0.5f * float(base.height);
+    plan.centerX = float(base.x) + 0.5f * float(base.width) + demosaic.liveShiftX();
+    plan.centerY = float(base.y) + 0.5f * float(base.height) + demosaic.liveShiftY();
     plan.focalPx = 1000.0f;  // cancels: the third row is (0, 0, 1)
     plan.invOutHeight = 1.0f / float(std::max(1u, sourceHeight));
     for (std::size_t k = 0; k < rawrcam::geometry::kStabilizerSlices; ++k) {
@@ -579,7 +579,10 @@ void VideoRecorder::record(VkCommandBuffer command, uint32_t frameSlot, uint32_t
     // Dec 23 (audit 10): the rendered frame's own lens's zoom when the caller gave it (setFrameZoom), taken once.
     const float frameZoom = frameZoom_;
     frameZoom_ = -1.0f;
-    resources_.demosaic_->setLiveZoom(frameZoom > 0.0f ? frameZoom : rawrcam::camera::currentDigitalZoom());
+    const auto aim = frameZoom > 0.0f ? frameAim_ : rawrcam::camera::LensAim{};
+    resources_.demosaic_->setLiveZoom(frameZoom > 0.0f ? frameZoom : rawrcam::camera::currentDigitalZoom(),
+                                      aim.x * float(resources_.demosaic_->rawWidth()),
+                                      aim.y * float(resources_.demosaic_->rawHeight()));
     std::array<VkImageMemoryBarrier, 4> begins{};
     uint32_t beginCount = 0;
     auto addBegin = [&](VkImage image, VkImageLayout oldLayout, VkAccessFlags access) {

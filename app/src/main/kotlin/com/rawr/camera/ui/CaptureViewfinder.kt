@@ -143,10 +143,20 @@ internal fun CaptureViewfinder(
         val pinchRecording by com.rawr.camera.settings.model.DigitalZoomSettings.whileRecording.collectAsState()
         val pinchActive = zoomApplies && (!recordingNow || pinchRecording)
         val digitalZoom = if (zoomApplies) zooms[state.selectedLensId] ?: 1f else 1f
-        val latestZoom by rememberUpdatedState(digitalZoom)
+        // From Steve's patch v71 (Dec 27): the 1x's window moves towards the tele in video that follows the zoom (LensAim).
+        val aim = com.rawr.camera.model.LensAim.of(
+            state.capabilities.lenses.firstOrNull { it.id == state.selectedLensId && !it.id.endsWith(" ISZ") }?.cameraId.orEmpty(),
+            digitalZoom,
+            follows = com.rawr.camera.settings.model.LensSwitchSettings.available && state.captureMode == CaptureMode.Video &&
+                (pinchRecording || com.rawr.camera.integration.GripSettings.liveVideoZoom)
+        )
+        val latestAim by rememberUpdatedState(aim)
         val latestLens by rememberUpdatedState(state.selectedLensId)
         var quickPanelOpen by DockLayout.sheet
         var tuneOpen by DockLayout.sheetTune  // the sheet's place holds the strip of a swipe up (TuneStrip.kt)
+        var filterOpen by DockLayout.sheetLens  // or the lens filter (LensFilterPanel.kt)
+        // The dock's panels are from side to side and flush with the picture's foot (PanelKeys.kt); the strip keeps its margins.
+        val panelFlush = DockLayout.active && !tuneOpen
         androidx.compose.runtime.DisposableEffect(Unit) { onDispose { DockLayout.sheet.value = false } }
         // Dock layout: one thing at a time over the picture's foot (DockLayout.claim).
         androidx.compose.runtime.LaunchedEffect(quickPanelOpen) { if (quickPanelOpen) DockLayout.claim("view") }
@@ -159,6 +169,7 @@ internal fun CaptureViewfinder(
         }
         var sheetTab by remember { mutableStateOf(QuickSheetTab.Exposure) }
         var sheetHeightPx by remember { mutableStateOf(0) }
+        var sheetAcrossPx by remember { mutableStateOf(0) }  // on screen: held sideways, the sheet's height as held
         var bottomStackPx by remember { mutableStateOf(0) }
         val swipePx = with(LocalDensity.current) { 48.dp.toPx() }
         // Rawr 17U fork: opening needs a longer swipe that starts in the top third, so a drag to frame or focus
@@ -167,10 +178,11 @@ internal fun CaptureViewfinder(
         // The eye button: open the sheet on MONITOR (or close it if MONITOR is showing), then clear the flag.
         LaunchedEffect(state.monitorPanelOpen) {
             if (state.monitorPanelOpen) {
-                if (quickPanelOpen && !tuneOpen && sheetTab == QuickSheetTab.Monitor) {
+                if (quickPanelOpen && !tuneOpen && !filterOpen && (DockLayout.active || sheetTab == QuickSheetTab.Monitor)) {
                     quickPanelOpen = false
                 } else {
                     tuneOpen = false
+                    filterOpen = false
                     sheetTab = QuickSheetTab.Monitor
                     quickPanelOpen = true
                 }
@@ -181,6 +193,7 @@ internal fun CaptureViewfinder(
         val editingRows = DockLayout.editing && DockLayout.active
         LaunchedEffect(editingRows) {
             if (editingRows) {
+                filterOpen = false
                 tuneOpen = true
                 quickPanelOpen = true
             } else if (tuneOpen) quickPanelOpen = false
@@ -188,6 +201,8 @@ internal fun CaptureViewfinder(
         val tuneNight by com.rawr.camera.night.NightSettings.modeOn.collectAsState()
         val tuneAllowed by rememberUpdatedState(DockLayout.active && !quick.locked && !nightRunAtShutter(state.captureLayout) &&
             TuneIds.any { !DockLayout.isHidden(DockLayout.modeKey(quick.isVideo, tuneNight), it) })
+        val filterAllowed by rememberUpdatedState(DockLayout.active && !quick.locked && !nightRunAtShutter(state.captureLayout) &&
+            hasLensFilter(state))
         Box(
             Modifier
                 .matchParentSize()
@@ -207,6 +222,13 @@ internal fun CaptureViewfinder(
                                         if (factor != 1f && factor.isFinite()) {
                                             val max = com.rawr.camera.settings.model.DigitalZoomSettings.MAX
                                             val before = com.rawr.camera.settings.model.DigitalZoomSettings.zoomOf(latestLens)
+                                            // Out of an in-sensor zoom's own view: on to the plain lens, at the same framing.
+                                            if (before * factor < 1f && com.rawr.camera.model.FixedIsz.isOne(latestLens) &&
+                                                ZoomDialBridge.zoomBy != null) {
+                                                ZoomDialBridge.zoomBy?.invoke(factor.toDouble())
+                                                event.changes.forEach { it.consume() }
+                                                continue
+                                            }
                                             val after = (before * factor).coerceIn(1f, max)
                                             com.rawr.camera.settings.model.DigitalZoomSettings.set(latestLens, after)
                                             // A click at each whole step and at both ends.
@@ -223,7 +245,8 @@ internal fun CaptureViewfinder(
                             }
                         }.pointerInput(swipePx, openSwipePx, state.orientation) {
                             // Swipe down from the top third opens the top sheet, swipe up closes it. In landscape
-                            // "down" as the phone is held runs from the screen's right edge to the left.
+                            // "down" as the phone is held runs from the screen's right edge to the left, turned to the
+                            // other side from the left edge to the right (up and down were swapped there).
                             val landscape = state.orientation == Orientation.Landscape
                             var travel = 0f
                             var fromTop = false
@@ -231,7 +254,8 @@ internal fun CaptureViewfinder(
                             val onStart = { start: Offset ->
                                 travel = 0f
                                 acted = false
-                                fromTop = if (landscape) start.x > size.width * 2f / 3f else start.y < size.height / 3f
+                                fromTop = if (landscape && DeviceLandscapeSide.turnDegrees < 0f) start.x < size.width / 3f
+                                    else if (landscape) start.x > size.width * 2f / 3f else start.y < size.height / 3f
                             }
                             val onDrag = { change: androidx.compose.ui.input.pointer.PointerInputChange, d: Float ->
                                     travel += d
@@ -239,12 +263,16 @@ internal fun CaptureViewfinder(
                                     if (acted) Unit
                                     // The strip closes the way it came: down.
                                     else if (quickPanelOpen && tuneOpen) { if (travel > swipePx) { quickPanelOpen = false; acted = true } }
-                                    else if (quickPanelOpen) { if (travel < -swipePx) { quickPanelOpen = false; acted = true } }
-                                    else if (fromTop && travel > openSwipePx) {
+                                    // The dock's panels close with a swipe either way (they are at the picture's foot).
+                                    else if (quickPanelOpen) {
+                                        if (travel < -swipePx || (DockLayout.active && travel > swipePx)) { quickPanelOpen = false; acted = true }
+                                    } else if (travel > openSwipePx && (fromTop || filterAllowed)) {
                                         tuneOpen = false
+                                        filterOpen = !fromTop
                                         quickPanelOpen = true
                                         acted = true
                                     } else if (travel < -openSwipePx && tuneAllowed) {
+                                        filterOpen = false
                                         tuneOpen = true
                                         quickPanelOpen = true
                                         acted = true
@@ -255,7 +283,7 @@ internal fun CaptureViewfinder(
                             if (landscape) {
                                 detectHorizontalDragGestures(
                                     onDragStart = onStart,
-                                    onHorizontalDrag = { change, dx -> onDrag(change, -dx) }
+                                    onHorizontalDrag = { change, dx -> onDrag(change, if (DeviceLandscapeSide.turnDegrees < 0f) dx else -dx) }
                                 )
                             } else {
                                 detectVerticalDragGestures(
@@ -276,7 +304,7 @@ internal fun CaptureViewfinder(
                                     }
                                     if (viewfinderSize.width > 0 && viewfinderSize.height > 0) {
                                         haptics.selection()
-                                        val point = offset.toNormalized(viewfinderSize).unzoomed(latestZoom)
+                                        val point = latestAim.toFrame(offset.toNormalized(viewfinderSize))
                                         dispatch(if (state.whiteBalancePickArmed) PickWhiteBalanceAt(point) else FocusAt(point))
                                         if (!state.whiteBalancePickArmed && latestSpotMeter) dispatch(ActivateSpotAe(point))
                                     }
@@ -286,7 +314,7 @@ internal fun CaptureViewfinder(
                                         viewfinderSize.width > 0 && viewfinderSize.height > 0
                                     ) {
                                         haptics.longPress()
-                                        dispatch(ActivateSpotAe(offset.toNormalized(viewfinderSize).unzoomed(latestZoom)))
+                                        dispatch(ActivateSpotAe(latestAim.toFrame(offset.toNormalized(viewfinderSize))))
                                     }
                                 }
                             )
@@ -317,7 +345,7 @@ internal fun CaptureViewfinder(
             else if (PanelPlace.below) (viewfinderSize.height.toDp() - frameHeight).coerceAtLeast(0.dp) + 10.dp +
                 (if (DockLayout.rowActive && DockLayout.fnRow) CaptureDimens.TopBarHeight else 0.dp) +
                 (if (DockLayout.rowActive && SliderBar.spec != null) 78.dp else 0.dp) +
-                (if (DockLayout.rowActive && DockTray.spec != null) DockTray.Height else 0.dp)
+                (if (DockLayout.rowActive && !PanelPlace.keptLandscape && DockTray.spec != null) DockTray.Height else 0.dp)
             else (viewfinderSize.height.toDp() - frameHeight).coerceAtLeast(0.dp) + bottomStackPx.toDp() + 6.dp
         }
         // NIGHT STAR TRAILS (from apos-fandango's Rawr X14U): the trails so far over the picture during a run.
@@ -326,7 +354,13 @@ internal fun CaptureViewfinder(
         // Rawr 17U fork: DRIVE on DOUBLE / DIPTYCH - the first photo's ghost, or the half frame's bounds.
         CombineLayer(state, Modifier.align(Alignment.TopCenter)
             .then(if (slotFrame != null) Modifier.size(slotFrame) else Modifier.matchParentSize()))
-        ScopeLayer(state, dispatch, preview, scopeTopInset, scopeBottomInset)
+        // Held sideways the strip, VIEW and an option's list open at the picture's foot as held. A scope that is there too moves
+        // up by the sheet, as upright.
+        val keptFoot = PanelPlace.keptLandscape && DockLayout.rowActive && state.orientation == Orientation.Landscape
+        val scopeFootInset = if (keptFoot && quickPanelOpen && !popupOpen) with(density) { sheetAcrossPx.toDp() }
+            else if (keptFoot && DockTray.spec != null) DockTray.Height
+            else if (PanelPlace.lensFoot && state.orientation == Orientation.Landscape) with(density) { PanelPlace.lensFootPx.toDp() } else 0.dp
+        ScopeLayer(state, dispatch, preview, scopeTopInset, scopeBottomInset, scopeFootInset)
         // Rawr 17U fork: NIGHT's plan, TIME and run (from apos-fandango's rawr-xiaomi14u).
         // Dock layout: the VIEW sheet opens over the picture's foot too (above the Fn row); NIGHT's row sits above it.
         val dockSheetLift = if (DockLayout.rowActive && quickPanelOpen && !popupOpen && state.orientation != Orientation.Landscape)
@@ -350,9 +384,9 @@ internal fun CaptureViewfinder(
             val rowLift = if (PanelPlace.below && !PanelPlace.cleanRecording) 4.dp else 0.dp
             val rowFill = state.orientation != Orientation.Landscape
             KeysOverPicture(true) { NightPanel(state, dispatch, Modifier.align(Alignment.BottomCenter)
-                .padding(bottom = (scopeBottomInset + dockSheetLift - rowLift).coerceAtLeast(0.dp)), fill = rowFill) }
+                .padding(bottom = (scopeBottomInset + dockSheetLift - rowLift).coerceAtLeast(0.dp)).occupies("night_row"), fill = rowFill) }
             KeysOverPicture(true) { BurstPanel(state, Modifier.align(Alignment.BottomCenter)
-                .padding(bottom = (scopeBottomInset + dockSheetLift - rowLift).coerceAtLeast(0.dp)), fill = rowFill, dispatch = dispatch) }
+                .padding(bottom = (scopeBottomInset + dockSheetLift - rowLift).coerceAtLeast(0.dp)).occupies("burst_row"), fill = rowFill, dispatch = dispatch) }
         }
         // Rawr 17U fork: PANO's aiming overlay over the picture, its strip and the merge's progress at the foot.
         PanoLayer(state, dispatch, Modifier.matchParentSize(), bottomInset = scopeBottomInset + dockSheetLift)
@@ -368,7 +402,7 @@ internal fun CaptureViewfinder(
             )
         }
         Box(Modifier.matchParentSize().then(if (popupOpen) Modifier else Modifier.zIndex(2f))) {
-            CompositionLocalProvider(LocalViewfinderZoom provides digitalZoom) {
+            CompositionLocalProvider(LocalViewfinderZoom provides aim) {
                 if (preview.nativeContent) preview.faceOverlay() else FaceBoxes(state.faceDetections)
                 AfTarget(state, dispatch)
                 SpotAeTarget(state, dispatch)
@@ -388,13 +422,21 @@ internal fun CaptureViewfinder(
         // went away there in the middle of a grip zoom (rayfon). At rest on 75 mm there is nothing to show.
         val selectedLensForChip = state.capabilities.lenses.firstOrNull { it.id == state.selectedLensId }
         val zoomInUse = com.rawr.camera.model.TeleOpticalZoom.showsZoomChip(selectedLensForChip, state.teleZoomMm, digitalZoom)
-        if (zoomInUse && !state.whiteBalancePanelOpen && !LookSheetState.open) {
+        // Held sideways the dial shows the zoom itself while it is in use.
+        if (zoomInUse && !state.whiteBalancePanelOpen && !LookSheetState.open && !(PanelPlace.sideways && ZoomDialState.open)) {
             Box(controlFrameModifier.zIndex(2f), contentAlignment = Alignment.BottomCenter) {
                 val zoomShape = CapturePalette.shape(14.dp)
                 // Counted from the 1x, as the stock camera does (iG0Lka): on the 0.6 a 1.4x crop reads 0.8x, on the
                 // tele at 100 mm it starts from 4.3x. A lens whose name holds no zoom (front) shows the crop alone.
                 val lensBase = state.capabilities.lenses.firstOrNull { it.id == state.selectedLensId }
                     ?.let { com.rawr.camera.model.TeleOpticalZoom.zoomBase(it, state.teleZoomMm) }
+                // Dock: above the Fn row, a value's tape, a tray or a panel open over the picture's foot (it was behind the Fn
+                // row: Paulo, Dec 28).
+                val footLift = if (PanelPlace.below && DockLayout.rowActive && state.orientation != Orientation.Landscape)
+                    (if (DockLayout.fnRow) CaptureDimens.TopBarHeight else 0.dp) +
+                        (if (SliderBar.spec != null) 78.dp else 0.dp) +
+                        (if (!PanelPlace.keptLandscape && DockTray.spec != null) DockTray.Height else 0.dp) + dockSheetLift
+                else 0.dp
                 val shownZoom = digitalZoom * (lensBase?.toFloat() ?: 1f)
                 androidx.compose.material3.Text(
                     if (shownZoom < 10f) "%.1fx".format(java.util.Locale.ROOT, shownZoom)
@@ -408,13 +450,18 @@ internal fun CaptureViewfinder(
                             bottom = if (bottomSlotInside) {
                                 CaptureDimens.ViewfinderBottomPadding + StripDimens.ParamRowHeight + 14.dp
                             } else {
-                                12.dp
+                                12.dp + footLift
                             }
                         )
                         .flatSheet(zoomShape)
                         .clickable(enabled = !recordingNow) {
                             haptics.selection()
-                            com.rawr.camera.settings.model.DigitalZoomSettings.set(state.selectedLensId, 1f)
+                            // In an in-sensor zoom the zoom went into by itself: back to the lens it came from, whole.
+                            val from = com.rawr.camera.model.FixedIsz.parent(com.rawr.camera.model.AutoIsz.entered)
+                            if (from != null && com.rawr.camera.model.AutoIsz.entered == state.selectedLensId) {
+                                com.rawr.camera.settings.model.DigitalZoomSettings.set(from, 1f)
+                                dispatch(com.rawr.camera.architecture.SelectLens(from))
+                            } else com.rawr.camera.settings.model.DigitalZoomSettings.set(state.selectedLensId, 1f)
                         }
                         .testTag("digital_zoom_chip")
                         .padding(horizontal = 12.dp, vertical = 5.dp)
@@ -559,48 +606,60 @@ internal fun CaptureViewfinder(
         Box(controlFrameModifier.zIndex(3f)) {
             // Dock layout, portrait: the sheet opens over the picture's foot, by the Fn row its cell is in.
             val dockFoot = DockLayout.rowActive && state.orientation != Orientation.Landscape
+            // Rawr 17U fork (Paulo, Dec 27): held sideways with the bottom layout kept, the strip and VIEW open at the
+            // picture's foot as held, over its whole width, as with the panel beside the picture: they jumped to a corner
+            // at the top, half as wide. What opens over the picture's end by the controls (the Fn row, NIGHT's row)
+            // shortens them.
+            val footSideways = state.orientation == Orientation.Landscape && (DockLayout.side || keptFoot)
+            val keptEnd = if (keptFoot) keptFootEnd() else 0.dp
             // Closing, it stays where it was: a tray or the Fn row opening in its place pushed it up as it faded
             // (Paulo, Dec 25: "a strange jump").
             val sheetLift = remember { arrayOf(0.dp) }
             if (quickPanelOpen) sheetLift[0] = scopeBottomInset
+            val side = if (panelFlush) 0.dp else 6.dp
             androidx.compose.animation.AnimatedVisibility(
                 visible = quickPanelOpen && !popupOpen,
                 enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { if (dockFoot) it / 3 else -it / 3 },
                 exit = if (dockFoot) androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(90))
                     else androidx.compose.animation.fadeOut() + androidx.compose.animation.slideOutVertically { -it / 3 },
                 // Landscape: turned a quarter, along the right edge (the top as the phone is held), from the top.
-                modifier = if (state.orientation == Orientation.Landscape && DockLayout.side)
+                modifier = Modifier.underZoomDial().then(if (keptFoot)
+                    (if (DeviceLandscapeSide.turnDegrees > 0f) Modifier.align(Alignment.TopStart).padding(top = side, start = side)
+                    else Modifier.align(Alignment.BottomEnd).padding(bottom = side + keptEnd, end = side))
+                else if (state.orientation == Orientation.Landscape && DockLayout.side)
                     // Dock, panel beside the picture: at the picture's foot as held, as in portrait (by the Fn row).
                     // Above the Fn row when it is open (it sat over it).
-                    (if (DeviceLandscapeSide.turnDegrees > 0f) Modifier.align(Alignment.TopStart).padding(top = 6.dp,
-                        start = 6.dp + (if (DockLayout.fnRow) CaptureDimens.TopBarHeight + 4.dp else 0.dp))
-                    else Modifier.align(Alignment.BottomEnd).padding(bottom = 6.dp,
-                        end = 6.dp + (if (DockLayout.fnRow) CaptureDimens.TopBarHeight + 4.dp else 0.dp)))
+                    (if (DeviceLandscapeSide.turnDegrees > 0f) Modifier.align(Alignment.TopStart).padding(top = side,
+                        start = side + (if (DockLayout.fnRow) CaptureDimens.TopBarHeight + 4.dp else 0.dp))
+                    else Modifier.align(Alignment.BottomEnd).padding(bottom = side,
+                        end = side + (if (DockLayout.fnRow) CaptureDimens.TopBarHeight + 4.dp else 0.dp)))
                 else if (state.orientation == Orientation.Landscape)
                     Modifier.align(Alignment.TopEnd).padding(end = 6.dp, top = 6.dp)
-                else if (dockFoot) Modifier.align(Alignment.BottomStart).padding(start = 6.dp, end = 6.dp,
+                else if (dockFoot) Modifier.align(Alignment.BottomStart).padding(start = side, end = side,
                     // scopeBottomInset counts from the viewfinder's end; this box is the picture's frame.
                     bottom = (sheetLift[0] - with(density) {
                         (viewfinderSize.height.toDp() - (slotFrame?.height ?: viewfinderSize.height.toDp())).coerceAtLeast(0.dp)
-                    }).coerceAtLeast(6.dp))
-                else Modifier.align(Alignment.TopStart).padding(start = 6.dp, top = 6.dp, end = 6.dp)
+                    } - (if (panelFlush) 10.dp else 0.dp)).coerceAtLeast(side))
+                else Modifier.align(Alignment.TopStart).padding(start = 6.dp, top = 6.dp, end = 6.dp))
             ) {
                 // Portrait: full width; the compact scopes move down below it (scopeTopInset).
                 val frameWidth = slotFrame?.width ?: with(density) { viewfinderSize.width.toDp() }
                 // Dock, panel beside the picture: the picture's whole width as held (it was 320 dp, half of it).
-                val sheetWidth = if (state.orientation == Orientation.Landscape && DockLayout.side)
-                    ((slotFrame?.height ?: with(density) { viewfinderSize.height.toDp() }) - 12.dp).coerceAtLeast(320.dp)
+                val sheetWidth = if (footSideways)
+                    ((slotFrame?.height ?: with(density) { viewfinderSize.height.toDp() }) - side * 2 - keptEnd).coerceAtLeast(320.dp)
                 else if (state.orientation == Orientation.Landscape) 320.dp
-                else (frameWidth - 12.dp).coerceAtLeast(200.dp)
+                else (frameWidth - side * 2).coerceAtLeast(200.dp)
                 // Measured after the turn: in landscape its height on screen is the sheet's width.
-                val sheetModifier = Modifier.onSizeChanged { sheetHeightPx = it.height }
+                val sheetModifier = Modifier.onSizeChanged { sheetHeightPx = it.height; sheetAcrossPx = it.width }
                     .uprightPanelInLandscape(state.orientation)
                     // Dock, held sideways: the picture's width as held is more than the frame's width on screen,
                     // which capped the sheet there (it took about half the picture); it starts at the picture's edge
                     // as held and runs past that width (centred, it spilled over the options column).
-                    .then(if (DockLayout.side && state.orientation == Orientation.Landscape) Modifier.wrapContentWidth(Alignment.Start, unbounded = true).width(sheetWidth)
+                    .then(if (footSideways) Modifier.wrapContentWidth(Alignment.Start, unbounded = true).width(sheetWidth)
                         else Modifier.width(sheetWidth))
                 KeysOverPicture(true) { if (tuneOpen) TuneStrip(quick, onQuickEvent, { quickPanelOpen = false }, sheetModifier)
+                else if (filterOpen && DockLayout.active) LensFilterPanel(state, dispatch, quick.locked, { quickPanelOpen = false }, sheetModifier)
+                else if (DockLayout.active) OptionsPanel(quick, state.spotAe.active, onQuickEvent, state, dispatch, { quickPanelOpen = false }, sheetModifier)
                 else ViewfinderQuickPanel(
                     quick = quick,
                     spotActive = state.spotAe.active,
@@ -786,7 +845,3 @@ private fun Offset.toNormalized(size: androidx.compose.ui.unit.IntSize) = Normal
     x = x / size.width,
     y = y / size.height
 )
-
-/** Rawr 17U fork: a point on the zoomed viewfinder in whole-frame coordinates (the crop is centred). */
-private fun NormalizedPoint.unzoomed(zoom: Float): NormalizedPoint =
-    if (zoom <= 1.001f) this else NormalizedPoint(x = .5f + (x - .5f) / zoom, y = .5f + (y - .5f) / zoom)

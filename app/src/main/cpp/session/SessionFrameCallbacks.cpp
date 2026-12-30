@@ -165,6 +165,27 @@ bool SessionFrameCallbacks::rawrAeEngaged() const {
     return controller && controller->rawrAeContext().engaged;
 }
 
+bool SessionFrameCallbacks::rawrAeSettled() const {
+    std::lock_guard<std::mutex> lock(rawrAeMutex_);
+    return rawrAe_->settled();
+}
+
+double SessionFrameCallbacks::rawrAePendingEv() const {
+    std::lock_guard<std::mutex> lock(rawrAeMutex_);
+    return rawrAe_->pendingEv();
+}
+
+std::optional<double> SessionFrameCallbacks::lensAgeMs() const {
+    const auto* controller = engine_->cameraControls_.controller();
+    if (!controller) return std::nullopt;
+    const auto generation = controller->rawrAeContext().generation;
+    std::lock_guard<std::mutex> lock(rawrAeMutex_);
+    if (firstFrameGeneration_ == 0) return std::nullopt;
+    if (generation != 0 && generation != firstFrameGeneration_) return -1.0;
+    if (!firstFrameAt_) return std::nullopt;
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - *firstFrameAt_).count();
+}
+
 // Rawr 17U fork (Dec 25): each lens switch, once, on the 17 Ultra's lenses with Rawr AE.
 bool SessionFrameCallbacks::wantsFirstFrameMeter(const rawrcam::metadata::FrameMetadataSnapshot& metadata) {
     static const bool nezha = [] {
@@ -184,6 +205,7 @@ bool SessionFrameCallbacks::wantsFirstFrameMeter(const rawrcam::metadata::FrameM
         return false;
     const bool first = firstFrameGeneration_ == 0;
     firstFrameGeneration_ = generation;
+    if (!first) firstFrameAt_ = std::chrono::steady_clock::now();
     return !first && context.engaged && !rawrcam::imaging::LoficGrab::instance().active();
 }
 
@@ -191,31 +213,35 @@ void SessionFrameCallbacks::firstFrameMetered(const image_scopes::SceneExposureS
                                               const rawrcam::metadata::FrameMetadataSnapshot& metadata,
                                               std::uint64_t timestampNs) {
     if (!(clipLuma > 0.0f) || stats.sampleCount == 0) return;
-    std::optional<double> before;
+    std::optional<double> before, matched;
     {
         std::lock_guard<std::mutex> lock(rawrAeMutex_);
         (void)selectRawrAeLocked(metadata.cameraContext->cameraContextGeneration);
         if (rawrAe_->last()) before = rawrAe_->last()->targetLogExposure;
         rawrAe_->restartMeter();
+        const auto* controller = engine_->cameraControls_.controller();
+        const auto exposure = controller ? rawrFrameExposure(metadata, controller->rawrAeContext().reportedPerRequest) : std::nullopt;
+        const auto mean = rawrcam::camera::histogramMeanEv(stats.weightedBins, clipLuma);
+        if (exposure && mean)
+            if (const auto handover = rawrcam::camera::LensHandoverNote::instance().get();
+                const auto target = rawrcam::camera::matchedTarget(
+                    shownExposure_, handover,
+                    metadata.cameraContext->cameraContextGeneration, timestampNs, *mean - exposure->logExposure())) {
+                rawrAe_->startFrom(*target, timestampNs, {}, handover.stepEv ? 1'000'000'000ULL : 0);
+                matched = *target;
+            }
     }
     updateRawrAe(&stats, clipLuma, 1.0f, metadata, timestampNs);
     std::lock_guard<std::mutex> lock(rawrAeMutex_);
     const auto& last = rawrAe_->last();
+    if (matched)
+        __android_log_print(ANDROID_LOG_INFO, "RawrAe", "RAWR_AE_HANDOVER lens=%s start=%.2f ownNeedsEv=%.2f",
+                            metadata.cameraContext->lensId.c_str(), *matched, rawrAe_->pendingEv());
     __android_log_print(ANDROID_LOG_INFO, "RawrAe",
                         "RAWR_AE_FIRST_FRAME lens=%s samples=%u oldTargetOffEv=%.2f targetEv=%.2f shutterNs=%lld iso=%d",
                         metadata.cameraContext->lensId.c_str(), stats.sampleCount,
                         before && last ? *before - last->targetLogExposure : 0.0, last ? last->targetLogExposure : 0.0,
                         (long long)metadata.exposureTimeNs, metadata.sensitivity);
-}
-
-bool SessionFrameCallbacks::rawrAeSettled() const {
-    std::lock_guard<std::mutex> lock(rawrAeMutex_);
-    return rawrAe_->settled();
-}
-
-double SessionFrameCallbacks::rawrAePendingEv() const {
-    std::lock_guard<std::mutex> lock(rawrAeMutex_);
-    return rawrAe_->pendingEv();
 }
 
 void SessionFrameCallbacks::updateRawrAe(const image_scopes::SceneExposureStatsData* stats, float clipLuma,
@@ -307,6 +333,13 @@ void SessionFrameCallbacks::updateRawrAe(const image_scopes::SceneExposureStatsD
                            exposure->iso, metadata.aperture.value_or(0.0f), timestampNs};
     static_assert(image_scopes::kSceneChannelClip == ae::kChannelClip);
     f.channelBins = stats->channelBins;
+    if (!context.spotActive) {
+        const auto dark = rawrcam::color::scenePercentileEv(stats->weightedBins, 0.15f);
+        const auto middle = rawrcam::color::scenePercentileEv(stats->weightedBins, 0.5f);
+        const auto bright = rawrcam::color::scenePercentileEv(stats->weightedBins, 0.85f);
+        const float at = float(exposure->logExposure());
+        if (dark && middle && bright) controller->setSceneTones(*dark - at, *middle - at, *bright - at);
+    }
     const float scaleEv = lae::applyMergedMeterScale(f, loficActive ? meterScale : 1.0f);
     // A spot's bins cover the tapped area only; the night look judges the frame.
     if (context.spotActive) f.frameLogMeanEv = image_scopes::sceneFrameLogMeanEv(*stats);
@@ -350,6 +383,8 @@ void SessionFrameCallbacks::updateRawrAe(const image_scopes::SceneExposureStatsD
     // controller (kept for its return) but must not set the new lens's exposure.
     if (const auto step = rawrAe_->update(f, settings, context.userEv, meterPolicy, filterPolicy);
         step && (generation == 0 || context.generation == 0 || generation == context.generation)) {
+        if (const auto mean = rawrcam::camera::histogramMeanEv(stats->weightedBins, clipLuma); mean && generation != 0 && !loficActive)
+            shownExposure_ = {generation, timestampNs, *mean - exposure->logExposure(), step->targetLogExposure};
         const float sceneBaseRange = develop::rendered::viewfinderBaseRange.load(std::memory_order_relaxed);
         const SceneTone look = sceneTone(step->metered, meterPolicy, sceneBaseRange);
         setDayBlue(daylight17u ? look.blue : 0.0f, daylight17u,

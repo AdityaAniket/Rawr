@@ -19,6 +19,7 @@ inline void invalidateFocus(CameraControlState& state) {
     state.focusTriggerTimestampNs = 0;
     state.afState.reset();
     state.afLockHoldDiopters.reset();
+    state.iszFocusHold.reset();
 }
 // From apos-fandango's Rawr X14U (rawr-xiaomi14u 7faaa4f8, Dec 11): a failed or expired still used to drop an AF-L hold
 // too, and with the trigger timestamp cleared it never re-armed, leaving a plain AUTO lock the driver may let drift.

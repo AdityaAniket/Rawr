@@ -21,6 +21,10 @@ import com.rawr.camera.video.VideoCodecSettings
 import com.rawr.camera.video.VideoEncoderCapabilities
 import com.rawr.camera.video.VideoResolutionMode
 
+// One line, one string: the translations are looked up by the whole text.
+private const val VIDEO_ZOOM_BUTTONS_HELP =
+    "ISZ: the middle of the sensor at its full detail, up to 30 fps. Changing to or from it stops the picture for up to 0.2 s. On the 2x the focus stays where it is while recording: tap to focus again if the distance changes (the picture moves for about 2 s). The 8.6x focuses by itself.\nDigital zoom: the 1x and the tele enlarged. Less detail in 4K, but the focus follows by itself. While recording, these buttons then need Pinch while recording (Display & Control).\nRAW video always uses ISZ. Needs Pinch to zoom."
+
 @Composable
 internal fun VideoEncoderSettings(state: SettingsUiState, dispatch: SettingsDispatch) {
     val encoder = state.values.videoEncoder
@@ -42,6 +46,23 @@ internal fun VideoEncoderSettings(state: SettingsUiState, dispatch: SettingsDisp
                     "Open Gate; with the phone upright the video and the crop are upright too."
             )
             SettingDivider()
+            // Rawr 17U fork (Paulo, Dec 29): the 2x and 8.6x buttons with or without the in-sensor zoom (model/VideoZoomButtons.kt).
+            if (com.rawr.camera.model.FixedIsz.on) {
+                val zoomSettings = com.rawr.camera.settings.model.DigitalZoomSettings
+                androidx.compose.runtime.LaunchedEffect(Unit) { zoomSettings.load(context) }
+                val isz by zoomSettings.videoIszButtons.collectAsState()
+                val pinch by zoomSettings.enabled.collectAsState()
+                DropdownChoiceRow(
+                    title = "2x and 8.6x in video",
+                    selected = isz,
+                    values = listOf(true, false),
+                    label = { if (it) "ISZ" else "Digital zoom" },
+                    enabled = pinch && !com.rawr.camera.ui.DockLayout.edUi,
+                    supportingText = VIDEO_ZOOM_BUTTONS_HELP,
+                    testTag = SettingsTestTags.row("VideoEncoder", "zoom_buttons")
+                ) { zoomSettings.setVideoIszButtons(it) }
+                SettingDivider()
+            }
             SettingsRow(
                 "Bit depth",
                 supportingText = "10-bit has smoother gradients, good for skies and for grading. 8-bit plays on more devices."

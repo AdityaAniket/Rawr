@@ -32,6 +32,7 @@ class FramingChangeWatcher(
 ) {
     private var active = false
     private var armed = false
+    private var limitDeg = thresholdDeg
     private var armedAtNs = 0L
     private var reference: FloatArray? = null
     private var listener: SensorEventListener? = null
@@ -52,6 +53,7 @@ class FramingChangeWatcher(
     @Synchronized
     fun arm() {
         armed = true
+        limitDeg = thresholdDeg
         armedAtNs = android.os.SystemClock.elapsedRealtimeNanos()
         reference = null
         updateListener()
@@ -63,11 +65,12 @@ class FramingChangeWatcher(
      * rotation sensor nothing could ever release the tap (faces would stay blocked), so it is released here
      * instead: the tap then ends with its dwell. Any thread.
      */
-    fun kept() {
+    fun kept(limit: Float = thresholdDeg) {
         val release = synchronized(this) {
             if (!active) return
             if (!armed) {
                 armed = true
+                limitDeg = limit
                 armedAtNs = android.os.SystemClock.elapsedRealtimeNanos()
                 reference = null
                 updateListener()
@@ -123,7 +126,7 @@ class FramingChangeWatcher(
             if (ref == null) {
                 reference = q
                 false
-            } else if (attitudeChangeDeg(ref, q) > thresholdDeg) {
+            } else if (attitudeChangeDeg(ref, q) > limitDeg) {
                 armed = false
                 reference = null
                 updateListener()
@@ -135,6 +138,9 @@ class FramingChangeWatcher(
         if (fire) onFramingChanged()
     }
 }
+
+/** The 2x in-sensor zoom, whose focus the app holds, sees half as much of the scene as the 1x: a smaller turn is another framing. */
+internal const val HELD_FOCUS_DEG = 4f
 
 /** Sensor readings timestamped earlier than [SETTLE_NS] after the tap are not used as the reference. */
 internal const val SETTLE_NS = 100_000_000L

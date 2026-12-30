@@ -73,7 +73,10 @@ class VideoDemosaic final {
     float sourceScale() const noexcept { return float(sourceWidth_) / float(outputWidth_); }
     // Rawr 17U fork, zoom while recording: the window of this frame's zoom (1 to 16) inside the record area; no
     // effect unless the recording was built to follow the zoom. Call before record() and before reading the geometry.
-    void setLiveZoom(float zoom) noexcept;
+    // shiftX, shiftY: the window's middle from the base area's, in RAW pixels (held inside it).
+    void setLiveZoom(float zoom, float shiftX = 0.0f, float shiftY = 0.0f) noexcept;
+    float liveShiftX() const noexcept { return liveShiftX_; }
+    float liveShiftY() const noexcept { return liveShiftY_; }
     bool liveZoom() const noexcept { return live_; }
     // Rawr 17U fork (Dec 22): the whole record area and this frame's zoom (1 at the base), for the fast pass, which
     // samples the zoom window from the base area itself (VideoRecorder's zoom plan) instead of resampling.
@@ -134,6 +137,7 @@ class VideoDemosaic final {
     bool live_ = false;
     VideoSourceRect base_{};
     float liveZoomFactor_ = 1.0f;
+    float liveShiftX_ = 0.0f, liveShiftY_ = 0.0f;
     bool reduceCfa_ = false;
     bool resample_ = false;
     uint32_t sourceWidth_ = 0, sourceHeight_ = 0;

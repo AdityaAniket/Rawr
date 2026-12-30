@@ -33,6 +33,7 @@ struct MultiframeTuningView {
     float underOutputEv = 0.0f;
     MultiframeBaseFrameMode baseFrameMode = MultiframeBaseFrameMode::Sharpest;
     bool bracketed = false;
+    double frameSeconds = 0.0;  // Rawr 17U fork: each frame's exposure, said for ASTRO ("16 x 15 s"); 0 = not said
 };
 
 // A bracketed capture as the description shows it.

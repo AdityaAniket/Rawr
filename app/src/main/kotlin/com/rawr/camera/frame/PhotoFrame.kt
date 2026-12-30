@@ -119,7 +119,7 @@ data class FrameInfo(
                 // Values no lens has are left out (the editor once showed "5888mm f/3.73" from its sample photo).
                 focal = if (focal35 in 5..3000) "${focal35}mm" else "",
                 aperture = if (f >= 0.5 && f <= 64.0) "f/" + trim(f, 2) else "",
-                shutter = shutter,
+                shutter = FrameNames.shutterOfMany(exif.getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION).orEmpty()) ?: shutter,
                 iso = if (iso > 0) "ISO$iso" else "",
                 date = date,
                 shortDate = short,

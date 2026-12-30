@@ -6,6 +6,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CaptureTimeTest {
+    @Test fun anAstroPhotoSaysSoInItsName() {
+        assertEquals("_ASTRO16", multiframeSuffix(16, 0, astro = true))
+        assertEquals("_MF17", multiframeSuffix(17, 0))
+        assertEquals("_MF25_BKT5", multiframeSuffix(25, 5))
+    }
+
     @Test fun offsetIsResolvedAtTheCapturedInstantIncludingDaylightSaving() {
         val zone = TimeZone.getTimeZone("America/New_York")
         val winter = CaptureTime.snapshot(Instant.parse("2026-01-01T12:00:00Z").toEpochMilli(), zone)

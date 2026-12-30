@@ -33,7 +33,9 @@ internal object KeyHelp {
         "reset" to "RESET: puts this mode's keys back as they came."
     )
 
-    fun of(id: String): String? = texts[id]
+    fun of(id: String): String? = if (id == "view" && DockLayout.on) VIEW_OPTIONS else texts[id]
+
+    private const val VIEW_OPTIONS = "VIEW: exposure, focus peaking, false colour and scopes. A swipe down from the top of the picture opens it too."
 
     /** What a choice in a key's tray does ([DockTray]): its own text, else the key's; null when there is none. */
     fun choice(tray: DockTray.Spec, item: DockTray.Item): String? = when (tray.id) {

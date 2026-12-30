@@ -66,6 +66,8 @@ private:
     uint32_t width_ = 0, height_ = 0;
     float black_[4] = {0, 0, 0, 0};
     float wb_[4] = {1, 1, 1, 1};
+    // Rawr 17U fork: the run's first and last light, for the result's description.
+    uint64_t firstNs_ = 0, lastNs_ = 0;
     Status status_{};
     Preview preview_{};
 };

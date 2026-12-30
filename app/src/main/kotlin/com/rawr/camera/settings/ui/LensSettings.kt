@@ -219,8 +219,7 @@ internal fun LensSettings(state: SettingsUiState, dispatch: SettingsDispatch) {
                 TextButton(onClick = {
                     dispatch.invoke(SetLensProfiles(null))
                     // Each lens button starts on its first variant (Normal) again, not the one last used.
-                    context.getSharedPreferences("rawr_lens_groups", android.content.Context.MODE_PRIVATE)
-                        .edit().clear().apply()
+                    com.rawr.camera.ui.LensFilterStore.clear(context)
                     confirmReset = false
                 }) { Text(tr("Reset")) }
             },
@@ -263,7 +262,7 @@ private fun LensRow(
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
-                tr(lens.name),
+                tr(com.rawr.camera.model.FixedIsz.label(lens.name)),
                 style = MaterialTheme.typography.bodyLarge,
                 color =
                     if (lens.enabled) MaterialTheme.colorScheme.onSurface

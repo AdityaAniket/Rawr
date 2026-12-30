@@ -214,6 +214,13 @@ internal fun ClassicCaptureLayout(
             (state.whiteBalancePanelOpen && (keepBottom || state.orientation != com.rawr.camera.model.Orientation.Landscape)))
         val sheetOverPicture = landscapePanel && !cleanRecording &&
             (LookSheetState.open || state.whiteBalancePanelOpen)
+        // Rawr 17U fork (Paulo, Dec 28): recording held sideways, the lens bar is at the picture's foot as held, by the record button
+        // and the thumb, while the controls are hidden; a touch on the picture puts it back in its place in the panel with
+        // the others. Open Gate hides none, so there it stays at the foot. Where the lens can change (as CaptureControls).
+        val lensFoot = landscapePanel && recordingNow && (cleanRecording || bleedRatio == null) && !videoControls.busy && !sheetOverPicture &&
+            com.rawr.camera.video.VideoCodecSettings.codec != com.rawr.camera.video.VideoCodecSettings.Codec.Raw
+        androidx.compose.runtime.SideEffect { PanelPlace.lensFoot = lensFoot }
+        val lensFootRoom = if (lensFoot) with(androidx.compose.ui.platform.LocalDensity.current) { PanelPlace.lensFootPx.toDp() } else 0.dp
         val panelExtra = if (panelOpen) with(androidx.compose.ui.platform.LocalDensity.current) { PanelPlace.lensRowPx.toDp() } else 0.dp
         // 38 dp of row, 4 dp between it and the picture. The lens, shutter and mode rows measure about 189 dp on
         // the 17U, not the 170 dp reserved for them: there they close their gaps by 20 dp (CaptureControls, tight).
@@ -237,6 +244,9 @@ internal fun ClassicCaptureLayout(
         // bottom edge and the shutter cluster directly below it, so photo,
         // Open Gate, and 16:9 video share identical control geometry.
         val photoFrame = DpSize(viewfinderWidth, viewfinderWidth * 4f / 3f)
+        // The whole picture's length: a 16:9 one runs on behind the controls.
+        val pictureLength = if (bleedRatio != null) maxOf(photoFrame.height, viewfinderWidth / bleedRatio) else photoFrame.height
+        val pictureAt = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
         // Rawr 17U fork: the row above the picture gone (Minimal's drawer, or all its options hidden): the picture
         // moves up and the controls under it spread over the room it leaves (Paulo, Dec 8, option 1), instead of a
         // gap above the footer.
@@ -278,7 +288,7 @@ internal fun ClassicCaptureLayout(
                 if (quick.showInfoBar) monitor() else Spacer(Modifier.fillMaxWidth().height(CaptureDimens.MonitorHeight))
             }
             Box(
-                Modifier.fillMaxWidth().weight(1f).pointerInput(recordingNow) {
+                Modifier.fillMaxWidth().weight(1f).onGloballyPositioned { pictureAt[0] = it }.pointerInput(recordingNow) {
                     if (!recordingNow) return@pointerInput
                     // While the controls are hidden, any swipe only reveals them: the
                     // gesture is consumed past touch slop so the viewfinder's
@@ -286,6 +296,10 @@ internal fun ClassicCaptureLayout(
                     // With the controls shown, gestures pass through untouched.
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        // On the lens bar at the foot: the lens or the zoom alone, or the bar would leave from under the finger.
+                        val onBar = PanelPlace.lensFoot && pictureAt[0]?.takeIf { it.isAttached }
+                            ?.localToRoot(down.position)?.let { PanelPlace.lensFootBounds.contains(it) } == true
+                        if (onBar && cleanNow.value) return@awaitEachGesture
                         if (!cleanNow.value) {
                             // Rawr 17U fork: revealed - the touch keeps the controls up until it ends.
                             if (revealed) {
@@ -375,7 +389,7 @@ internal fun ClassicCaptureLayout(
                 if (dockSide && !cleanRecording && (!sheetOverPicture || lookOnly)) {
                     Box(Modifier.fillMaxWidth().height(photoFrame.height).occupies("picture")) {
                         Box(Modifier.fillMaxSize().turnedPanel()) {
-                            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 4.dp).occupies("foot")) {
+                            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().underZoomDial().padding(bottom = 4.dp + lensFootRoom).occupies("foot")) {
                                 if (!lookOnly && !nightRun) KeysOverPicture(true) { DockTrayView() }
                                 if (!lookOnly && !nightRun) KeysOverPicture(true) { MemTrayView(state, dispatch, renderProfiles, onSelectRenderProfile) }
                                 if (DockLayout.fnRow && !lookOnly && !nightRun) KeysOverPicture(true) {
@@ -388,6 +402,43 @@ internal fun ClassicCaptureLayout(
                         }
                     }
                 }
+                if (landscapePanel && !lensFoot) {
+                    // Its mark at the whole picture's middle, the scale up to the panel beside it.
+                    Box(Modifier.fillMaxWidth().height(pictureLength)) {
+                        Box(Modifier.fillMaxSize().turnedPanel()) {
+                            ZoomDialInPlace(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), pictureLength - photoFrame.height)
+                        }
+                    }
+                }
+                if (lensFoot) {
+                    Box(Modifier.fillMaxWidth().height(pictureLength)) {
+                        Box(Modifier.fillMaxSize().turnedPanel()) {
+                            Column(
+                                Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                                // The record button's side, whichever way the phone is turned.
+                                horizontalAlignment = if (DeviceLandscapeSide.turnDegrees > 0f) Alignment.End else Alignment.Start
+                            ) {
+                                ZoomDialInPlace(Modifier.fillMaxWidth())
+                                Box(Modifier.onGloballyPositioned {
+                                    PanelPlace.lensFootPx = it.size.height
+                                    PanelPlace.lensFootBounds = it.boundsInRoot()
+                                }.padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 6.dp)) {
+                                    KeysOverPicture(true) {
+                                        LensAndDcpSelector(
+                                            state = state.copy(orientation = com.rawr.camera.model.Orientation.Portrait),
+                                            dispatch = dispatch,
+                                            modifier = Modifier,
+                                            dcp = null,
+                                            onSelectDcp = {},
+                                            onOpenLensSettings = onOpenLensSettings,
+                                            grouped = true
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if (sheetOverPicture) {
                     Box(Modifier.fillMaxWidth().height(photoFrame.height)) {
                         Box(Modifier.fillMaxSize().turnedPanel()) {
@@ -396,7 +447,7 @@ internal fun ClassicCaptureLayout(
                                 dispatch = dispatch,
                                 renderProfiles = renderProfiles.copy(locked = isVideo && videoLocked),
                                 onSelectRenderProfile = onSelectRenderProfile,
-                                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(
+                                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().underZoomDial().padding(
                                     start = CaptureDimens.ViewfinderHorizontalPadding,
                                     end = CaptureDimens.ViewfinderHorizontalPadding,
                                     bottom = 8.dp
@@ -547,6 +598,21 @@ internal fun ClassicCaptureLayout(
                     }
                     // U5: drawn after the controls, so a sheet that takes the lens row's room is not painted over.
                     if (valuesBelow) {
+                        // Rawr 17U fork (Paulo, Dec 27): held sideways with the bottom layout kept, an option's list turns with the
+                        // phone and opens at the picture's foot as held, as the strip and VIEW: only its letters turned, in
+                        // keys too low for them (INTERVAL, BRACKET cut).
+                        if (dockTop && PanelPlace.keptLandscape && DockTray.spec != null && !cleanRecording && !nightRun && !panelOpen) {
+                            val end = keptFootEnd()
+                            val turnedRight = DeviceLandscapeSide.turnDegrees > 0f
+                            Box(Modifier.align(Alignment.TopCenter).width(viewfinderWidth).height(photoFrame.height)) {
+                                Box(Modifier.fillMaxSize().turnedPanel()) {
+                                    KeysOverPicture(true) {
+                                        DockTrayView(Modifier.align(Alignment.BottomCenter)
+                                            .padding(start = if (turnedRight) 0.dp else end, end = if (turnedRight) end else 0.dp), turned = true)
+                                    }
+                                }
+                            }
+                        }
                         // Rawr 17U fork: the exposure row (and what opens above it) in a frame that ends under the
                         // picture instead of at its bottom edge: a 4:3 picture is no longer covered by it. Empty parts
                         // of this frame take no touches, so focus taps still reach the viewfinder.
@@ -563,7 +629,7 @@ internal fun ClassicCaptureLayout(
                                 )
                             ) {
                             // Dock layout: the tray of an option with a list (FORMAT, CODEC), over the picture's foot.
-                            if (dockTop && !cleanRecording && !nightRun && !panelOpen) KeysOverPicture(true) { DockTrayView() }
+                            if (dockTop && !PanelPlace.keptLandscape && !cleanRecording && !nightRun && !panelOpen) KeysOverPicture(true) { DockTrayView() }
                             if (dockTop && !cleanRecording && !nightRun && !panelOpen) KeysOverPicture(true) { MemTrayView(state, dispatch, renderProfiles, onSelectRenderProfile) }
                             androidx.compose.runtime.LaunchedEffect(state.captureMode, dockTop, panelOpen, cleanRecording) { DockTray.close() }
                             if (dockTop && DockLayout.fnRow && !cleanRecording && !nightRun && !panelOpen) KeysOverPicture(true) {
@@ -627,7 +693,10 @@ internal fun ClassicCaptureLayout(
  * compare. Where the property cannot be read (host tests) the layout is the one before.
  */
 internal object ValuesBelowPicture {
-    val enabled: Boolean by lazy {
+    /** Tests of the whole screen as the phone shows it (CaptureScreensTest). */
+    internal var forTests: Boolean? = null
+    val enabled: Boolean get() = forTests ?: asked
+    private val asked: Boolean by lazy {
         try {
             com.rawr.camera.integration.SystemPropertiesUtil.get("debug.rawr.ui_values_below") != "0"
         } catch (e: Throwable) {
@@ -737,6 +806,7 @@ internal fun ForkCaptureEffects(state: CaptureUiState, videoControls: VideoContr
     StabilizerEffect(isVideo, state.videoResolution == com.rawr.camera.video.VideoResolutionMode.OPEN_GATE,
         state.capabilities.lenses.firstOrNull { it.id == state.selectedLensId })
     androidx.compose.runtime.LaunchedEffect(Unit) { com.rawr.camera.night.NightSettings.setMode(false); com.rawr.camera.pano.PanoMode.setOn(false) }
+    NightAstroEffect(plan = null, state, dispatch)  // NIGHT has no row here: ASTRO's infinity goes back to AF all the same
     androidx.compose.runtime.LaunchedEffect(state.selectedLensId, state.captureMode) {
         dispatch(com.rawr.camera.architecture.SetFlashMode(0))
     }

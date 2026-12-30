@@ -3,6 +3,7 @@
 #include <cmath>
 #include <thread>
 
+#include "camera/FreshLensWait.h"
 #include "capture/CaptureRequest.h"
 #include "capture/BurstLimits.h"
 #include "capture/multiframe/BracketExposure.h"
@@ -304,19 +305,71 @@ uint32_t SessionEngine::prepareExperimentalMultiframe(uint32_t maxFrames, uint32
         // The streaming RAW ring enforces its own byte budget; do not impose a separate resolution-based count.
         return capture_.multiframe().prepareExperimentalMultiframeOnShutter(burst);
     }
-    const uint32_t limit = std::min<uint32_t>(maxFrames, capture::kMaxBurstFrames);
     auto* controller = cameraControls_.controller();
+    const bool fresh = controller && pipelineCallbacks_.rawrAeEngaged() && waitForFreshLens();
+    const uint32_t limit = std::min<uint32_t>({maxFrames, capture::kMaxBurstFrames, framesSinceFocusLook()});
     if (controller && bracket) {
-        if (pipelineCallbacks_.rawrAeEngaged()) return prepareLadderCapture(limit);
+        if (pipelineCallbacks_.rawrAeEngaged()) return prepareLadderCapture(limit, fresh);
         LOGW("LADDER_SKIP reason=rawr_ae_off");
     }
     std::lock_guard<std::mutex> lock(mu_);
-    return capture_.multiframe().prepareExperimentalMultiframeOnShutter(limit);
+    auto& multiframe = capture_.multiframe();
+    const auto frames = multiframe.prepareExperimentalMultiframeOnShutter(limit);
+    return fresh && frames >= 2u ? multiframe.dropPreparedOffExposure(0.25) : frames;
+}
+// Rawr 17U fork: while the app looks for a fixed in-sensor zoom's focus (camera/IszFocusSearch.h) the lens sweeps: the photo waits for
+// the end and some frames, and leaves out those from before. Returns how many it may take.
+uint32_t SessionEngine::framesSinceFocusLook() {
+    using namespace std::chrono_literals;
+    constexpr uint32_t kAll = capture::kMaxBurstFrames;
+    constexpr int64_t kLensMs = 120, kFrameMs = 34, kWantedMs = 420, kClearMs = 1200;
+    const auto* controller = cameraControls_.controller();
+    if (!controller) return kAll;
+    const auto pressed = std::chrono::steady_clock::now();
+    bool waited = false;
+    // About to begin (a lens or a framing just taken): this long, no more, for a phone that does not stand still.
+    while (controller->focusLookPending() && std::chrono::steady_clock::now() - pressed < 700ms) {
+        waited = true;
+        std::this_thread::sleep_for(15ms);
+    }
+    auto since = controller->msSinceFocusLook();
+    while (since && *since < kWantedMs && std::chrono::steady_clock::now() - pressed < 4500ms) {
+        waited = true;
+        std::this_thread::sleep_for(15ms);
+        since = controller->msSinceFocusLook();
+    }
+    if (!since || *since >= kClearMs) return kAll;
+    const auto frames = uint32_t(std::clamp<int64_t>((*since - kLensMs) / kFrameMs, 2, kAll));
+    LOGI("PRESS_FOCUS_LOOK waited=%d sinceMs=%lld frames=%u", waited ? 1 : 0, static_cast<long long>(*since), frames);
+    return frames;
+}
+// Rawr 17U fork: FreshLensWait.h. Returns whether the press waited.
+bool SessionEngine::waitForFreshLens() {
+    using namespace std::chrono_literals;
+    const auto pressed = std::chrono::steady_clock::now();
+    const auto sincePress = [&] {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pressed).count();
+    };
+    bool waited = false;
+    double age = 0.0;
+    while (true) {
+        const auto lensAge = pipelineCallbacks_.lensAgeMs();
+        if (!lensAge) break;
+        age = *lensAge;
+        if (!camera::FreshLensWait::waits(age, sincePress(), pipelineCallbacks_.rawrAeSettled(),
+                                          pipelineCallbacks_.rawrAePendingEv()))
+            break;
+        waited = true;
+        std::this_thread::sleep_for(15ms);
+    }
+    if (waited) LOGI("PRESS_FRESH_LENS waitMs=%.0f lensAgeMs=%.0f pendingEv=%.2f", sincePress(), age,
+                     pipelineCallbacks_.rawrAePendingEv());
+    return waited;
 }
 // Requests the ladder's frames (LadderPlan.h) with rawr AE held, and freezes the normal burst once they start to
 // arrive: the requests queue behind the frames already in flight, and the last of those is the reference, one frame
 // before the ladder. The ladder rides along with the normal burst and is merged with it (LadderMerge.h).
-uint32_t SessionEngine::prepareLadderCapture(uint32_t limit) {
+uint32_t SessionEngine::prepareLadderCapture(uint32_t limit, bool freshLens) {
     using namespace std::chrono_literals;
     auto* controller = cameraControls_.controller();
     if (!controller) return 0u;
@@ -370,7 +423,7 @@ uint32_t SessionEngine::prepareLadderCapture(uint32_t limit) {
         lock.lock();
     }
     std::uint32_t normalCount = multiframe.prepareExperimentalMultiframeOnShutter(limit, firstLadderNs);
-    if (waited && normalCount >= 2u) normalCount = multiframe.dropPreparedOffExposure(0.25);
+    if ((waited || freshLens) && normalCount >= 2u) normalCount = multiframe.dropPreparedOffExposure(0.25);
     if (!collector) return normalCount;
     const auto normalTimes = multiframe.preparedTimestampsNs();
     lock.unlock();

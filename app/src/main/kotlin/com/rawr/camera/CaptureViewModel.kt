@@ -172,6 +172,22 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         )
     // Rawr 17U fork: the last lens of Photo and of Video (NativeCaptureScreenController).
     private val modeLensPrefs = application.getSharedPreferences("rawr_mode_lens", android.content.Context.MODE_PRIVATE)
+    private fun writeModeLens(mode: com.rawr.camera.model.CaptureMode, id: String) {
+        val lensId = if (id == com.rawr.camera.model.AutoIsz.entered) com.rawr.camera.model.FixedIsz.parent(id) ?: id else id
+        modeLensPrefs.edit().putString(mode.name, lensId).apply()
+    }
+    // Rawr 17U fork: the lens picked in NIGHT stays in NIGHT; leaving it, Photo's comes back.
+    private val nightLens: com.rawr.camera.night.NightLens = com.rawr.camera.night.NightLens(
+        state = { controller.state.value },
+        sky = { com.rawr.camera.night.NightSettings.modeOn.value &&
+            com.rawr.camera.night.NightSettings.family.value == com.rawr.camera.night.NightFamily.Sky },
+        photoLens = { modeLensPrefs.getString(com.rawr.camera.model.CaptureMode.Photo.name, null) },
+        // An in-sensor zoom the zoom went into by itself counts as its lens, written so already.
+        rememberPhotoLens = { id -> if (id != com.rawr.camera.model.AutoIsz.entered) writeModeLens(com.rawr.camera.model.CaptureMode.Photo, id) },
+        select = { id -> controller.dispatch(com.rawr.camera.architecture.SelectLens(id)) },
+        readHeld = { modeLensPrefs.getBoolean("night_held", false) },
+        writeHeld = { modeLensPrefs.edit().putBoolean("night_held", it).apply() }
+    )
     val controller: CaptureScreenController =
         NativeCaptureScreenController(
             previewCoordinator,
@@ -199,12 +215,23 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
                     ).show()
                 }
             },
-            onLensSelected = { lensId -> settingsEditor.update { it.withLensSelected(lensId) } },
+            // An in-sensor zoom the zoom went into by itself is still its lens: the look, the merge settings and the lens to
+            // start on stay those of 1x Normal / Tele Normal (AutoIsz.kt).
+            onLensSelected = { id ->
+                val lensId = if (id == com.rawr.camera.model.AutoIsz.entered) com.rawr.camera.model.FixedIsz.parent(id) ?: id else id
+                settingsEditor.update { it.withLensSelected(lensId) }
+            },
             onTapFocusStarted = { framingWatcher.arm() },
             onTapFocusEnded = { framingWatcher.disarm() },
             onTapFocusKept = { framingWatcher.kept() },
+            onFocusHeld = { 
+                framingWatcher.kept(com.rawr.camera.integration.HELD_FOCUS_DEG)
+            },
             modeLens = { mode -> modeLensPrefs.getString(mode.name, null) },
-            rememberModeLens = { mode, lensId -> modeLensPrefs.edit().putString(mode.name, lensId).apply() },
+            rememberModeLens = { mode, id ->
+                // NIGHT's lens is not Photo's (NightLens.kt).
+                if (mode != com.rawr.camera.model.CaptureMode.Photo || !nightLens.held) writeModeLens(mode, id)
+            },
             onCapturePreferencesChanged = { before, after ->
                 settingsEditor.update { it.withCapturePreferenceChanges(before, after) }
                 settingsSync.updatePreviewCrop(after.captureMode, after.videoResolution)
@@ -290,6 +317,13 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
     }
 
     init {
+        // Posted, not inline: a tab sets NIGHT off and the capture mode one after the other.
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.Main) {
+            kotlinx.coroutines.flow.combine(
+                controller.state.map { Triple(it.captureMode, it.selectedLensId, it.capabilities.lenses.size) },
+                com.rawr.camera.night.NightSettings.modeOn, com.rawr.camera.night.NightSettings.family
+            ) { lens, on, family -> Triple(lens, on, family) }.distinctUntilChanged().collect { nightLens.settle() }
+        }
         refreshLatestGalleryImage()
         runCatching {
             val resolver = getApplication<Application>().contentResolver

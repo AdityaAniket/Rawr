@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -16,11 +17,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -31,6 +35,7 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
@@ -54,6 +59,8 @@ data class ZoomSpan(val zoom: Double, val low: Double, val high: Double, val mar
 object ZoomDialBridge {
     @Volatile var zoomBy: ((Double) -> Unit)? = null
     @Volatile var span: (() -> ZoomSpan?)? = null
+    /** The finger left the dial. */
+    @Volatile var settle: (() -> Unit)? = null
 }
 
 object ZoomDialState {
@@ -80,9 +87,10 @@ private const val HideAfterMs = 1200L
 
 /**
  * The gesture on the lens buttons: a tap still picks a lens (nothing is consumed until the finger moves sideways past
- * the touch slop); a sideways drag opens the dial and zooms, and the row does not scroll or click.
+ * the touch slop); a sideways drag opens the dial and zooms, and the row does not scroll or click. [onPan]: a row too long for
+ * the screen, moved by that many pixels with two fingers (Paulo, Dec 27: one finger always zooms).
  */
-fun Modifier.zoomDialDrag(enabled: Boolean, onDetent: () -> Unit): Modifier = if (!enabled) this else
+fun Modifier.zoomDialDrag(enabled: Boolean, onPan: ((Float) -> Unit)? = null, onDetent: () -> Unit): Modifier = if (!enabled) this else
     this.pointerInput(Unit) {
         val octavePx = OctaveDp.toPx()
         awaitPointerEventScope {
@@ -92,13 +100,26 @@ fun Modifier.zoomDialDrag(enabled: Boolean, onDetent: () -> Unit): Modifier = if
                 if (ZoomDialBridge.zoomBy == null) continue
                 var travel = 0f
                 var active = false
+                var panning = false  // two fingers: until the last one lifts
                 var pointer = first.id
                 try { while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
+                    if (onPan != null && !active) {
+                        val down2 = event.changes.filter { it.pressed }
+                        if (down2.size >= 2) panning = true
+                        if (panning) {
+                            if (down2.isEmpty()) { event.changes.forEach { it.consume() }; break }
+                            onPan(down2.map { it.positionChangeIgnoreConsumed().x }.average().toFloat())
+                            event.changes.forEach { it.consume() }
+                            continue
+                        }
+                    }
                     val change = event.changes.firstOrNull { it.id == pointer } ?: event.changes.firstOrNull()
                     if (change == null || !change.pressed) break
                     pointer = change.id
-                    val dx = change.positionChange().x
+                    // Also when consumed: while recording with the controls hidden, the screen takes the first swipe to bring
+                    // them back (ClassicCaptureLayout), and the dial did not open until the next one (Paulo, Dec 28).
+                    val dx = change.positionChangeIgnoreConsumed().x
                     if (!active) {
                         travel += dx
                         if (abs(travel) > viewConfiguration.touchSlop) {
@@ -124,6 +145,8 @@ fun Modifier.zoomDialDrag(enabled: Boolean, onDetent: () -> Unit): Modifier = if
                 } } finally {
                     // Also when the gesture is cancelled (the row left the screen): the dial must still fade.
                     if (active) {
+                        ZoomDialBridge.settle?.invoke()
+                        ZoomDialState.refresh()
                         ZoomDialState.dragging = false
                         ZoomDialState.touchedAt = android.os.SystemClock.uptimeMillis()
                     }
@@ -135,13 +158,9 @@ fun Modifier.zoomDialDrag(enabled: Boolean, onDetent: () -> Unit): Modifier = if
 /** The arc, shown above its anchor (the lens buttons) across the screen while the dial is in use. */
 @Composable
 fun ZoomDialPopup() {
+    if (PanelPlace.sideways) return  // along the picture's foot as held there (ZoomDialInPlace)
     if (!ZoomDialState.open) return
-    LaunchedEffect(ZoomDialState.dragging, ZoomDialState.touchedAt) {
-        if (!ZoomDialState.dragging) {
-            kotlinx.coroutines.delay(HideAfterMs)
-            if (!ZoomDialState.dragging) ZoomDialState.open = false
-        }
-    }
+    ZoomDialHides()
     val heightPx = with(LocalDensity.current) { DialHeight.roundToPx() }
     val gapPx = with(LocalDensity.current) { 6.dp.roundToPx() }
     val provider = androidx.compose.runtime.remember(heightPx, gapPx) {
@@ -156,6 +175,61 @@ fun ZoomDialPopup() {
             ZoomDialState.zoom, ZoomDialState.low, ZoomDialState.high, ZoomDialState.marks,
             Modifier.width(LocalConfiguration.current.screenWidthDp.dp).height(DialHeight)
         )
+    }
+}
+
+/**
+ * Held sideways, the dial along the picture's foot, turned with the phone (a popup does not turn: the scale ran up and down
+ * under a finger moving sideways, Paulo, Dec 28), and the zoom over it (the picture's own chip is under the panel's edge).
+ */
+@Composable
+internal fun ZoomDialInPlace(
+    modifier: Modifier = Modifier,
+    /** The end by the shutter that is behind the controls: the scale is not drawn there. */
+    covered: androidx.compose.ui.unit.Dp = 0.dp
+) {
+    if (!ZoomDialState.open) return
+    ZoomDialHides()
+    Box(modifier.height(DialHeight)) {
+        ZoomDial(ZoomDialState.zoom, ZoomDialState.low, ZoomDialState.high, ZoomDialState.marks,
+            Modifier.fillMaxWidth().height(DialHeight).drawWithContent {
+                val end = DeviceLandscapeSide.turnDegrees > 0f
+                clipRect(left = if (end) 0f else covered.toPx(), right = size.width - if (end) covered.toPx() else 0f) {
+                    this@drawWithContent.drawContent()
+                }
+            })
+        androidx.compose.material3.Text(
+            formatZoom(ZoomDialState.zoom), color = CaptureFlat.text, fontFamily = CaptureMono,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, fontSize = 16.sp,
+            modifier = Modifier.align(androidx.compose.ui.Alignment.TopCenter).padding(top = 14.dp).flatSheet(CapturePalette.shape(14.dp))
+                .testTag("zoom_dial_value").padding(horizontal = 14.dp, vertical = 5.dp)
+        )
+    }
+}
+
+/**
+ * What is open at the picture's foot, held sideways: out of sight and of reach while the dial is there, and back after it. The
+ * lens filter's row stood over the dial, under its value, on the lenses with two rows (Paulo, Dec 28).
+ */
+internal fun Modifier.underZoomDial(): Modifier = graphicsLayer { if (hiddenByDial()) alpha = 0f }
+    .pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (hiddenByDial()) event.changes.forEach { it.consume() }
+            }
+        }
+    }
+
+private fun hiddenByDial() = PanelPlace.sideways && ZoomDialState.open
+
+@Composable
+private fun ZoomDialHides() {
+    LaunchedEffect(ZoomDialState.dragging, ZoomDialState.touchedAt) {
+        if (!ZoomDialState.dragging) {
+            kotlinx.coroutines.delay(HideAfterMs)
+            if (!ZoomDialState.dragging) ZoomDialState.open = false
+        }
     }
 }
 
@@ -199,6 +273,8 @@ fun ZoomDial(zoom: Double, low: Double, high: Double, marks: List<Double>, modif
                 step++
                 z = low * 2.0.pow(step / 10.0)
             }
+            // Where two do not fit side by side, the optics and the ends stay (100x under 120x: Paulo, Dec 28).
+            val written = labelsThatFit(labels.filter { it >= low * 0.999 && it <= high * 1.001 }, marks)
             for (v in labels) {
                 if (v < low * 0.999 || v > high * 1.001) continue
                 val a = angleOf(v)
@@ -207,7 +283,7 @@ fun ZoomDial(zoom: Double, low: Double, high: Double, marks: List<Double>, modif
                 drawLine(Color.White.copy(alpha = .9f), point(a, radius), point(a, radius - 12.dp.toPx()),
                     strokeWidth = 1.5.dp.toPx())
                 val p = point(a, radius - 21.dp.toPx())
-                if (p.y + 4.dp.toPx() > size.height) continue
+                if (p.y + 4.dp.toPx() > size.height || v !in written) continue
                 paint.color = (if (optic) DockLayout.AccentText else Color.White).toArgb()
                 drawContext.canvas.nativeCanvas.drawText(formatZoom(v), p.x, p.y + 4.dp.toPx(), paint)
                 if (optic) drawCircle(accent, 2.dp.toPx(), point(a, radius + 5.dp.toPx()))
@@ -215,6 +291,15 @@ fun ZoomDial(zoom: Double, low: Double, high: Double, marks: List<Double>, modif
             drawLine(accent, point(0f, radius + 2.dp.toPx()), point(0f, radius - 16.dp.toPx()), strokeWidth = 2.dp.toPx())
         }
     }
+}
+
+/** Of the dial's labels, those written: the optics first, then the ends, then the round values, each at least 30 dp from the others. */
+internal fun labelsThatFit(labels: List<Double>, marks: List<Double>): Set<Double> {
+    val out = LinkedHashSet<Double>()
+    val ends = setOf(labels.minOrNull(), labels.maxOrNull())
+    labels.sortedBy { v -> if (marks.any { abs(it - v) < 1e-6 }) 0 else if (v in ends) 1 else 2 }
+        .forEach { v -> if (out.none { abs(log2(it / v)) * OctaveDp.value < 30f }) out.add(v) }
+    return out
 }
 
 fun formatZoom(z: Double): String =

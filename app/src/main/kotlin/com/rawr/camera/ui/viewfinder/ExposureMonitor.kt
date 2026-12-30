@@ -57,7 +57,7 @@ internal fun ExposureMonitor(state: CaptureMonitorState) {
         MonitorMetric("WB", wbValue)
         MonitorMetric("SS", state.exposureApplied.shutter?.displayLabel ?: "—")
         MonitorMetric("ISO", state.exposureApplied.iso?.displayLabel ?: "—")
-        MonitorMetric(meterLabel, state.exposureApplied.evOrMeter?.displayLabel ?: "—")
+        MonitorMetric(meterLabel, state.evOrMeterLabel)
         MonitorMetric("FOC", focusValue)
         MonitorMetric("FPS", fpsValue)
         MonitorMetric(

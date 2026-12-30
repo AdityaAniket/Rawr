@@ -1,4 +1,5 @@
 #include "video/VideoPathState.h"
+#include "encoding/LensMetadata.h"
 #include "pipeline/BracketPreview.h"
 #include "capture/single/AutoTrigger.h"
 #include "pipeline/FrameSubmitCoordinator.h"
@@ -6,6 +7,7 @@
 #include "geometry/ImagePath.h"
 #include "pipeline/RingFillPolicy.h"
 #include "camera/DigitalZoom.h"
+#include "camera/ShownZoom.h"
 #include "camera/logical/FirstFrameRead.h"
 #include "geometry/StabilizerDiag.h"
 #include "geometry/StabilizerTuning.h"
@@ -131,6 +133,8 @@ void markStabilizerFrame(const rawrcam::metadata::FrameMetadataSnapshot& metadat
             // Only a plausible calibration (within 15% of the nominal one) replaces it.
             if (std::fabs(calibrated / focalPx - 1.0f) < 0.15f) focalPx = calibrated;
         }
+        // An in-sensor zoom reads the sensor's centre: as a lens that much longer. By its name, as in EXIF.
+        if (rawrcam::encoding::lensIsInSensorZoom(c->lensId)) focalPx *= float(rawrcam::encoding::kInSensorZoomCrop);
     }
     if (logging) {
         // Rawr 17U fork: stabilisation diagnostic log (geometry/StabilizerDiag.h).
@@ -1275,9 +1279,8 @@ void FrameSubmitCoordinator::submitSplitVideoAndMonitor(const SubmitParams& para
         // Rawr 17U fork (Dec 23, audit 10): the zoom of the rendered frame's own lens (camera/DigitalZoom.h), so the
         // old lens's frames the look-ahead hands back after a switch keep its zoom. Off: the one zoom, as before.
         if (rawrcam::camera::zoomPerLens())
-            videoOutput_->setFrameZoom(rawrcam::camera::frameDigitalZoom(
-                renderMeta.cameraContext ? renderMeta.cameraContext->lensId : std::string(),
-                rawrcam::camera::ZoomReader::Video));
+            videoOutput_->setFrameZoom(rawrcam::camera::shownZoom(renderMeta.cameraContext.get(),
+                                                                      rawrcam::camera::ZoomReader::Video, true));
         std::function<void(VkCommandBuffer, VkImageView, uint32_t, uint32_t)> sceneMeter;
         if (diagnosticsPort_.sceneKeyMeteringEnabled()) {
             const auto outExtent = videoOutput_->extent();
@@ -1745,9 +1748,8 @@ FrameSubmitCoordinator::RecordedSubmit FrameSubmitCoordinator::recordSubmitComma
             videoOutput_->setDcpProfile(metadata.cameraContext ? metadata.cameraContext->dcpProfile : nullptr,
                                         params.colorState->calibrationWeight1);
             if (rawrcam::camera::zoomPerLens())  // audit 10: this frame's own lens's zoom (see the look-ahead path)
-                videoOutput_->setFrameZoom(rawrcam::camera::frameDigitalZoom(
-                    metadata.cameraContext ? metadata.cameraContext->lensId : std::string(),
-                    rawrcam::camera::ZoomReader::Video));
+                videoOutput_->setFrameZoom(rawrcam::camera::shownZoom(metadata.cameraContext.get(),
+                                                                      rawrcam::camera::ZoomReader::Video, true));
             markStabilizerFrame(metadata, params.timestampNs, config_.rawWidth, config_.rawHeight);
             videoOutput_->record(slot->command, slotIndex, *acquired.videoIndex, config_.rawWidth, config_.rawHeight,
                                  videoFrame, cameraToAp1, frameTonemapParams, performanceTracker_);
@@ -1972,9 +1974,11 @@ void FrameSubmitCoordinator::meterFirstFrame(const SubmitParams& params, AImage*
     const auto& metadata = *params.metadata;
     rawrcam::camera::FirstFrameInput in;
     in.cfa = config_.cfa;
+    in.cfaBlock = std::max(1u, config_.cfaBlock);
     in.black = params.black;
     in.white = params.white;
     in.wb = params.wb;
+    in.beforeWb = video && videoOutput_;
     const auto cameraToAp1 = RawDevelopRecorder::composeCameraToAp1(params.sensorToSrgb);
     constexpr std::array<float, 3> ap1Luma{0.2722287168f, 0.6740817658f, 0.0536895174f};  // as recordSceneExposure
     for (size_t c = 0; c < 3; ++c)
@@ -1996,6 +2000,14 @@ void FrameSubmitCoordinator::meterFirstFrame(const SubmitParams& params, AImage*
             in.area = {std::max(0.0f, float(crop.x) / w), std::max(0.0f, float(crop.y) / h),
                        std::min(1.0f, float(crop.x + crop.width) / w), std::min(1.0f, float(crop.y + crop.height) / h)};
         }
+    }
+    // Rawr 17U fork (Minh, Dec 27): the zoom's window of it, as the GPU's meter after it. Coming back from the tele the 1x is
+    // zoomed in 3.2x: metered whole, dark wall and all, its first frames were 2 EV too bright.
+    if (metadata.cameraContext) {
+        const auto aim = rawrcam::camera::firstShownZoom(
+            *metadata.cameraContext, videoCropOutWidth_.load(std::memory_order_relaxed) != 0 || video);
+        const bool follows = !video || rawrcam::camera::videoLiveZoom().load(std::memory_order_relaxed);
+        if (follows) in.area = rawrcam::camera::zoomedArea(in.area, aim);
     }
     in.spot = diagnosticsPort_.sceneMeteringSpot();
     in.focus = diagnosticsPort_.sceneMeteringFocus();

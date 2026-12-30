@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -71,7 +72,7 @@ internal class TuneScale(
     fun snap(raw: Float): Float = (((raw - min) / step).roundToInt() * step + min).coerceIn(min, max)
 }
 
-private class TuneItem(
+internal class TuneItem(
     val id: String,
     val label: String,
     val shown: String,
@@ -82,7 +83,9 @@ private class TuneItem(
     val spacing: Dp = 8.dp,
     /** The value list a tap opens; null: a tap on a scale opens the ruler. */
     val choices: (() -> List<ChoiceItem>)? = null,
-    val tap: (() -> Unit)? = null
+    val tap: (() -> Unit)? = null,
+    /** Shown faded, still set by a drag: what it belongs to is switched off. */
+    val dim: Boolean = false
 )
 
 /** Every key of the strip, in its first order (EDIT hides and moves them, as the other rows'). */
@@ -102,8 +105,6 @@ internal fun TuneStrip(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val haptics = LocalCaptureHaptics.current
-    val showHelp = rememberControlHelp()
     val nightOn by com.rawr.camera.night.NightSettings.modeOn.collectAsState()
     val mode = DockLayout.modeKey(quick.isVideo, nightOn)
     val editing = DockLayout.editing
@@ -111,108 +112,145 @@ internal fun TuneStrip(
         .filter { editing || !DockLayout.isHidden(mode, it.id) }
     val ids = items.map { it.id }
 
-    var openId by remember { mutableStateOf<String?>(null) }   // a tap: its ruler is open
-    var dragId by remember { mutableStateOf<String?>(null) }   // a drag on a key
-    var rulerDrag by remember { mutableStateOf(false) }
-    var live by remember { mutableFloatStateOf(0f) }
-    var touched by remember { mutableIntStateOf(0) }
-    var widthPx by remember { mutableIntStateOf(1) }
+    val hand = remember { TuneHand() }
     val list = remember { SheetList() }
     fun usable(id: String?) = items.firstOrNull { it.id == id }?.takeIf { it.enabled && it.scale != null && !editing }
-    val open = usable(openId)
-    val dragged = usable(dragId)
-    // Left open, the ruler gives the keys back a few seconds after the last touch, as ISO's.
-    LaunchedEffect(openId, rulerDrag, touched) {
-        if (openId != null && !rulerDrag) {
-            kotlinx.coroutines.delay(4_000)
-            openId = null
-        }
-    }
-    LaunchedEffect(editing) { list.open = null; openId = null }
+    val open = usable(hand.openId)
+    val dragged = usable(hand.dragId)
+    hand.GivesBack()
+    LaunchedEffect(editing) { list.open = null; hand.openId = null }
 
     Box(modifier.occupies("tune"), contentAlignment = Alignment.TopCenter) {
         StripSheet("tune_strip", onClose) {
             val choices = list.open
-            val scale = open?.scale
             if (choices != null) SheetListRow(choices, CaptureDimens.ControlGap, StripContentHeight) { list.open = null }
-            else if (open != null && scale != null) Ruler("\u21BA " + scale.text(scale.default), { touched++; live = scale.default; scale.set(scale.default) }) { place ->
-                TuneRuler(open, place, { live = it }, { rulerDrag = it }, { showHelp(open.help) }, { openId = null })
-            } else Row(
-                Modifier.fillMaxSize().onSizeChanged { widthPx = it.width.coerceAtLeast(1) },
+            else if (open != null) hand.OpenRuler(open)
+            else Row(
+                Modifier.fillMaxSize().onSizeChanged { hand.travelPx = it.width * .6f },
                 horizontalArrangement = Arrangement.spacedBy(CaptureDimens.ControlGap)
             ) {
                 items.forEach { item ->
                     key(item.id) {
                         DockEditable(mode, "tune", item.id, ids, Modifier.weight(1f)) {
-                            val now by rememberUpdatedState(item)
-                            val hasScale = item.scale != null
-                            fun tap() {
-                                val i = now
-                                if (!i.enabled) return
-                                haptics.selection()
-                                if (i.choices != null) list.open = SheetList.Open(i.label, i.help, i.choices)
-                                else if (i.tap != null) i.tap.invoke()
-                                else i.scale?.let { live = it.value; openId = i.id; touched++ }
+                            TuneTouchKey(item, hand, Modifier.fillMaxWidth()) {
+                                if (item.choices != null) list.open = SheetList.Open(item.label, item.help, item.choices)
+                                else if (item.tap != null) item.tap.invoke()
+                                else hand.open(item)
                             }
-                            TuneKey(
-                                item, if (dragId == item.id) live else null,
-                                Modifier.fillMaxWidth().testTag(item.id)
-                                    .pointerInput(item.id, hasScale) {
-                                        detectTapGestures(
-                                            onLongPress = { haptics.longPress(); showHelp(now.help) },
-                                            onDoubleTap = if (!hasScale) null else ({
-                                                now.takeIf { it.enabled }?.scale?.let { haptics.selection(); it.set(it.default) }
-                                            }),
-                                            onTap = { tap() }
-                                        )
-                                    }
-                                    // Right is more, as on the ISO and EV keys; six tenths of the strip run the whole scale.
-                                    .pointerInput(item.id) {
-                                        var raw = 0f
-                                        detectHorizontalDragGestures(
-                                            onDragStart = {
-                                                now.takeIf { it.enabled }?.scale?.let { s ->
-                                                    raw = s.value
-                                                    live = s.value
-                                                    dragId = now.id
-                                                    haptics.selection()
-                                                }
-                                            },
-                                            onDragEnd = { dragId = null },
-                                            onDragCancel = { dragId = null },
-                                            onHorizontalDrag = { change, amount ->
-                                                change.consume()
-                                                val s = now.scale
-                                                if (dragId != null && s != null) {
-                                                    raw = (raw + amount * (s.max - s.min) / (widthPx * .6f)).coerceIn(s.min, s.max)
-                                                    val next = s.snap(raw)
-                                                    if (abs(next - live) > s.step * .5f) {
-                                                        live = next
-                                                        s.set(next)
-                                                        haptics.sliderTick()
-                                                    }
-                                                }
-                                            }
-                                        )
-                                    }
-                                    .semantics {
-                                        contentDescription = "${item.label} ${item.shown}"
-                                        onClick { tap(); true }
-                                    }
-                            )
                         }
                     }
                 }
             }
         }
-        val inHand = dragged ?: open?.takeIf { list.open == null }
-        inHand?.scale?.let { s -> RulerValue(inHand.label, s.text(if (dragged != null || rulerDrag) live else s.value)) }
+        hand.Value(dragged ?: open?.takeIf { list.open == null }, dragged != null)
     }
+}
+
+/** The value in the hand on a strip or a panel of [TuneItem]s: its ruler open by a tap, or dragged on its key. */
+internal class TuneHand {
+    var openId by mutableStateOf<String?>(null)
+    var dragId by mutableStateOf<String?>(null)
+    private var rulerDrag by mutableStateOf(false)
+    var live by mutableFloatStateOf(0f)
+    private var touched by mutableIntStateOf(0)
+    /** The finger's travel that runs a whole scale on a key. */
+    var travelPx = 1f
+
+    fun open(item: TuneItem) { item.scale?.let { live = it.value; openId = item.id; touched++ } }
+
+    /** Left open, the ruler gives the keys back a few seconds after the last touch, as ISO's. */
+    @Composable
+    fun GivesBack() = LaunchedEffect(openId, rulerDrag, touched) {
+        if (openId != null && !rulerDrag) {
+            kotlinx.coroutines.delay(4_000)
+            openId = null
+        }
+    }
+
+    @Composable
+    fun OpenRuler(item: TuneItem) {
+        val showHelp = rememberControlHelp()
+        val scale = item.scale ?: return
+        Ruler("\u21BA " + scale.text(scale.default), { touched++; live = scale.default; scale.set(scale.default) }) { place ->
+            TuneRuler(item, place, { live = it }, { rulerDrag = it }, { showHelp(item.help) }, { openId = null })
+        }
+    }
+
+    /** The value in hand, large above the strip. */
+    @Composable
+    fun Value(item: TuneItem?, onKey: Boolean) {
+        item?.scale?.let { s -> RulerValue(item.label, s.text(if (onKey || rulerDrag) live else s.value)) }
+    }
+}
+
+/**
+ * A key of a [TuneItem]: a tap does [onTap], a sideways drag changes its value in place, a double tap goes back to the first
+ * value, a long press explains.
+ */
+@Composable
+internal fun TuneTouchKey(item: TuneItem, hand: TuneHand, modifier: Modifier, dock: Boolean = false, onTap: () -> Unit) {
+    val haptics = LocalCaptureHaptics.current
+    val showHelp = rememberControlHelp()
+    val now by rememberUpdatedState(item)
+    val tapped by rememberUpdatedState(onTap)
+    val hasScale = item.scale != null
+    fun tap() {
+        if (!now.enabled) return
+        haptics.selection()
+        tapped()
+    }
+    TuneKey(
+        item, if (hand.dragId == item.id) hand.live else null,
+        modifier.testTag(item.id)
+            .pointerInput(item.id, hasScale) {
+                detectTapGestures(
+                    onLongPress = { showHelp(now.help) },
+                    onDoubleTap = if (!hasScale) null else ({
+                        now.takeIf { it.enabled }?.scale?.let { haptics.selection(); it.set(it.default) }
+                    }),
+                    onTap = { tap() }
+                )
+            }
+            // Right is more, as on the ISO and EV keys; six tenths of the strip run the whole scale.
+            .pointerInput(item.id) {
+                var raw = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        now.takeIf { it.enabled }?.scale?.let { s ->
+                            raw = s.value
+                            hand.live = s.value
+                            hand.dragId = now.id
+                            haptics.selection()
+                        }
+                    },
+                    onDragEnd = { hand.dragId = null },
+                    onDragCancel = { hand.dragId = null },
+                    onHorizontalDrag = { change, amount ->
+                        change.consume()
+                        val s = now.scale
+                        if (hand.dragId != null && s != null) {
+                            raw = (raw + amount * (s.max - s.min) / hand.travelPx.coerceAtLeast(1f)).coerceIn(s.min, s.max)
+                            val next = s.snap(raw)
+                            if (abs(next - hand.live) > s.step * .5f) {
+                                hand.live = next
+                                s.set(next)
+                                haptics.sliderTick()
+                            }
+                        }
+                    }
+                )
+            }
+            .semantics {
+                contentDescription = "${item.label} ${item.shown}"
+                onClick { tap(); true }
+            },
+        dock
+    )
 }
 
 /** The open ruler of a value: ISO's (StripSheet.kt); the scale follows the finger, a long press explains, a tap closes. */
 @Composable
-private fun TuneRuler(item: TuneItem, modifier: Modifier, onLive: (Float) -> Unit, onDrag: (Boolean) -> Unit, onHelp: () -> Unit, onTap: () -> Unit) {
+internal fun TuneRuler(item: TuneItem, modifier: Modifier, onLive: (Float) -> Unit, onDrag: (Boolean) -> Unit, onHelp: () -> Unit, onTap: () -> Unit) {
     val haptics = LocalCaptureHaptics.current
     val now by rememberUpdatedState(item.scale)
     val scale = item.scale ?: return
@@ -253,10 +291,12 @@ private fun TuneRuler(item: TuneItem, modifier: Modifier, onLive: (Float) -> Uni
 
 /** A key: its name, its value and, for a value with a scale, where it is on it (from the middle where it goes both ways). */
 @Composable
-private fun TuneKey(item: TuneItem, live: Float?, modifier: Modifier) {
+private fun TuneKey(item: TuneItem, live: Float?, modifier: Modifier, dock: Boolean) {
     val changed = item.scale?.changed == true || live != null
     val color = if (changed) DockLayout.AccentText else overPicture(Color(0xFFC9CCD1))
-    Box(modifier.height(StripContentHeight).alpha(if (item.enabled) 1f else .4f).viewfinderChip(), contentAlignment = Alignment.TopCenter) {
+    // [dock]: on a panel, a key of the values row with a line for its place on the scale.
+    Box((if (dock) modifier.fillMaxHeight() else modifier.height(StripContentHeight)).alpha(if (item.enabled && !item.dim) 1f else .4f)
+        .then(if (dock) Modifier.dockCell(false) else Modifier.viewfinderChip()), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(tr(item.label), color = overPicture(DockLayout.Label), fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold,
                 fontSize = 7.5.sp, lineHeight = 9.sp, letterSpacing = .5.sp, maxLines = 1, softWrap = false,
@@ -272,6 +312,8 @@ private fun TuneKey(item: TuneItem, live: Float?, modifier: Modifier) {
             val from = if (scale.min < 0f) scale.fraction(0f) else 0f
             val to = scale.fraction(live ?: scale.value)
             val w = maxOf(abs(to - from) * size.width, size.height)
+            if (dock && scale.min < 0f) drawRect(Color.White.copy(alpha = .5f), Offset(from * size.width - .5.dp.toPx(), -2.dp.toPx()),
+                Size(1.dp.toPx(), 6.dp.toPx()))
             drawRoundRect(color, Offset((minOf(from, to) * size.width).coerceAtMost(size.width - w), 0f), Size(w, size.height), r)
         }
     }

@@ -60,8 +60,9 @@ internal object DockTray {
     val Height = 78.dp
 }
 
+/** [turned]: the whole tray is turned with the phone, so its keys do not turn on their own. */
 @Composable
-internal fun DockTrayView(modifier: Modifier = Modifier) {
+internal fun DockTrayView(modifier: Modifier = Modifier, turned: Boolean = false) {
     val spec = DockTray.spec ?: return
     val haptics = LocalCaptureHaptics.current
     val showHelp = rememberControlHelp()
@@ -104,7 +105,7 @@ internal fun DockTrayView(modifier: Modifier = Modifier) {
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    Column(Modifier.uprightWhenKept(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(if (turned) Modifier else Modifier.uprightWhenKept(), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(tr(item.value), color = if (item.selected) DockLayout.AccentText else overPicture(DockLayout.Idle),
                             fontFamily = CaptureMono, fontWeight = FontWeight.SemiBold,
                             fontSize = if (item.value.length > 5) 11.sp else 13.sp, lineHeight = 15.sp,

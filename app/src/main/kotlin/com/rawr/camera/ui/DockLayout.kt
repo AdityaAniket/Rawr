@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.background
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -191,6 +192,9 @@ object DockLayout {
     /** What is in the sheet's place: the strip a swipe up on the picture opens (TuneStrip.kt), not VIEW. */
     val sheetTune = mutableStateOf(false)
 
+    /** Likewise the lens filter, a swipe down on the rest of the picture (LensFilterPanel.kt). */
+    val sheetLens = mutableStateOf(false)
+
     /** The Fn row shows: the VIEW sheet takes its place while open (Paulo, Dec 25: three rows of keys over the picture). */
     val fnRow: Boolean get() = fnState.value && (!sheet.value || editState.value)
 
@@ -229,8 +233,8 @@ object DockLayout {
     private val videoPins = mutableStateOf(videoDefault)
 
     // Keys that are gone: PEAKING and SCOPE are only in the VIEW sheet (Paulo, Dec 26). With them the Fn row had eight or
-    // nine keys, their values cut short. Out of the saved pins too, or an empty row above the picture would keep its room.
-    private val GoneKeys = setOf("peaking", "scope")
+    // nine keys, their values cut short. DG is in the lens filter a swipe down opens (Paulo, Dec 28). Out of the saved pins too, or an empty row above the picture would keep its room.
+    private val GoneKeys = setOf("peaking", "scope", "dg")
     internal fun withoutGoneKeys(saved: Set<String>): Set<String> = saved - GoneKeys
 
     fun isPinned(video: Boolean, id: String): Boolean = id in (if (video) videoPins.value else photoPins.value)
@@ -304,14 +308,17 @@ object DockLayout {
     /** Rawr 17U fork: whether EDIT gave [id] a place of its own on this row. */
     fun isPlaced(mode: String, row: String, id: String): Boolean = orderState.value["$mode:$row"]?.contains(id) == true
 
-    /** Moves [id] one place along its row ([step] -1 or +1), within the order [shown] on screen now. */
-    fun move(context: Context, mode: String, row: String, shown: List<String>, id: String, step: Int) {
-        val i = shown.indexOf(id)
-        val j = i + step
-        if (i < 0 || j < 0 || j > shown.lastIndex) return
-        val next = shown.toMutableList().apply { add(j, removeAt(i)) }
-        orderState.value = orderState.value + ("$mode:$row" to next)
-        prefs(context).edit().putString("order_${mode}_$row", next.joinToString(",")).apply()
+    /** The row's keys in the order [ids] (dragged with EDIT, DockDrag.kt). */
+    fun place(context: Context, mode: String, row: String, ids: List<String>) {
+        orderState.value = orderState.value + ("$mode:$row" to ids)
+        prefs(context).edit().putString("order_${mode}_$row", ids.joinToString(",")).apply()
+    }
+
+    /** An option key dragged from one of the two option rows to the other, each left in the order given. */
+    fun moveToRow(context: Context, mode: String, id: String, from: String, fromIds: List<String>, to: String, toIds: List<String>) {
+        place(context, mode, from, fromIds)
+        place(context, mode, to, toIds)
+        if (isPinned(mode == "video", id) != (to == "opt1")) togglePin(context, mode == "video", id)
     }
 
     /** RESET: the mode as it came - nothing hidden, the first order, the first options in the row above the picture. */
@@ -454,6 +461,24 @@ internal fun Modifier.dockCell(selected: Boolean): Modifier = LocalKeysAlpha.cur
         if (selected) drawCircle(DockLayout.Accent, 1.8.dp.toPx(), Offset(size.width / 2f, size.height - 3.dp.toPx()))
     }
 } }
+
+/** EDIT: the grey over a cell of [row], in the shape of its key (it was a square, out of the round corners: Paulo, Dec 28). */
+@Composable
+internal fun Modifier.dockEditShade(row: String): Modifier {
+    val grey = Color.White.copy(alpha = .07f)
+    if (row == "tune" && !DockLayout.relief) return background(grey, CapturePalette.shape())
+    return drawBehind {
+        if (!DockLayout.relief) { drawRect(grey); return@drawBehind }
+        val (x, y, radius) = when (row) {  // as dockChip, dockThumb and dockCell draw them
+            "tune" -> Triple(0.dp, 0.dp, 8.dp)
+            "lens" -> Triple(2.dp, 3.dp, 10.dp)
+            else -> Triple(2.dp, 2.5.dp, 9.dp)
+        }
+        val inset = Offset(x.toPx(), y.toPx())
+        val r = radius.toPx()
+        drawRoundRect(grey, inset, Size(size.width - 2 * inset.x, size.height - 2 * inset.y), CornerRadius(r, r))
+    }
+}
 
 /** The dock's row: hairlines above and below it (flat only; the keys of the relief need none). */
 internal fun Modifier.dockRow(): Modifier = drawBehind {

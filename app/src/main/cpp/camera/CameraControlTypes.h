@@ -347,6 +347,8 @@ struct CameraControlState {
     // viewfinder holds the lens at the pre-still distance (diopters) for a few frames: a remosaic still
     // switches the sensor mode and the HAL resets the lens, so continuous AF hunted from infinity.
     std::optional<float> viewfinderFocusHold;
+    // Rawr 17U fork: a fixed in-sensor zoom's lens moved and held by the app, a tap's too (IszFocusHold.h, IszFocusSearch.h).
+    std::optional<float> iszFocusHold;
     // X14U (Nov 29): AF-L held by distance (diopters). On the combined camera 0 (1x DCG / other apertures, 0.5x) the
     // Xiaomi driver lets go of AF_MODE_AUTO after ~3-4 s and refocuses; once the lock has focused, the lens is held
     // with AF off at the distance it reported. Cleared by a new tap or a focus mode change (invalidateFocus).

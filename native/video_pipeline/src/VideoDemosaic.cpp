@@ -1,5 +1,6 @@
 #include "video_pipeline/VideoDemosaic.h"
 
+#include <cmath>
 #include <android/log.h>
 #include <sys/system_properties.h>
 
@@ -190,7 +191,7 @@ VideoDemosaic::VideoDemosaic(const rawr::vk::GpuContext& context, uint32_t rawWi
 
 VideoDemosaic::~VideoDemosaic() { destroy(); }
 
-void VideoDemosaic::setLiveZoom(float zoom) noexcept {
+void VideoDemosaic::setLiveZoom(float zoom, float shiftX, float shiftY) noexcept {
     if (!live_) return;
     // videoZoomRect gives the base area back at 1x; the window only ever shrinks inside it, so the images sized for
     // the base hold every frame. The resample's push constants carry the window's size and scale.
@@ -201,8 +202,17 @@ void VideoDemosaic::setLiveZoom(float zoom) noexcept {
     const VideoSourceRect window = videoZoomRect(base_, std::clamp(zoom, 1.0f, 28.1f));
     if (window.width == 0 || window.height == 0 || window.width > base_.width || window.height > base_.height) return;
     liveZoomFactor_ = window.width == base_.width ? 1.0f : std::clamp(zoom, 1.0f, 28.1f);
-    cropX_ = window.x;
-    cropY_ = window.y;
+    const auto held = [](float shift, uint32_t size, uint32_t part) {
+        const float room = 0.5f * float(size - part);
+        return std::isfinite(shift) ? std::clamp(shift, -room, room) : 0.0f;
+    };
+    liveShiftX_ = held(shiftX, base_.width, window.width);
+    liveShiftY_ = held(shiftY, base_.height, window.height);
+    const auto moved = [](uint32_t at, uint32_t first, uint32_t last, float shift) {
+        return uint32_t(std::clamp(int64_t(at) + int64_t(std::lround(shift)), int64_t(first), int64_t(last))) & ~1u;
+    };
+    cropX_ = moved(window.x, base_.x, base_.x + base_.width - window.width, liveShiftX_);
+    cropY_ = moved(window.y, base_.y, base_.y + base_.height - window.height, liveShiftY_);
     sourceWidth_ = window.width;
     sourceHeight_ = window.height;
 }

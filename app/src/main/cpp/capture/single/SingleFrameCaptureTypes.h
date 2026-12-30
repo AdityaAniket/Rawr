@@ -1,6 +1,7 @@
 #pragma once
 #include <functional>
 #include <optional>
+#include <string>
 
 #include "develop/render/RenderDeviceContext.h"
 #include "develop/render/RenderedStillTypes.h"
@@ -15,6 +16,8 @@ struct SingleFrameSnapshot {
     bool filmEnabled = false;
     spektrafilm_native::FilmLook filmLook{};
     imaging::Raw16CpuSnapshotResult copyResult{};
+    // Rawr 17U fork: what the EXIF description says in place of "Single frame" (STAR TRAILS' result); empty = that.
+    std::string modeNote{};
 };
 struct SingleFrameDevelopResult {
     develop::rendered::RenderedStillCompletion completion;

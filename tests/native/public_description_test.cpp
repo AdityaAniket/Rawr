@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <string>
 
+#include "capture/single/TrailsNote.h"
 #include "encoding/jpeg/JpegPublicDescription.h"
 #include "encoding/jpeg/JpegTimingsDescription.h"
 
@@ -13,6 +14,12 @@ bool contains(const std::string& text, const std::string& needle) { return text.
 }  // namespace
 
 int main() {
+    // STAR TRAILS' line in place of "Single frame".
+    assert(capture::trailsNote(120, 0, 10.0, 1415.0) == "Star trails: 120 frames x 10 s, 23.6 min");
+    assert(capture::trailsNote(118, 2, 10.0, 1415.0) == "Star trails: 118 of 120 frames x 10 s, 23.6 min");
+    assert(capture::trailsNote(1, 0, 2.5, 2.5) == "Star trails: 1 frame x 2.5 s, 2 s" ||
+           capture::trailsNote(1, 0, 2.5, 2.5) == "Star trails: 1 frame x 2.5 s, 3 s");
+    assert(capture::trailsNote(40, 0, 0.5, 80.0) == "Star trails: 40 frames x 1/2 s, 1.3 min");
     develop::DevelopSettings develop;
     develop.demosaicAlgorithm = develop::DemosaicAlgorithm::DualAmazeVng4;
     develop.dualAutoContrast = false;

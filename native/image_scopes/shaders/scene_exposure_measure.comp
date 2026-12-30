@@ -53,6 +53,7 @@ layout(push_constant) uniform PC {
     uint focus;
     uint wbSample;
     float inputScale;  // Rawr 17U fork: the input RGB is read times this
+    uint window;       // Rawr 17U fork: packed like the spot, nonzero: only this part of the input is metered (digital zoom)
 }
 pc;
 
@@ -84,6 +85,14 @@ void main() {
     uint part = gl_WorkGroupID.x;
     uint by0 = (part * blocksY) / PARTITIONS;
     uint by1 = ((part + 1u) * blocksY) / PARTITIONS;
+    // The part of the input that is metered: the weightings run over it.
+    vec2 w0 = vec2(0.0), w1 = vec2(pc.width, pc.height);
+    if (pc.window != 0u) {
+        vec2 full = w1 / 255.0;
+        w0 = full * vec2(pc.window & 255u, (pc.window >> 8) & 255u);
+        w1 = full * vec2((pc.window >> 16) & 255u, pc.window >> 24);
+        shortSide = min(w1.x - w0.x, w1.y - w0.y);
+    }
     vec3 lumaRow = vec3(pc.lumaR, pc.lumaG, pc.lumaB);
     vec3 invCeil = vec3(pc.invCeilR, pc.invCeilG, pc.invCeilB);
     bool channelOn = invCeil.r > 0.0 || invCeil.g > 0.0 || invCeil.b > 0.0;
@@ -98,6 +107,8 @@ void main() {
             uint lane = hash2(uvec2(bx, by)) % validCount;
             uint x = x0 + (lane % validW);
             uint y = y0 + (lane / validW);
+
+            if (pc.window != 0u && !insideRect(pc.window, x, y)) continue;
 
             vec3 c = max(imageLoad(src, ivec2(x, y)).rgb, vec3(0.0)) * pc.inputScale;
             float luma = dot(lumaRow, c);
@@ -123,12 +134,14 @@ void main() {
                 if (!insideRect(pc.spot, x, y)) continue;
                 w = 1u;
             } else if (weighting == 1u) {
-                vec2 d = (vec2(x, y) - 0.5 * vec2(pc.width, pc.height)) / (0.5 * shortSide);
+                vec2 d = (vec2(x, y) - 0.5 * (w0 + w1)) / (0.5 * shortSide);
                 w = 1u + uint(31.0 * exp(-4.5 * dot(d, d)));
             } else if (weighting == 2u) {
                 w = 1u;
             } else {
-                bool centre = 4u * x >= pc.width && 4u * x < 3u * pc.width && 4u * y >= pc.height &&
+                bool centre = pc.window != 0u ? all(greaterThanEqual(vec2(x, y), mix(w0, w1, 0.25))) &&
+                                                    all(lessThan(vec2(x, y), mix(w0, w1, 0.75))) :
+                              4u * x >= pc.width && 4u * x < 3u * pc.width && 4u * y >= pc.height &&
                               4u * y < 3u * pc.height;
                 w = centre ? 3u : 1u;
             }

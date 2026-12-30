@@ -18,7 +18,8 @@ class SingleFrameCaptureOutputs final {
     const JpegCaptureRequest* jpegRequest() const { return jpeg_ ? &*jpeg_ : nullptr; }
     bool pending() const noexcept { return dng_.has_value() || jpeg_.has_value(); }
     bool busy() const noexcept { return pending() || dngWriter_.busy() || jpegWriter_.busy(); }
-    void prepare(const imaging::RawSnapshot&, const tonemap::TonemapParams&, float, bool);
+    void prepare(const imaging::RawSnapshot&, const tonemap::TonemapParams&, float, bool,
+                 const std::string& modeNote = {});
     bool startDng(std::shared_ptr<const imaging::RawSnapshot> frame, const std::string& recipe);
     bool startJpeg(const SingleFrameDevelopResult& result);
     bool advanceDng();

@@ -1,5 +1,6 @@
 package com.rawr.camera.settings.preferences
 
+import com.rawr.camera.settings.model.withMovingTeleIsz
 import com.rawr.camera.settings.model.AgxCatalog
 import com.rawr.camera.settings.model.FilmPreset
 import com.rawr.camera.settings.model.LookSettings
@@ -612,7 +613,7 @@ class SettingsPreferencesRepository(context: Context, private val defaults: Sett
             videoLogProfile = enumOrDefault(p[Keys.videoLogProfile], VideoLogProfile.LogC3),
             selectedUserLutProfileId = p[Keys.selectedUserLutProfileId],
             userLutProfiles = LutProfileCodec.decode(p[Keys.userLutProfiles]),
-            lensProfiles = LensProfileCodec.decode(p[Keys.lensProfiles])?.takeIf { it.isNotEmpty() },
+            lensProfiles = LensProfileCodec.decode(p[Keys.lensProfiles])?.takeIf { it.isNotEmpty() }?.withMovingTeleIsz(),
             lastLensId = p[Keys.lastLensId]?.takeIf { it.isNotBlank() },
             captureControlLayout = enumOrDefault(p[Keys.captureControlLayout], d.captureControlLayout),
             lensVariants = decodeLensVariants(p[Keys.lensVariants]),

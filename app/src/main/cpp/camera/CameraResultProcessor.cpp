@@ -97,6 +97,29 @@ CameraResultActions CameraResultProcessor::process(const CameraRequest* requestC
                  " blue=" + std::to_string(frame->colorCorrectionGainsRggb[3]));
         }
     }
+    // Rawr 17U fork (Minh, Dec 27): a lens switch keeps the white shown and eases to the new lens's (LensHandover.h).
+    if (frame && cameraContext && isXiaomi17Ultra()) {
+        if (control.whiteBalanceMode != WhiteBalanceControlMode::Auto) {
+            whiteCarry_.reset();
+        } else {
+            const bool still = frame->optimizedStillRequestId.value_or(0) != 0 || (provenance && provenance->optimizedStillRequestId != 0);
+            const auto own = frame->colorCorrectionGainsRggb;
+            const bool carried =
+                still ? whiteCarry_.camera() == cameraContext->cameraId && whiteCarry_.blend(frame->timestampNs, frame->colorCorrectionGainsRggb)
+                      : whiteCarry_.apply(cameraContext->cameraId, frame->timestampNs, frame->colorCorrectionGainsRggb,
+                                          LensHandoverNote::instance().get().to == cameraContext->cameraContextGeneration,
+                                          cameraContext->cameraContextGeneration);
+            if (carried) {
+                const auto& g = frame->colorCorrectionGainsRggb;
+                const float green = 0.5f * (g[1] + g[2]);
+                frame->neutralColorPoint = {green / g[0], 1.0f, green / g[3]};
+                frame->hasNeutralColorPoint = true;
+                if (whiteCarry_.startedAt(frame->timestampNs))
+                    diag("CAMERA_HANDOVER_WB lens=" + cameraContext->lensId + " own=" + std::to_string(own[0]) + "/" +
+                         std::to_string(own[3]) + " start=" + std::to_string(g[0]) + "/" + std::to_string(g[3]));
+            }
+        }
+    }
 #ifdef __ANDROID__
     // Rawr 17U fork: RAW video keeps each frame's levels and colour with the frame (the converter's DNG tags).
     if (frame && video::RawVideoWriter::instance().active()) {

@@ -109,6 +109,13 @@ internal fun FilmStrip(
     if (subsection != null && subsection.key != subsectionKey) subsectionKey = subsection.key
     if (onCloseSheet != null) {
         if (!open) return
+        // Rawr 17U fork (Paulo, Dec 28): the dock's own panel; Classic keeps the sheet.
+        if (DockLayout.active) {
+            FilmPanel(quick, onCloseSheet, onSelectPreset, onApplyLook, onHoldLook, onScrubParam, onScrubDiscrete, onToggleFlag,
+                onImportPhoto = if (onImportPhotoLook != null) importPhoto else null, onLooks = onLooks,
+                modifier = modifier.testTag(CaptureTestTags.FILM_STRIP))
+            return
+        }
         // Opened from the LOOK button: the film sheet, never the FILM and PARAMS chips.
         if (mode == FilmStripMode.Collapsed || mode == FilmStripMode.Quick) mode = FilmStripMode.Profiles
     }

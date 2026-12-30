@@ -185,6 +185,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (OneViewfinder.closeIfSecond(this, restored = savedInstanceState != null)) return  // Rawr 17U fork
         com.rawr.camera.diagnostics.LogRecorder.start(applicationContext)  // Rawr 17U fork: debug builds log to file
         com.rawr.camera.i18n.I18n.init(this) // Rawr 17U fork: UI language
         com.rawr.camera.integration.GripSettings.load(this)  // Rawr 17U fork: Photography Kit settings
@@ -194,6 +195,26 @@ class MainActivity : ComponentActivity() {
         com.rawr.camera.model.ComparisonLensSwitch.load(this)  // Rawr 17U fork: 1x 50>25, Tele 200>50 / 200>25 opt-in
         com.rawr.camera.lofic.LoficDngFormat.load(this)
         com.rawr.camera.ui.DockLayout.load(this)
+        // Rawr 17U fork: the private test build only, for the phone script that photographs every capture screen (UiTour.kt).
+        if (BuildConfig.BUILD_TYPE == "benchmark") {
+            val stop = com.rawr.camera.ui.UiTour.register(this, { captureViewModel.controller.state.value }, { captureViewModel.controller.dispatch(it) },
+                com.rawr.camera.ui.IszVideoTest(
+                    { captureViewModel.controller.state.value }, { captureViewModel.controller.dispatch(it) },
+                    { captureViewModel.recording.state.value.recording }, { captureViewModel.recording.start()?.join() },
+                    { captureViewModel.recording.stop() },
+                    {
+                        NativeCameraUiSnapshot.parse(captureViewModel.previewCoordinator.cameraControlSnapshot())
+                            ?.let { "diopters=${it.appliedFocusDistance} afState=${it.afState} mode=${it.focusMode}" } ?: "none"
+                    },
+                    { text, buzz ->
+                        android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show()
+                        if (buzz) window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                    }
+                ), { lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) }) { test -> lifecycleScope.launch { test() } }
+            lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
+                override fun onDestroy(owner: androidx.lifecycle.LifecycleOwner) = stop()
+            })
+        }
         // Rawr 17U fork: the "1x LOFIC" lens says when the X17U LOFIC RAW module is not active.
         lifecycleScope.launch {
             repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
@@ -211,6 +232,37 @@ class MainActivity : ComponentActivity() {
             captureViewModel.controller.state.map { it.captureMode }.distinctUntilChanged().collect {
                 refreshVoiceShutter()
                 refreshAutoTrigger()
+            }
+        }
+        if (com.rawr.camera.model.FixedIsz.on) lifecycleScope.launch {
+            repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) { watchAutoIsz() }
+        }
+        // Rawr 17U fork: the 2x and 8.6x as digital zoom in video (VideoZoomButtons.kt): an in-sensor zoom in use when that starts to
+        // hold (the app opened on it, the setting or the codec changed) becomes it too.
+        if (com.rawr.camera.model.FixedIsz.on) {
+            val app = applicationContext
+            com.rawr.camera.model.VideoZoomButtons.refused = {
+                android.widget.Toast.makeText(app, com.rawr.camera.i18n.tr("This recording's zoom is fixed. Settings > Display & Control > Pinch while recording lets it change"),
+                    android.widget.Toast.LENGTH_LONG).show()
+            }
+            lifecycleScope.launch {
+                repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                    val settings = com.rawr.camera.settings.model.DigitalZoomSettings
+                    kotlinx.coroutines.flow.combine(
+                        captureViewModel.controller.state, settings.videoIszButtons, settings.enabled,
+                        androidx.compose.runtime.snapshotFlow { com.rawr.camera.video.VideoCodecSettings.codec }
+                    ) { state, _, _, _ -> state.selectedLensId.takeIf { isIsz(it) && com.rawr.camera.model.VideoZoomButtons.digital(state) } }
+                        .distinctUntilChanged().collect {
+                            if (it != null && !captureViewModel.recording.state.value.recording)
+                                captureViewModel.controller.dispatch(com.rawr.camera.architecture.SelectLens(it))
+                        }
+                }
+            }
+        }
+        // The tele's optics stay at 75 mm for the zoom under way only (stockZoomTeleAt75).
+        lifecycleScope.launch {
+            captureViewModel.controller.state.map { it.selectedLensId to it.teleZoomMm }.distinctUntilChanged().collect { (lens, mm) ->
+                if (lens != "Tele Normal" || mm != com.rawr.camera.model.TeleOpticalZoom.MIN_MM) stockZoomTeleAt75 = false
             }
         }
         // Rawr 17U fork (Dec 22): a grip-lever switch deferred (a burst running) resets the optic it left once it
@@ -511,6 +563,7 @@ class MainActivity : ComponentActivity() {
         started = true
         com.rawr.camera.ui.ZoomDialBridge.span = { stockZoomSpan() }
         com.rawr.camera.ui.ZoomDialBridge.zoomBy = { gripStockZoom(it) }
+        com.rawr.camera.ui.ZoomDialBridge.settle = { settleStockZoom() }
         voicePermissionRefused = false
         refreshVoiceShutter()
         refreshAutoTrigger()
@@ -771,6 +824,7 @@ class MainActivity : ComponentActivity() {
         captureViewModel.foreground.pause(this)
         started = false
         com.rawr.camera.ui.ZoomDialBridge.zoomBy = null
+        com.rawr.camera.ui.ZoomDialBridge.settle = null
         com.rawr.camera.ui.ZoomDialBridge.span = null
         voiceShutter?.stop()
         refreshAutoTrigger()
@@ -779,6 +833,12 @@ class MainActivity : ComponentActivity() {
         gripLeverStop()
         startGeneration++
         captureViewModel.stopPreviewAfterRecording()
+        // Not left in an in-sensor zoom it went into by itself: a start there opens its own camera, and the first switch would pause.
+        com.rawr.camera.model.AutoIsz.entered?.takeIf { !captureViewModel.recording.state.value.recording }?.let { isz ->
+            if (captureViewModel.controller.state.value.selectedLensId == isz) com.rawr.camera.model.FixedIsz.parent(isz)?.let {
+                switchForAutoIsz(captureViewModel.controller.state.value, it)
+            }
+        }
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         super.onStop()
     }
@@ -889,6 +949,8 @@ class MainActivity : ComponentActivity() {
     // lens on screen is gone (a flick lifted during the hold used to end on the wide lens cropped to the old base).
     private var stockZoomOwed = 1.0
     private var stockZoomOwedAt = 0L
+    // The zoom asked for while the lens in use holds it (model/ZoomHold.kt); null: not held.
+    private var stockZoomHeld: Double? = null
     private var stockZoomLeftJob: kotlinx.coroutines.Job? = null
     private fun leaveLens(id: String) {
         stockZoomLeftLenses[id] = android.os.SystemClock.uptimeMillis()
@@ -919,18 +981,107 @@ class MainActivity : ComponentActivity() {
                         // zoom per lens, it starts at 1x, not at the zoom the dial gave it on the way out (audit 11).
                         stockZoomLeftLenses.remove(left)
                         com.rawr.camera.settings.model.DigitalZoomSettings.set(left, 1f)
-                    } else if (now - at > 10_000L || !captureViewModel.previewCoordinator.digitalZoomLensDrawn(left)) {
+                    // Not before LEFT_LENS_KEPT_MS: a lens the zoom only passed through may still come on screen (its switch waited its
+                    // turn), and it came whole, at 1x (about 4.3x under a dial at 8.8x: Paulo's recording, Dec 28).
+                    } else if (now - at > 10_000L ||
+                        now - at > LEFT_LENS_KEPT_MS && !captureViewModel.previewCoordinator.digitalZoomLensDrawn(left)) {
                         stockZoomLeftLenses.remove(left)
                         com.rawr.camera.settings.model.DigitalZoomSettings.set(left, 1f)
                     }
                 }
-                if (stockZoomLeftLenses.isEmpty() && stockZoomOwed < 0.999) {
+                if (stockZoomOwed < 0.999 && stockZoomLeftLenses.keys.none { captureViewModel.previewCoordinator.digitalZoomLensDrawn(it) }) {
                     val owed = stockZoomOwed
                     stockZoomOwed = 1.0
                     if (now - stockZoomOwedAt < 1500L) gripStockZoom(owed)
                 }
             }
         }
+    }
+
+    private fun isIsz(id: String): Boolean = com.rawr.camera.model.FixedIsz.isOne(id) || com.rawr.camera.model.FixedIsz.isMoving(id)
+
+    // The zoom came down from the tele's moving in-sensor zoom at 75 mm: Tele Normal goes on from there with digital zoom, its optics
+    // still at 75 mm (moving them to 100 at the switch would jump), until the zoom is at 3.2x or the lens changes.
+    private var stockZoomTeleAt75 = false
+
+    /**
+     * The in-sensor zoom by itself (model/AutoIsz.kt, from Steve's patch v70): a moment after the zoom rests, and while it is in one,
+     * whether it is still allowed there. Run while the screen is in front.
+     */
+    private var autoIszLens: String? = null
+    private var autoIszLensAt = 0L
+    private val zoomRest = com.rawr.camera.model.ZoomRest()
+    private suspend fun watchAutoIsz() {
+        val auto = com.rawr.camera.model.AutoIsz
+        val zoomSettings = com.rawr.camera.settings.model.DigitalZoomSettings
+        kotlinx.coroutines.flow.combine(
+            captureViewModel.controller.state.map { it.selectedLensId to it.teleZoomMm }.distinctUntilChanged(), zoomSettings.zooms
+        ) { (lens, mm), zooms -> Triple(lens, mm, zooms[lens] ?: 1f) }.distinctUntilChanged().collectLatest { (lens, _, zoom) ->
+            // Left by a tap on another lens: it is back at its own 1x when next picked.
+            auto.entered?.let { if (it != lens && it != captureViewModel.controller.state.value.selectedLensId) { auto.entered = null; if (it !in stockZoomLeftLenses) leaveLens(it) } }
+            val changedAt = android.os.SystemClock.uptimeMillis()
+            zoomRest.update(lens, zoom, changedAt)
+            if (lens != autoIszLens) {
+                autoIszLens = lens
+                autoIszLensAt = changedAt
+            }
+            var last = 0.0
+            val watched = lens == auto.entered || zoom >= auto.FROM * 0.95f && com.rawr.camera.model.FixedIsz.parent(lens) == null
+            var wait = (auto.REST_MS - (changedAt - zoomRest.sinceMs)).coerceIn(0L, auto.REST_MS)
+            while (watched || com.rawr.camera.ui.ZoomDialState.dragging) {
+                kotlinx.coroutines.delay(wait)
+                wait = auto.REST_MS
+                // The finger came up and rests on the dial just under a lens's own zoom: that lens, as when it lifts.
+                if (com.rawr.camera.ui.ZoomDialState.dragging && !zoomRest.falling) snapUpStockZoom()
+                if (!watched) continue
+                val state = captureViewModel.controller.state.value
+                val target = auto.next(com.rawr.camera.model.AutoIsz.Now(state.selectedLensId, zoomSettings.zoomOf(state.selectedLensId),
+                    state.teleZoomMm, autoIszAllowed(state), state.viewfinderMsIso)) ?: continue
+                if (com.rawr.camera.model.FixedIsz.parent(target) != null) {
+                    if (stockZoomBusy()) continue  // still on the way out of a lens
+                    val msIso = state.viewfinderMsIso ?: continue
+                    val before = last
+                    last = msIso
+                    if (!auto.settled(msIso, before, android.os.SystemClock.uptimeMillis() - autoIszLensAt)) continue
+                }
+                switchForAutoIsz(state, target)
+            }
+        }
+    }
+
+    private fun autoIszAllowed(state: com.rawr.camera.model.CaptureUiState): Boolean {
+        val zoomSettings = com.rawr.camera.settings.model.DigitalZoomSettings
+        if (!zoomSettings.enabled.value || !captureViewModel.previewCoordinator.zoomPerLens || state.bracketHoldActive ||
+            state.longExposure.active || state.selfTimerRemainingMs != null || com.rawr.camera.settings.model.LensSwitchSettings.mode.value ==
+            com.rawr.camera.settings.model.LensSwitchSettings.Mode.Classic) return false
+        return if (state.captureMode == CaptureMode.Video)
+            zoomSettings.videoIsz.value && zoomSettings.videoIszButtons.value && state.videoFps <= 30 &&
+                com.rawr.camera.video.VideoCodecSettings.codec != com.rawr.camera.video.VideoCodecSettings.Codec.Raw &&
+                (zoomSettings.whileRecording.value || com.rawr.camera.integration.GripSettings.liveVideoZoom)
+        else !com.rawr.camera.night.NightSettings.modeOn.value && !com.rawr.camera.pano.PanoMode.on.value
+    }
+
+    /** From the lens in use to [target] at the same framing: into an in-sensor zoom, or back to the lens it came from. */
+    private fun switchForAutoIsz(state: com.rawr.camera.model.CaptureUiState, target: String) {
+        val auto = com.rawr.camera.model.AutoIsz
+        val zoomSettings = com.rawr.camera.settings.model.DigitalZoomSettings
+        val from = state.selectedLensId
+        if (state.capabilities.lenses.none { it.id == target }) return
+        val into = com.rawr.camera.model.FixedIsz.parent(target) == from
+        val before = zoomSettings.zoomOf(target)
+        val enteredBefore = auto.entered
+        zoomSettings.set(target, (zoomSettings.zoomOf(from) * (if (into) .5f else 2f)).coerceAtLeast(1f))
+        auto.entered = target.takeIf { into }
+        captureViewModel.controller.dispatch(com.rawr.camera.architecture.SelectLens(target))
+        if (captureViewModel.controller.state.value.selectedLensId != target) {  // not taken now: asked again
+            auto.entered = enteredBefore
+            zoomSettings.set(target, before)
+            return
+        }
+        stockZoomLeftLenses.remove(target)
+        stockZoomSwitchTo = null
+        leaveLens(from)
+        android.util.Log.i("RawrGrip", "AUTO_ISZ from=$from to=$target zoom=${zoomSettings.zoomOf(target)} msIso=${state.viewfinderMsIso}")
     }
 
     private class ZoomOptic(val base: Double, val lens: com.rawr.camera.model.LensCapability, val movable: Boolean) {
@@ -943,10 +1094,21 @@ class MainActivity : ComponentActivity() {
     private fun stockZoomOptics(state: com.rawr.camera.model.CaptureUiState): List<ZoomOptic> {
         val lenses = com.rawr.camera.model.TeleOpticalZoom.visibleLenses(state.capabilities.lenses)
             .filterNot { it.id.startsWith("Front", ignoreCase = true) || it.group.equals("front", ignoreCase = true) }
-        val prefs = getSharedPreferences("rawr_lens_groups", MODE_PRIVATE)
-        return lenses.groupBy { it.group.ifBlank { "lens:" + it.id } }.mapNotNull { (key, members) ->
-            val lens = members.firstOrNull { it.id == state.selectedLensId }
-                ?: members.firstOrNull { it.id == prefs.getString(key, null) } ?: members.first()
+        // The fixed ISZ buttons (FixedIsz.kt): only while in use, or still on screen after the zoom left them. From 2x ISZ the zoom goes
+        // on up to the tele, and under 2x to the 1x lens at the same framing; into one it goes only where it rests (autoIsz).
+        // The tele's moving one the same, 6.4x to 8.6x by its optics; until the zoom is back at 3.2x it can go up into it again.
+        val moving = com.rawr.camera.model.FixedIsz.MOVING
+        val fixed = lenses.filter {
+            val here = it.id == state.selectedLensId || it.id in stockZoomLeftLenses
+            if (com.rawr.camera.model.FixedIsz.isMoving(it.id)) here || stockZoomTeleAt75
+            else com.rawr.camera.model.FixedIsz.isOne(it.id) && here && !(it.id == "Tele ISZ" && state.selectedLensId == moving)
+        }.map {
+            if (com.rawr.camera.model.FixedIsz.isMoving(it.id)) ZoomOptic(2 * com.rawr.camera.model.TeleOpticalZoom.MIN_MM / 23.4, it, true)
+            else ZoomOptic(com.rawr.camera.model.FixedIsz.zoom(it.id)!!, it, false)
+        }
+        val plain = lenses.filterNot { isIsz(it.id) }
+        return (fixed + plain.groupBy { it.group.ifBlank { "lens:" + it.id } }.mapNotNull { (key, members) ->
+            val lens = com.rawr.camera.ui.LensFilterStore.shown(this, key, members, state.selectedLensId)
             val movable = com.rawr.camera.model.TeleOpticalZoom.supports(lens)
             // "0.6 Normal", "1x LOFIC", "3.2x 50MP": the zoom is the name's first word. A lens that moves the tele's
             // optics starts at 75 mm.
@@ -954,7 +1116,7 @@ class MainActivity : ComponentActivity() {
             else (lens.id.substringBefore(' ').removeSuffix("x").toDoubleOrNull()
                 ?: lens.displayName.trim().substringBefore(' ').removeSuffix("x").toDoubleOrNull())
             base?.takeIf { it > 0.0 }?.let { ZoomOptic(it, lens, movable) }
-        }.sortedBy { it.base }
+        }).sortedBy { it.base }
     }
 
     /**
@@ -999,7 +1161,7 @@ class MainActivity : ComponentActivity() {
             optical * (if (digital) com.rawr.camera.settings.model.DigitalZoomSettings.zoomOf(current.lens.id) else 1f)
         }
         val low = if (pinned) current.base else optics.first().base
-        val high = (if (pinned) current.top else optics.last().top) *
+        val high = (if (pinned) current.top else (optics.lastOrNull { !isIsz(it.lens.id) } ?: current).top) *
             (if (digital) com.rawr.camera.settings.model.DigitalZoomSettings.MAX.toDouble() else 1.0)
         val marks = if (pinned) listOf(current.base) else optics.map { it.base }
         return com.rawr.camera.ui.ZoomSpan(zoom.coerceIn(low, high), low, high, marks)
@@ -1023,6 +1185,35 @@ class MainActivity : ComponentActivity() {
     private fun stockZoomLensFree(): Boolean =
         com.rawr.camera.settings.model.LensSwitchSettings.mode.value != com.rawr.camera.settings.model.LensSwitchSettings.Mode.Classic &&
             com.rawr.camera.video.VideoCodecSettings.codec != com.rawr.camera.video.VideoCodecSettings.Codec.Raw
+
+    /** The finger left the dial: a zoom just under a lens's own goes to that lens (and to 2x or 8.6x, where the in-sensor zoom may enter). */
+    private fun settleStockZoom() {
+        if (stockZoomOwed < 0.999 && android.os.SystemClock.uptimeMillis() - stockZoomOwedAt < 1500L) return  // a flick still on its way out
+        if (stockZoomHeld != null) {
+            stockZoomHeld = null
+            stockZoomAt = 0L  // from what the lens shows
+            return
+        }
+        snapUpStockZoom()
+    }
+
+    /** A lens the zoom left is still on screen, or the hold there still owes a part of the movement. */
+    private fun stockZoomBusy(): Boolean =
+        stockZoomOwed < 0.999 && android.os.SystemClock.uptimeMillis() - stockZoomOwedAt < 1500L ||
+            stockZoomLeftLenses.keys.any { captureViewModel.previewCoordinator.digitalZoomLensDrawn(it) }
+
+    private fun snapUpStockZoom() {
+        if (stockZoomHeld != null || stockZoomBusy()) return
+        val state = captureViewModel.controller.state.value
+        val span = stockZoomSpan() ?: return
+        if (!stockZoomDigital() || span.marks.size < 2) return
+        val fixed = com.rawr.camera.model.FixedIsz
+        val bases = stockZoomOptics(state).filter { !isIsz(it.lens.id) }.map { it.base } +
+            (if (fixed.on && autoIszAllowed(state)) listOfNotNull(
+                fixed.zoom("1x ISZ").takeIf { state.selectedLensId == "1x Normal" }, fixed.zoom("Tele ISZ").takeIf { state.selectedLensId == "Tele Normal" }
+            ) else emptyList())
+        com.rawr.camera.model.ZoomHold.settle(span.zoom, bases)?.let { gripStockZoom(it / span.zoom * 1.00005) }
+    }
 
     private fun gripStockZoom(factor: Double) {
         val state = captureViewModel.controller.state.value
@@ -1048,13 +1239,18 @@ class MainActivity : ComponentActivity() {
         val from = if (now - stockZoomAt < 1500 && stockZoom > 0.0) stockZoom else {
             val optical = if (current.movable) current.base * state.teleZoomMm / com.rawr.camera.model.TeleOpticalZoom.MIN_MM
             else current.base
-            optical * (if (digital) com.rawr.camera.settings.model.DigitalZoomSettings.zoomOf(current.lens.id) else 1f)
+            val shown = optical * (if (digital) com.rawr.camera.settings.model.DigitalZoomSettings.zoomOf(current.lens.id) else 1f)
+            // Slow clicks of the grip's dial go on from what was held, or they would never leave the lens.
+            stockZoomHeld?.takeIf { shown <= current.base * 1.0001 && com.rawr.camera.model.ZoomHold.holds(current.base, it) } ?: shown
         }
         val low = if (pinned) current.base else optics.first().base
-        val high = (if (pinned) current.top else optics.last().top) *
+        val high = (if (pinned) current.top else (optics.lastOrNull { !isIsz(it.lens.id) } ?: current).top) *
             (if (digital) com.rawr.camera.settings.model.DigitalZoomSettings.MAX.toDouble() else 1.0)
         var zoom = (from * factor).coerceIn(low, high)
-        var target = if (pinned) current else optics.lastOrNull { it.base <= zoom * 1.0001 } ?: optics.first()
+        // An in-sensor zoom is entered by its button or a zoom at rest (watchAutoIsz), not while passing.
+        val open = optics.filter { !isIsz(it.lens.id) || it.lens.id == current.lens.id ||
+            stockZoomTeleAt75 && com.rawr.camera.model.FixedIsz.isMoving(it.lens.id) }
+        var target = if (pinned) current else open.lastOrNull { it.base <= zoom * 1.0001 } ?: open.first()
         if (factor > 1.0) stockZoomOwed = 1.0  // zooming in again: what the hold kept back is not wanted any more
         // Audit 11: the movable tele left from above 75 mm would cut from its optical zoom straight to the next lens:
         // its optics go back to 75 mm first (the dial holds at its base meanwhile), then the switch.
@@ -1073,8 +1269,12 @@ class MainActivity : ComponentActivity() {
             it.lens.id != current.lens.id && it.lens.id in stockZoomLeftLenses &&
                 captureViewModel.previewCoordinator.digitalZoomLensDrawn(it.lens.id)
         }
+        // The lens in use holds the zoom a little under its own.
+        val held = digital && !pinned && leaving == null && com.rawr.camera.model.ZoomHold.holds(current.base, zoom)
+        stockZoomHeld = zoom.takeIf { held }
+        if (held) target = current
         val onScreen = leaving ?: current
-        val sticky = perLens && !pinned && target.base < onScreen.base && zoom < onScreen.base
+        val sticky = perLens && !pinned && !held && target.base < onScreen.base && zoom < onScreen.base
         if (sticky) {
             val asked = zoom
             zoom = onScreen.base * 0.9998  // just past it: the target stays the wider lens (base <= zoom * 1.0001)
@@ -1082,17 +1282,20 @@ class MainActivity : ComponentActivity() {
                 stockZoomOwed = (stockZoomOwed * asked / zoom).coerceAtLeast(1e-3)
                 stockZoomOwedAt = now
             }
-            target = optics.lastOrNull { it.base <= zoom * 1.0001 } ?: optics.first()
+            target = open.lastOrNull { it.base <= zoom * 1.0001 } ?: open.first()
         }
         stockZoom = zoom
         stockZoomAt = now
-        var rest = zoom / target.base
+        var rest = if (held) 1.0 else zoom / target.base
         if (target.movable) {
-            val mm = Math.round(com.rawr.camera.model.TeleOpticalZoom.MIN_MM * rest).toInt()
+            if (com.rawr.camera.model.FixedIsz.isMoving(current.lens.id) && !com.rawr.camera.model.FixedIsz.isMoving(target.lens.id)) stockZoomTeleAt75 = true
+            else if (com.rawr.camera.model.FixedIsz.isMoving(target.lens.id) || rest <= 1.0001) stockZoomTeleAt75 = false
+            val mm = if (stockZoomTeleAt75) com.rawr.camera.model.TeleOpticalZoom.MIN_MM
+            else Math.round(com.rawr.camera.model.TeleOpticalZoom.MIN_MM * rest).toInt()
                 .coerceIn(com.rawr.camera.model.TeleOpticalZoom.MIN_MM, com.rawr.camera.model.TeleOpticalZoom.MAX_MM)
             if (mm != state.teleZoomMm) captureViewModel.controller.dispatch(com.rawr.camera.architecture.SetTeleZoomMm(mm))
             rest /= mm.toDouble() / com.rawr.camera.model.TeleOpticalZoom.MIN_MM
-            if (mm < com.rawr.camera.model.TeleOpticalZoom.MAX_MM) rest = 1.0  // the optics cover it, to the millimetre
+            if (mm < com.rawr.camera.model.TeleOpticalZoom.MAX_MM && !stockZoomTeleAt75) rest = 1.0  // the optics cover it, to the millimetre
         }
         if (target.lens.id != current.lens.id) {
             // The next lens's zoom is in place before the lens changes: selected first, its first frames took the zoom
@@ -1129,9 +1332,13 @@ class MainActivity : ComponentActivity() {
         // the dial too, so its last frames match it (1x at its base: the sticky boundary above). The movable tele
         // sits at 75 mm there, so it is left alone.
         if (perLens) {
-            val old = leaving ?: current.takeIf { it.lens.id != target.lens.id }
-            if (old != null && old.lens.id != target.lens.id && !old.movable)
-                com.rawr.camera.settings.model.DigitalZoomSettings.set(old.lens.id, (zoom / old.base).toFloat())
+            // All of them, also one only passed through whose frames are still to come, and the tele where its optics stand.
+            val shown = if (held) current.base else zoom
+            optics.filter { it.lens.id != target.lens.id && (it.lens.id == current.lens.id || it.lens.id in stockZoomLeftLenses) }.forEach { old ->
+                val base = if (old.movable) old.base * captureViewModel.controller.state.value.teleZoomMm / com.rawr.camera.model.TeleOpticalZoom.MIN_MM
+                else old.base
+                com.rawr.camera.settings.model.DigitalZoomSettings.set(old.lens.id, (shown / base).toFloat().coerceAtLeast(1f))
+            }
             stockZoomLeftLenses.remove(target.lens.id)  // picked again: not reset
         }
         android.util.Log.i(
@@ -1237,8 +1444,7 @@ class MainActivity : ComponentActivity() {
         if (current < 0) return
         val (key, members) = groups.getOrNull(current + direction) ?: return
         // LensGroupSelector keeps the variant each group was last left on here.
-        val remembered = getSharedPreferences("rawr_lens_groups", MODE_PRIVATE).getString(key, null)
-        val target = members.firstOrNull { it.id == remembered } ?: members.first()
+        val target = com.rawr.camera.ui.LensFilterStore.shown(this, key, members, state.selectedLensId)
         captureViewModel.controller.dispatch(com.rawr.camera.architecture.SelectLens(target.id))
     }
 
@@ -1350,6 +1556,7 @@ class MainActivity : ComponentActivity() {
     private companion object {
         const val EXTRA_CAMERA_ID = "camera_id"
         // Zoom like the stock camera: 2% per lever repeat (60 ms: 0.6x to 4.3x in about 6 s held), 6% per dial click.
+        const val LEFT_LENS_KEPT_MS = 1500L
         const val STOCK_ZOOM_STEP = 1.02
         const val STOCK_ZOOM_CLICK = 1.06
         const val STOCK_ZOOM_RESET_WINDOW_MS = 10_000L

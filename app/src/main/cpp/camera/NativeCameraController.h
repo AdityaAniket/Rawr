@@ -34,6 +34,10 @@ struct PreviewCallbacks {
     // The RAW frames that have reached this generation's reader while it was not the viewfinder's (0: none yet).
     // Lock-free: called with the controller's lock held, to see a lens's RAW arrive before the swap.
     std::function<uint64_t(uint64_t)> heldRawFrames;
+    // Rawr 17U fork, in-sensor zoom: the reader made with generation [reader] carries [lens]'s frames from sensor time
+    // [fromNs] on. In the viewfinder's own reader they are held back until promoteStandbyRawWindow(lens). Lock-free
+    // for the caller (the controller's lock may be held).
+    std::function<void(uint64_t reader, uint64_t lens, int64_t fromNs)> readerCarries;
     // Full-size still reader of a LensRoute::photoStream route (same
     // generation lifecycle as the RAW window).
     std::function<ANativeWindow*(uint64_t, uint32_t, uint32_t, geometry::RawPixelFormat)> createCaptureWindow;
@@ -202,6 +206,11 @@ class NativeCameraController {
     void setRawrAeConfig(const RawrAeConfig& config);
     [[nodiscard]] RawrAeContext rawrAeContext() const;
     void setRawrAeRequest(int64_t exposureTimeNs, int32_t sensitivity);
+    // Rawr 17U fork: the picture's tones, for the 2x in-sensor zoom's held focus (camera/IszFocusHold.h).
+    void setSceneTones(float darkEv, float middleEv, float brightEv);
+    // Since the app last looked for a fixed in-sensor zoom's focus; -1 while it does, nullopt when it never has.
+    [[nodiscard]] std::optional<int64_t> msSinceFocusLook() const;
+    [[nodiscard]] bool focusLookPending() const;  // it will as soon as the picture stands still
     // White balance. setWhiteBalanceMode returns false when the requested
     // preset/manual mode is not advertised (caller keeps previous UI state;
     // the snapshot confirms accepted values). setWhiteBalanceTempTint clamps

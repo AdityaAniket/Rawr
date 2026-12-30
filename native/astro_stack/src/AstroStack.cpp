@@ -912,9 +912,15 @@ Result stack(const Config& cfg, std::uint32_t frameCount, const ReadRows& read, 
                         if (c) ++nClipS;
                         sv[sn++] = s - bl;
                     }
+                    // Rawr 17U fork (Paulo, Dec 27, 23:39: green and pink blocks round lit beach chairs): the ground
+                    // does not move between the frames as a star does, so a pixel at the rim of a clipped light clips
+                    // in some frames by the phone's own small drift. A quarter of the frames wrote green at full scale
+                    // over red and blue as they were. On the ground it now takes most of the frames; fewer
+                    // stay as stacked.
                     if (!clipFlag.empty())
-                        clipFlag[p] = std::uint8_t((clippedEnough(nClipG, int(N)) ? 1 : 0) |
-                                                   (clippedEnough(nClipS, sn) ? 2 : 0));
+                        clipFlag[p] = std::uint8_t(
+                            (clippedEnough(nClipG, int(N)) && float(nClipG) >= cfg.clipGroundShare * float(N) ? 1 : 0) |
+                            (clippedEnough(nClipS, sn) ? 2 : 0));
                     float gm, gvar, sm, svar;
                     clipStack(gv, int(N), k, floorSigma, gm, gvar);
                     clipStack(sv, sn, k, floorSigma, sm, svar);
@@ -1090,8 +1096,9 @@ Result stack(const Config& cfg, std::uint32_t frameCount, const ReadRows& read, 
                 for (auto& g : falloff.g) g = &cfg.lookFalloff;
             }
             const auto d = skyDarken(result.lookCfa, W, H, blackOut, mask, cfg.lookSkyLevel, starsPlane, cfg.wbGains,
-                                     cfg.lookSkyColor, gain, falloff);
+                                     cfg.lookSkyColor, gain, falloff, cfg.lookEvenLevel * range * cfg.outputScale);
             result.lookBoxes = d.boxes;
+            result.lookEven = d.applied && d.flattened;
             result.lookDegree = d.applied ? 0 : -1;
             result.lookApplied = d.applied ? 1.0f : 0.0f;
             if (!d.applied) std::vector<std::uint16_t>().swap(result.lookCfa);

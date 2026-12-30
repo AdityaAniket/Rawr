@@ -10,6 +10,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "capture/single/TrailsNote.h"
+#include "color/ColorCalibration.h"
 #include "rawr/astro_stack/Trails.h"
 
 #define TRAILS_LOG(...) __android_log_print(ANDROID_LOG_INFO, "RawrTrails", __VA_ARGS__)
@@ -21,6 +23,7 @@ namespace {
 // physical R, Gr, Gb, B order of black levels and gains, and its colour (0 red, 1 green, 2 blue).
 constexpr int kPhysical[4][4] = {{0, 1, 2, 3}, {1, 0, 3, 2}, {2, 3, 0, 1}, {3, 2, 1, 0}};
 constexpr int kColour[4] = {0, 1, 1, 2};  // by physical index
+constexpr float kTrailsDaylightK = 5500.0f;  // Rawr 17U fork: the run's white on AUTO (photographic daylight)
 }  // namespace
 
 TrailsSession& TrailsSession::instance() {
@@ -150,9 +153,28 @@ bool TrailsSession::offer(const SingleFrameSnapshot& snapshot) {
     meta->sourcePixelStrideBytes = f.sourcePixelStrideBytes;
     meta->metadata = f.metadata;
     meta->colorState = f.colorState;
+    // Rawr 17U fork (Paulo, Dec 28: a 24 min run came out strongly blue): on AUTO the camera's white balance took the
+    // dark sky for lamp light (red 1.44, blue 2.55). The run gets one fixed daylight white, in the build-up and the
+    // result; a white balance set by hand stays. The stack itself keeps the camera's gains.
+    float shownWb[4] = {wb_[0], wb_[1], wb_[2], wb_[3]};
+    constexpr int32_t kAwbAuto = 1;  // ACAMERA_CONTROL_AWB_MODE_AUTO
+    const bool daylight = md.awbMode == kAwbAuto && color::setDaylightWhite(meta->metadata, kTrailsDaylightK);
+    if (daylight) {
+        meta->colorState = color::deriveFrameColorTransform(meta->metadata, color::PreviewColorMode::Auto);
+        const uint32_t cfa = md.cameraContext->rawPreviewCfa < 4 ? md.cameraContext->rawPreviewCfa : 0;
+        for (int j = 0; j < 4; ++j) shownWb[j] = meta->metadata.colorCorrectionGainsRggb[kPhysical[cfa][j]];
+    }
+    if (status_.offered == 0) {
+        const auto& g = meta->metadata.colorCorrectionGainsRggb;
+        TRAILS_LOG("TRAILS_WHITE daylight=%d awbMode=%d camera=%.3f,%.3f used=%.3f,%.3f color=%s", daylight ? 1 : 0,
+                   int(md.awbMode), double(md.colorCorrectionGainsRggb[0]), double(md.colorCorrectionGainsRggb[3]),
+                   double(g[0]), double(g[3]), meta->colorState.source.c_str());
+        firstNs_ = f.timestampNs;
+    }
+    lastNs_ = f.timestampNs + uint64_t(std::max<int64_t>(0, int64_t(md.exposureTimeNs)));
     template_.frame = std::move(meta);
 
-    const auto pv = stack_->preview(previewWidth_, wb_);
+    const auto pv = stack_->preview(previewWidth_, shownWb);
     preview_.width = pv.width;
     preview_.height = pv.height;
     preview_.rgba = pv.rgba;
@@ -209,7 +231,11 @@ std::optional<SingleFrameSnapshot> TrailsSession::takeResult() {
                 const uint32_t sy = std::min(y, (height_ & ~1u) - 1), sx = std::min(x, w - 1);
                 dst[std::size_t(y) * frame->width + x] = r.cfa[std::size_t(sy) * w + sx];
             }
+        frame->metadata.sourceFrames = {r.frames + r.dropped, r.frames, frameExposureNs_,
+                                        lastNs_ > firstNs_ ? int64_t(lastNs_ - firstNs_) : 0};
         out.frame = std::move(frame);
+        out.modeNote = trailsNote(r.frames, r.dropped, double(frameExposureNs_) / 1e9,
+                                  lastNs_ > firstNs_ ? double(lastNs_ - firstNs_) / 1e9 : 0.0);
         TRAILS_LOG("TRAILS_RESULT frames=%u dropped=%u filled=%u moved=%u maxShift=%.2f ground=%d hot=%u trailGroups=%u "
                    "clippedOut=%u renderMs=%.0f", r.frames, r.dropped, r.filled, r.moved, double(r.maxShift), r.ground ? 1 : 0,
                    r.hotPixels, r.trailGroups, r.clippedOut, r.ms);

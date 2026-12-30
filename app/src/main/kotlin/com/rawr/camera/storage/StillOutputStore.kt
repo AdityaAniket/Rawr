@@ -42,8 +42,9 @@ internal fun isOutputGonePermanently(error: Throwable): Boolean {
 }
 
 /** Merged file name suffix: normal frames, plus the bracket frames captured with them. */
-internal fun multiframeSuffix(frames: Int, bracketFrames: Int): String =
-    if (bracketFrames > 0) "_MF${frames}_BKT$bracketFrames" else "_MF$frames"
+/** [astro]: a NIGHT ASTRO photo says so ("_ASTRO16"), not "_MF16" (Rawr 17U fork, Paulo's idea). */
+internal fun multiframeSuffix(frames: Int, bracketFrames: Int, astro: Boolean = false): String =
+    if (astro) "_ASTRO$frames" else if (bracketFrames > 0) "_MF${frames}_BKT$bracketFrames" else "_MF$frames"
 
 /** Kotlin/MediaStore owner for one shutter's base/merged DNGs and optional JPEG. */
 class StillOutputStore(
@@ -100,7 +101,8 @@ class StillOutputStore(
         dngEnabled: Boolean = true,
         saveBaseDng: Boolean = true,
         filmFallback: Boolean = false,
-        recipe: String = ""
+        recipe: String = "",
+        astro: Boolean = false
     ): PreparedCapture? {
         val base = captureBaseName(wallClockMillis) + CaptureFileNames.takeStillSuffix()  // Rawr 17U fork: PANO / BRACKET tags
         val destination = CaptureFileNames.stillFolder?.let { CaptureSaveLocation(it, hidden = true) }
@@ -108,7 +110,7 @@ class StillOutputStore(
         require(dngEnabled || jpegEnabled)
         val multiframe = multiframeFrames >= 2
         val conditional = !dngEnabled && jpegEnabled && filmFallback
-        val suffix = if (multiframe) multiframeSuffix(multiframeFrames, bracketFrames) else ""
+        val suffix = if (multiframe) multiframeSuffix(multiframeFrames, bracketFrames, astro) else ""
         val opened = mutableListOf<PreparedFile>()
         fun target(name: String, mime: String): PreparedFile =
             checkNotNull(prepareFile(name, mime, destination)).also { opened.add(it) }

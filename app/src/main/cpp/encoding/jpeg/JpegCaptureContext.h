@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 
+#include "metadata/SourceFrames.h"
 #include "color/UltraHdrParams.h"
 #include "encoding/LensMetadata.h"
 #include "encoding/OutputFd.h"
@@ -72,6 +73,7 @@ struct JpegCaptureContext {
     std::uint16_t exifOrientation = 1;
     std::int64_t exposureTimeNs = 0;
     std::int32_t sensitivity = 0;
+    metadata::SourceFrames sourceFrames{};  // Rawr 17U fork: ASTRO / STAR TRAILS, the composite image fields
     // Flash (from apos-fandango's rawr-xiaomi14u) (Dec 5): EXIF Flash (0x9209): 1 fired, 0 not; unset when the camera didn't report it.
     std::optional<std::uint16_t> exifFlash;
     std::optional<float> aperture;

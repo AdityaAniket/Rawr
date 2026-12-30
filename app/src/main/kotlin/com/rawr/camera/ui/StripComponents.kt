@@ -402,9 +402,9 @@ internal fun CompactParamShell(
     // filled with the theme colour while it is being set, instead of an outlined chip with the bare value.
     val tile = ValuesBelowPicture.enabled && LocalCompactParamOneLine.current
     // The tile whose tape is open (in place of the lens row) stays filled, as while it is scrubbed.
-    // Six tiles (TELE in the row) leave no room for "7300K +26" at the full size: a narrow tile sets long values smaller.
+    // Six tiles (TELE in the row) leave no room for "7300K +26" at the full size, nor do three in the panel beside the picture: a narrow tile sets long values smaller.
     var tileWidthPx by remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    val narrowTile = with(LocalDensity.current) { tileWidthPx > 0 && tileWidthPx.toDp() < 68.dp }
+    val narrowTile = with(LocalDensity.current) { tileWidthPx > 0 && tileWidthPx.toDp() < (if (PanelPlace.sideways) 84.dp else 68.dp) }
     // Dock layout: the tape opens over the picture's foot (not in the controls); its value is the one lit.
     val lit = scrubbing || (tile && (SliderBar.inControls || DockLayout.active) && SliderBar.spec?.tag == testTag)
     Box(

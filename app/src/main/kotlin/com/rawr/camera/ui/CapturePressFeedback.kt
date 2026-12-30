@@ -84,15 +84,17 @@ internal fun Modifier.captureCombinedClickable(
     onLongClickLabel: String? = null,
     onLongClick: (() -> Unit)? = null,
     onDoubleClick: (() -> Unit)? = null,
+    /** Off while a drag that began on it goes on: the key is not what is being picked. */
+    showsPress: Boolean = true,
     onClick: () -> Unit
 ): Modifier {
     val interactionSource = remember { MutableInteractionSource() }
     return this
         .clip(shape)
-        .capturePressDim(interactionSource)
+        .capturePressDim(interactionSource, if (showsPress) .6f else 1f)
         .combinedClickable(
             interactionSource = interactionSource,
-            indication = ripple(bounded = true),
+            indication = if (showsPress) ripple(bounded = true) else null,
             enabled = enabled,
             onClickLabel = onClickLabel,
             role = role,

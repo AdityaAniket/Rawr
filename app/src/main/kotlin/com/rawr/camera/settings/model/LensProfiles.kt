@@ -562,6 +562,14 @@ fun parseVendorKeyValues(text: String): List<Double>? {
 fun formatVendorKeyValues(values: List<Double>, type: VendorKeyType): String =
     values.joinToString(", ") { if (type.integral) it.toLong().toString() else it.toString() }
 
+/** Rawr 17U fork: a saved list from before the tele's moving in-sensor zoom (FixedIsz.kt) gets it, after the fixed one. */
+fun List<LensProfile>.withMovingTeleIsz(): List<LensProfile> {
+    val moving = com.rawr.camera.model.FixedIsz.MOVING
+    val at = indexOfFirst { it.name == "Tele ISZ" }
+    if (!com.rawr.camera.model.FixedIsz.on || at < 0 || any { it.name.equals(moving, ignoreCase = true) }) return this
+    return toMutableList().apply { add(at + 1, this[at].copy(name = moving, enabled = true, ownButton = false)) }
+}
+
 /** The lens list the camera uses: the user's list, or the device's built-in lenses. */
 fun SettingsValues.effectiveLensProfiles(deviceDefaults: List<LensProfile>): List<LensProfile> =
     lensProfiles ?: deviceDefaults

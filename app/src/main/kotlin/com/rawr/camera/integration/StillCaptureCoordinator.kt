@@ -264,6 +264,7 @@ class StillCaptureCoordinator(
             if (multiframeFrames > current.activeMultiframeTuning.zslFrames()) 0 else current.activeMultiframeTuning.allPostShutterFrames()
         val namedFrames = multiframeFrames + postShutterFrames
         val bracketFrames = if (multiframe) preview.preparedBracketFrameCount() else 0
+        val astro = nightShot?.plan == com.rawr.camera.night.NightPlan.Astro
         if (current.experimentalMultiframeEnabled && !multiframe) {
             Log.i(TAG, "Multiframe ring unavailable; capturing a fresh single frame")
         }
@@ -276,6 +277,7 @@ class StillCaptureCoordinator(
                 jpegEnabled,
                 if (multiframe) namedFrames else 0,
                 bracketFrames = bracketFrames,
+                astro = astro,
                 dngEnabled = current.dngEnabled,
                 saveBaseDng = current.saveBaseDng,
                 filmFallback = current.filmSimEnabled,
@@ -374,7 +376,7 @@ class StillCaptureCoordinator(
                     deviceModel = DeviceNames.marketingModel(),
                     baseDngDisplayName = output.jobName,
                     mergedDngDisplayName = output.mergedDng?.displayName
-                        ?: "${output.baseName}${com.rawr.camera.storage.multiframeSuffix(namedFrames, bracketFrames)}.dng",
+                        ?: "${output.baseName}${com.rawr.camera.storage.multiframeSuffix(namedFrames, bracketFrames, astro)}.dng",
                     jpegDisplayName = jpegDisplayName,
                     dumpRzslRequested = zslPersistRequested,
                     multiframeTuning = current.activeMultiframeTuning,

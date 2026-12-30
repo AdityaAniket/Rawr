@@ -1,5 +1,7 @@
 #pragma once
+#include <chrono>
 #include <atomic>
+#include "camera/LensHandover.h"
 #include "color/AutoKeyExposure.h"
 #include "color/ExposureNormalizer.h"
 #include "color/HdrHeadroomMeter.h"
@@ -56,6 +58,9 @@ class SessionFrameCallbacks final : public pipeline::FrameLifecyclePort,
     bool rawrAeEngaged() const;
     bool rawrAeSettled() const;
     double rawrAePendingEv() const;
+    // Rawr 17U fork: since the first metered frame of the lens in use, in ms; negative while it has not come. nullopt where lens
+    // switches are not followed (other phones), or before the first switch.
+    std::optional<double> lensAgeMs() const;
     void setRawrAeHold(bool hold) { rawrAeHold_.store(hold, std::memory_order_relaxed); }
     void applyAutoKey(tonemap::TonemapParams& tone, const rawrcam::metadata::FrameMetadataSnapshot& metadata) override;
     void advanceStill() override;
@@ -142,6 +147,7 @@ class SessionFrameCallbacks final : public pipeline::FrameLifecyclePort,
     std::uint64_t rawrAeCameraGeneration_ = 0;
     std::atomic<bool> rawrAeHold_{false};
     std::uint64_t firstFrameGeneration_ = 0;  // the lens whose first frame since the last switch was seen (rawrAeMutex_)
+    std::optional<std::chrono::steady_clock::time_point> firstFrameAt_;  // when (rawrAeMutex_)
     // Rawr 17U fork: what the scene does to the look's Local tone now (rawrAeMutex_).
     float dayBlue_ = 0.0f, dayBlueShown_ = 0.0f;
     void setDayBlue(float weight, bool ease, double dtSec);
@@ -152,6 +158,7 @@ class SessionFrameCallbacks final : public pipeline::FrameLifecyclePort,
     // Makes `generation`'s controller current (guarded by rawrAeMutex_); returns false when it starts fresh.
     bool selectRawrAeLocked(std::uint64_t generation);
     std::optional<float> lastShownResidualEv_;  // guarded by rawrAeMutex_; the viewfinder's last Rawr AE lift
+    rawrcam::camera::ShownExposure shownExposure_;  // guarded by rawrAeMutex_; for the next lens (LensHandover.h)
     std::uint64_t lastShownResidualNs_ = 0;     // its frame's sensor timestamp
     // WB sampler: turns the measured sample into a Manual WB request. Rawr 17U fork.
     void updateWbPick(const image_scopes::SceneExposureStatsData* stats);

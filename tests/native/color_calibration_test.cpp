@@ -375,5 +375,29 @@ int main() {
                oneCalibration("hal", true, false).source == "SINGLE_ILLUMINANT_FORWARD_POST_WB");
         assert(oneCalibration("auto", true, false).source != "ISP_COLOR_CORRECTION_ONE_CALIBRATION");
     }
+    // STAR TRAILS' fixed daylight white: a 17 Ultra 1x frame the camera's AWB took for lamp light.
+    {
+        auto frame = fixture("2", "1x", 4096, 3072,
+                             {0.8516f, -0.1875f, -0.1328f, -0.4062f, 1.3672f, 0.0156f, -0.0625f, 0.3281f, 0.3984f},
+                             {1.3047f, -0.5156f, -0.2188f, -0.5312f, 1.5547f, 0.0703f, -0.0391f, 0.1719f, 0.6953f},
+                             {1.0156f, 0, 0, 0, 1, 0, 0, 0, 0.9688f}, {1.0156f, 0, 0, 0, 1, 0, 0, 0, 0.9688f},
+                             {0.6172f, 0.125f, 0.2266f, 0.1875f, 0.7656f, 0.0469f, -0.0391f, -0.4531f, 1.3203f},
+                             {0.6172f, 0.125f, 0.2266f, 0.1875f, 0.7656f, 0.0469f, -0.0391f, -0.4531f, 1.3203f},
+                             {1.4365f, 1, 1, 2.5537f}, {0.6961f, 1, 0.3916f});
+        frame.awbMode = 1;
+        frame.colorCorrectionTransform = matrix({1.65f, -0.88f, 0.23f, -0.07f, 1.0f, 0.07f, 0.02f, -0.88f, 1.86f});
+        const auto before = deriveFrameColorTransform(frame, PreviewColorMode::Auto);
+        assert(rawrcam::color::setDaylightWhite(frame, 5500.0f));
+        const auto& g = frame.colorCorrectionGainsRggb;
+        assert(near(g[0], 1.96f, 0.05f) && g[1] == 1.0f && near(g[3], 1.59f, 0.05f));
+        assert(near(frame.neutralColorPoint[0] * g[0], 1.0f, 1e-4f) && near(frame.neutralColorPoint[2] * g[3], 1.0f, 1e-4f));
+        const auto after = deriveFrameColorTransform(frame, PreviewColorMode::Auto);
+        assert(near(after.baselineWbRggb[0], g[0], 1e-6f) && near(after.baselineWbRggb[3], g[3], 1e-6f));
+        assert(after.source == before.source);
+        // Without a calibration the frame stays as it was.
+        rawrcam::metadata::FrameMetadataSnapshot bare{};
+        assert(!rawrcam::color::setDaylightWhite(bare, 5500.0f));
+        assert(bare.colorCorrectionGainsRggb[0] == 1.0f);
+    }
     return 0;
 }

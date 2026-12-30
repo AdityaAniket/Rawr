@@ -1,4 +1,8 @@
 #include "geometry/StabilizerTuning.h"
+#include "camera/IszFocusHold.h"
+#include "camera/IszFocusSearch.h"
+#include "encoding/LensMetadata.h"
+#include "imaging/FocusDetail.h"
 #include "camera/NativeCameraController.h"
 #include "camera/JavaCameraDriver.h"
 #include "capture/BurstLimits.h"
@@ -37,12 +41,14 @@
 #include "camera/CameraRequestCadence.h"
 #include "camera/CameraRequestPipeline.h"
 #include "camera/CameraResultProcessor.h"
+#include "imaging/ReaderLensTag.h"
 #include "imaging/LoficGrab.h"
 #include "camera/CameraStartLadder.h"
 #include "camera/CameraWhiteBalanceControls.h"
 #include "camera/LensOpticalGroup.h"
 #include "camera/logical/LensSwitchMode.h"
 #include "camera/StillLeases.h"
+#include "camera/LensHandover.h"
 #include "camera/DigitalZoom.h"
 #include "camera/FullSizeSequence.h"
 #include "camera/SessionRecipe.h"
@@ -156,6 +162,169 @@ struct NativeCameraController::Impl final : CameraEventSink {
     bool retainFullSizeFocus = false;
     // Preview frames left with the lens held after a single full-size still.
     int focusHoldFramesLeft = 0;
+    // Rawr 17U fork: IszFocusHold.h.
+    IszFocusHold iszFocus;
+    std::mutex sceneTonesMutex;  // never taken with another lock wanted
+    std::optional<SceneTones> sceneTones;
+    // The look (IszFocusSearch.h): the lens frame by frame, met with the RAW's detail by sensor timestamp.
+    struct IszLook {
+        IszFocusSearch search;
+        float camera = 0.0f;
+        int64_t startedMs = 0;
+        bool fed = false;
+        std::vector<std::pair<int64_t, float>> lens;  // timestamp, diopters
+        std::vector<imaging::FocusGauge::Reading> pictures;
+    };
+    std::optional<IszLook> iszLook;
+    std::atomic<bool> iszLooking{false};        // a photo waits for it
+    std::atomic<int64_t> iszLookEndedMs{-1};    // and leaves out the frames from before
+    std::atomic<bool> iszLookPending{false};
+    struct LensFocus {
+        std::string lens;
+        float focalMm = 0.0f;
+        std::optional<float> diopters;
+    };
+    LensFocus focusNow;
+    std::vector<LensFocus> focusBefore;  // the last focus of each lens left
+    // The 2x button's lens: there the camera's own focus ends far behind (always, Dec 29's trials, whichever way its session is opened;
+    // Xiaomi's own camera focuses right in the same sensor mode). On the 8.6x's it ends right: the camera focuses there.
+    static bool focusedByApp(const std::string& id) { return id == "1x ISZ"; }
+    // Blur on the RAW per diopter of focus error: f^2 / N * dD (Steve's FocusConsistency.h), in the unbinned pixels of these lenses.
+    static float iszBlurPixels(const metadata::FrameMetadataSnapshot& m) {
+        if (!m.cameraContext || !m.focalLengthMm || !m.aperture || !(*m.focalLengthMm > 0.0f) || !(*m.aperture > 0.0f)) return 0.0f;
+        const auto& c = *m.cameraContext;
+        if (!(c.sensorPhysicalSizeMm[0] > 0.0f) || c.geometry.rawBufferWidth == 0) return 0.0f;
+        const float pitchMm = c.sensorPhysicalSizeMm[0] / float(c.geometry.rawBufferWidth) / float(encoding::kInSensorZoomCrop);
+        return *m.focalLengthMm * *m.focalLengthMm / *m.aperture / 1000.0f / pitchMm;
+    }
+    void stopIszLookLocked() {
+        if (!iszLook) return;
+        iszLook.reset();
+        imaging::FocusGauge::instance().stop();
+        iszLookEndedMs.store(monotonicMs(), std::memory_order_relaxed);
+        iszLooking.store(false, std::memory_order_release);
+    }
+    void startIszLookLocked(const metadata::FrameMetadataSnapshot& frame, int64_t now) {
+        const float camera = *iszFocus.held();
+        const auto& context = *frame.cameraContext;
+        const auto region = focusControls.afRegion() ? focusControls.afRegion() : centreFocusRegion(context.geometry);
+        const auto area = region ? normalizedRegion(context.geometry, *region) : std::nullopt;
+        // The greens of the camera's own order: in 2x2 blocks here, as the RAW comes.
+        const uint32_t block = context.cfaBlock, cfa = block == 2 ? context.rawPreviewCfa : uint32_t(std::max(0, context.camera2Cfa));
+        const float pixels = iszBlurPixels(frame), nearest = control.capabilities.minimumFocusDistance;
+        if (!area || block < 1 || block > 2 || cfa > 3 || context.rawPacked14 || !IszFocusSearch::useful(pixels, nearest)) {
+            control.iszFocusHold = camera;
+            diag("CAMERA_ISZ_FOCUS held diopters=" + std::to_string(camera) + " look=no blurPx=" + std::to_string(pixels) +
+                 " nearest=" + std::to_string(nearest) + " block=" + std::to_string(block));
+            submitRepeatingLocked();
+            return;
+        }
+        iszLook.emplace();
+        iszLook->camera = camera;
+        iszLook->startedMs = now;
+        imaging::FocusGauge::instance().watch(*area, cfa, block, frame.blackLevelPhysicalRggb[1], 1);
+        control.iszFocusHold = iszLook->search.start(pixels, nearest, camera, now).target;
+        control.afState = ACAMERA_CONTROL_AF_STATE_ACTIVE_SCAN;
+        iszLooking.store(true, std::memory_order_release);
+        diag("CAMERA_ISZ_FOCUS look camera=" + std::to_string(camera) + " blurPx=" + std::to_string(pixels) + " nearest=" +
+             std::to_string(nearest) + " tap=" + (control.tapAfActive ? "1" : "0") + " area=" + std::to_string((*area)[0]) + "," +
+             std::to_string((*area)[1]) + "," + std::to_string((*area)[2]) + "," + std::to_string((*area)[3]));
+        submitRepeatingLocked();
+    }
+    void endIszLookLocked(float diopters, bool found, const char* note, int64_t now) {
+        diag("CAMERA_ISZ_FOCUS held diopters=" + std::to_string(diopters) + " look=" + (found ? "found" : "nothing") + " camera=" +
+             std::to_string(iszLook->camera) + " down=" + std::to_string(iszLook->search.ways().first) + " up=" +
+             std::to_string(iszLook->search.ways().second) + " frames=" + std::to_string(iszLook->search.frames()) + " ms=" +
+             std::to_string(now - iszLook->startedMs) + note);
+        stopIszLookLocked();
+        iszFocus.settle(diopters, now);
+        control.iszFocusHold = diopters;
+        control.afState = found ? ACAMERA_CONTROL_AF_STATE_FOCUSED_LOCKED : ACAMERA_CONTROL_AF_STATE_NOT_FOCUSED_LOCKED;
+        submitRepeatingLocked();
+    }
+    void runIszLookLocked(const metadata::FrameMetadataSnapshot& frame, int64_t now) {
+        auto& look = *iszLook;
+        if (control.focusTimestampNs == frame.timestampNs && control.appliedFocusDistance)
+            look.lens.emplace_back(int64_t(frame.timestampNs), *control.appliedFocusDistance);
+        if (look.lens.size() > 24) look.lens.erase(look.lens.begin());
+        for (auto& r : imaging::FocusGauge::instance().take()) look.pictures.push_back(r);
+        if (look.pictures.size() > 24) look.pictures.erase(look.pictures.begin(), look.pictures.end() - 24);
+        for (size_t i = 0; i < look.pictures.size();) {
+            const auto at = std::find_if(look.lens.begin(), look.lens.end(),
+                                         [&](const auto& l) { return l.first == look.pictures[i].timestampNs; });
+            if (at == look.lens.end()) { ++i; continue; }
+            const float diopters = at->second;
+            const auto detail = look.pictures[i].detail;
+            look.lens.erase(at);
+            look.pictures.erase(look.pictures.begin() + long(i));
+            look.fed = true;
+            const auto step = look.search.feed(diopters, detail, now);
+            if (step.done) {
+                endIszLookLocked(step.target, step.found, "", now);
+                return;
+            }
+            if (!control.iszFocusHold || *control.iszFocusHold != step.target) {
+                control.iszFocusHold = step.target;
+                submitRepeatingLocked();
+            }
+        }
+        if (!look.fed && now - look.startedMs > 700) endIszLookLocked(look.camera, false, " reason=no_pictures", now);
+        else if (look.search.expired(now)) endIszLookLocked(look.camera, false, " reason=timeout", now);
+    }
+    void updateIszFocusLocked(const metadata::FrameMetadataSnapshot& frame) {
+        IszFocusHold::Frame f;
+        f.nowMs = monotonicMs();
+        f.wanted = focusedByApp(lensId) && frame.cameraContext && frame.cameraContext->lensId == lensId &&
+                   control.focusMode == FocusControlMode::Continuous &&
+                   control.capabilities.manualFocusSupported && control.capabilities.focusDistanceReadoutTrustworthy &&
+                   !fullSizeSequence.busy() && !retainFullSizeFocus && !imaging::LoficGrab::instance().active();
+        f.recording = control.recordingFps > 0;
+        // The last lens with the same optics (the 1x for its zoom) reads distance the same way, also with another one in between.
+        if (frame.cameraContext && frame.cameraContext->lensId == lensId) {
+            if (focusNow.lens != lensId) {
+                focusBefore.erase(std::remove_if(focusBefore.begin(), focusBefore.end(), [&](const auto& l) { return l.lens == focusNow.lens; }),
+                                  focusBefore.end());
+                if (focusNow.diopters) focusBefore.push_back(focusNow);
+                focusNow = {lensId, 0.0f, std::nullopt};
+            }
+            focusNow.focalMm = frame.focalLengthMm.value_or(0.0f);
+            if (focusedByApp(lensId)) focusNow.diopters = iszLook ? std::nullopt : iszFocus.held();
+            else if (control.focusObservedEpoch == control.focusEpoch && control.appliedFocusDistance) focusNow.diopters = control.appliedFocusDistance;
+        }
+        if (focusNow.focalMm > 0.0f)
+            for (const auto& l : focusBefore)  // the newest last
+                if (std::abs(l.focalMm / focusNow.focalMm - 1.0f) < 0.02f) f.carried = l.diopters;
+        f.epoch = control.focusEpoch;
+        f.tapped = control.tapAfActive;
+        f.scanned = control.afState && (*control.afState == ACAMERA_CONTROL_AF_STATE_FOCUSED_LOCKED ||
+                                        *control.afState == ACAMERA_CONTROL_AF_STATE_NOT_FOCUSED_LOCKED);
+        if (control.focusObservedEpoch == control.focusEpoch) f.diopters = control.appliedFocusDistance;
+        if (iszLook && f.wanted && f.epoch == iszFocus.epoch()) {
+            runIszLookLocked(frame, f.nowMs);
+            return;
+        }
+        stopIszLookLocked();
+        for (const auto& face : control.faceDetections)
+            if (face.afTarget) f.faceHeight = face.h;
+        {
+            std::lock_guard<std::mutex> tones(sceneTonesMutex);
+            f.tones = sceneTones;
+        }
+        const auto change = iszFocus.update(f);
+        if (change == IszFocusHold::Change::Look) {
+            startIszLookLocked(frame, f.nowMs);
+        } else if (change == IszFocusHold::Change::Held) {
+            control.iszFocusHold = iszFocus.held();
+            control.afState = ACAMERA_CONTROL_AF_STATE_FOCUSED_LOCKED;
+            diag("CAMERA_ISZ_FOCUS held diopters=" + std::to_string(*control.iszFocusHold) + " look=no recording=1");
+            submitRepeatingLocked();
+        } else if (change == IszFocusHold::Change::Released) {
+            control.iszFocusHold.reset();
+            diag("CAMERA_ISZ_FOCUS released reason=" + std::string(iszFocus.reason()));
+            submitRepeatingLocked();
+        }
+        iszLookPending.store(f.wanted && !iszFocus.held(), std::memory_order_release);
+    }
     static constexpr int kFocusHoldFrames = 20;
     static constexpr int kFocusHoldHiddenFrames = 4;
     // The decision frame submitted before a full-size still, until its result
@@ -1336,6 +1505,7 @@ struct NativeCameraController::Impl final : CameraEventSink {
         if (const auto outcome = applyCameraApiOverride(requestedRoute, systemProperty("debug.rawr.camera_api"));
             !outcome.empty())
             diag("CAMERA_API_OVERRIDE lens=" + requestedRoute.lensId + " " + outcome);
+        lensSwitchModeStarted = lensSwitchMode();
         selectGroupLocked(logical, requestedRoute);
         const std::optional<LensRoute> selected =
             deviceSession.select(requestedRoute, [this](const std::string& line) { diag(line); },
@@ -1489,7 +1659,9 @@ struct NativeCameraController::Impl final : CameraEventSink {
             // switches (Dec 25): each lens meters its own view. The seed errs dark, which the shown gain makes up for
             // until Rawr AE settles; erring bright clips (a flash of 2-3 frames). So the 1x starts well under, and the
             // lens that follows it only a little over.
-            if (initial && on17Ultra()) {
+            if (initial && handoverStepEv) {
+                ratio *= std::exp2(*handoverStepEv);  // the same view on both: measured (LensHandover.h)
+            } else if (initial && on17Ultra()) {
                 const bool to1x = caps.cameraId == "2", from1x = previousControl.capabilities.cameraId == "2";
                 if (to1x && !from1x) ratio *= std::exp2(double(prevExposure) * double(prevIso) < 5.0e6 * 50.0 ? -1.6 : -1.1);
                 if (from1x && !to1x) ratio *= std::exp2(0.4);
@@ -1838,6 +2010,8 @@ struct NativeCameraController::Impl final : CameraEventSink {
         fullSizeFocusDistance.reset();
         control.viewfinderFocusHold.reset();
         focusHoldFramesLeft = 0;
+        stopIszLookLocked();
+        iszLookPending.store(false, std::memory_order_release);
         // From apos-fandango's Rawr X14U (91ead44f, Dec 19): keep an AF-L distance through the teardown so a
         // same-camera restart (back from Settings) can restore it.
         invalidateFocusKeepingAfLock(control);
@@ -1902,6 +2076,7 @@ struct NativeCameraController::Impl final : CameraEventSink {
         // from a forcibly retired session whose request storage is gone.
         std::lock_guard<std::mutex> lock(mutex);
         if (callbackGeneration != deviceSession.generation() || !active) return;
+        cutStartedLocked(requestCopy, sensorTimestamp);
         const uint64_t tag = longExposureTag.load(std::memory_order_relaxed);
         if (tag == 0) return;
         void* userContext = nullptr;
@@ -2085,6 +2260,7 @@ struct NativeCameraController::Impl final : CameraEventSink {
     void cameraCaptureCompleted(uint64_t callbackGeneration, const CameraRequest* requestCopy,
                                 const ACameraMetadata* result) override {
         std::unique_lock<std::mutex> lock(mutex);
+        callbackGeneration = resultLens(callbackGeneration, result);
         if (cutTakesResultLocked(callbackGeneration, requestCopy, result)) return;
         results.auditCallback(callbackGeneration, deviceSession.generation(), active,
                               bool(deviceSession.cameraContext()), result != nullptr);
@@ -2275,6 +2451,7 @@ struct NativeCameraController::Impl final : CameraEventSink {
                 diag("CAMERA_STILL_FOCUS_DIFFERENCE tag=" + std::to_string(tag) + " action=keep_frame");
         }
         if (!actions.optimizedStill) steerAfToFacesLocked();
+        if (!actions.optimizedStill && !actions.frame->optimizedStillRequestId) updateIszFocusLocked(*actions.frame);
         const auto& frame = *actions.frame;
         if (frame.sceneFlicker == ACAMERA_STATISTICS_SCENE_FLICKER_50HZ ||
             frame.sceneFlicker == ACAMERA_STATISTICS_SCENE_FLICKER_60HZ)
@@ -2956,7 +3133,10 @@ struct NativeCameraController::Impl final : CameraEventSink {
             diag("CAMERA_CONTROL_REQUEST tapAfClearSkipped reason=held_until_next_tap");
             return;
         }
+        const bool heldRecording = control.iszFocusHold && control.recordingFps > 0;
         focusControls.clearTap(control);
+        // Its cancel would hand the lens to the camera for a frame of the video.
+        if (heldRecording) (void)focusControls.finishTrigger();
         if (deviceSession.request() && deviceSession.session()) {
             diag("CAMERA_CONTROL_REQUEST tapAfCleared reason=explicit_clear");
             submitRepeatingLocked();
@@ -3223,8 +3403,18 @@ struct NativeCameraController::Impl final : CameraEventSink {
         applyRawrAeLocked();
         applyHdrHeadroomLocked();
         applyLoficBiasLocked();
-        if (!flashHoldsTapLocked() && focusControls.expireTap(control, nowMs) && deviceSession.request() &&
-            deviceSession.session()) {
+        const auto iszHeld = control.iszFocusHold;
+        const auto iszState = control.afState;
+        const bool tapOver = !flashHoldsTapLocked() && focusControls.expireTap(control, nowMs);
+        // Rawr 17U fork: a tap's time is over; on the fixed in-sensor zooms the focus the app found for it stays, without the cancel,
+        // which would hand the lens back to the camera for a frame.
+        if (tapOver && iszHeld) {
+            control.iszFocusHold = iszHeld;
+            control.afState = iszState;
+            iszFocus.adopt(control.focusEpoch);
+            (void)focusControls.finishTrigger();
+        }
+        if (tapOver && deviceSession.request() && deviceSession.session()) {
             diag("CAMERA_CONTROL_REQUEST tapAfCleared reason=explicit_clear");
             submitRepeatingLocked();
         }
@@ -3539,6 +3729,16 @@ void NativeCameraController::focusAtSensorNormalized(float x, float y, uint64_t 
 void NativeCameraController::acknowledgeFocusRequest(uint64_t requestId) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->control.focusRequestId = std::max(impl_->control.focusRequestId, requestId);
+}
+bool NativeCameraController::focusLookPending() const { return impl_->iszLookPending.load(std::memory_order_acquire); }
+std::optional<int64_t> NativeCameraController::msSinceFocusLook() const {
+    if (impl_->iszLooking.load(std::memory_order_acquire)) return -1;
+    const auto ended = impl_->iszLookEndedMs.load(std::memory_order_relaxed);
+    return ended < 0 ? std::nullopt : std::optional<int64_t>(Impl::monotonicMs() - ended);
+}
+void NativeCameraController::setSceneTones(float darkEv, float middleEv, float brightEv) {
+    std::lock_guard<std::mutex> lock(impl_->sceneTonesMutex);
+    impl_->sceneTones = camera::SceneTones{{darkEv, middleEv, brightEv}};
 }
 void NativeCameraController::clearTapAf(uint64_t requestId) { impl_->clearTapAf(requestId); }
 void NativeCameraController::setManualFocusNormalized(float value, uint64_t requestId) {

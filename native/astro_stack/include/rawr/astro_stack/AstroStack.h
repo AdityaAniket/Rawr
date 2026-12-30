@@ -62,6 +62,8 @@ struct Config {
     // passing bright thing (plane, cosmic ray, twinkle) and stay as stacked. clipFraction 0 = off.
     float clipFraction = 0.98f;
     float clipMinShare = 0.25f;
+    // Rawr 17U fork (Dec 27): the share for Astro's fixed (ground) stack; see AstroStack.cpp.
+    float clipGroundShare = 0.75f;
     // Rawr 17U fork (Dec 13): averages (combine 1 and 3) fade to full scale with the share of clipped frames (from
     // clipMinShare, average kept, to every frame clipped, full scale) instead of switching at clipMinShare: moving
     // water over a bright patch clips in some frames only, and the switch drew hard-edged white shapes in it
@@ -81,10 +83,12 @@ struct Config {
     float lookSkyLevel = 0.1f;
     float lookSkyColor = 0.3f;
     // Rawr 17U fork (Dec 25): the lens' share of the light over the frame (1 in the middle), corner-aligned
-    // lookFalloffCols x lookFalloffRows; the global look then takes off the sky as the lens shows it, not one level.
-    // Empty = one level, as apos-fandango's.
+    // lookFalloffCols x lookFalloffRows. Empty = one level taken off, as apos-fandango's.
     std::vector<float> lookFalloff;
     std::uint32_t lookFalloffCols = 0, lookFalloffRows = 0;
+    // Rawr 17U fork (Dec 27), with lookFalloff: the sky comes out at this level (share of white less black) in every part of
+    // it, whatever its light (Look.h, evenNight; Result::lookEven); 0 = lookSkyLevel / lookSkyColor.
+    float lookEvenLevel = 0.0f;
     // The lens-shading gains the JPEG will be rendered with (Dec 10: the Astro flat), corner-aligned grid of
     // lookGainCols x lookGainRows per 2x2 position (y & 1) * 2 + (x & 1); empty = none. The look measures and darkens
     // the sky as it will look evened out.
@@ -134,6 +138,7 @@ struct Result {
     // Astro look (Config::look): the JPEG's CFA (same codes as cfa), empty when off or not applied.
     std::vector<std::uint16_t> lookCfa;
     std::uint32_t lookBoxes = 0;
+    bool lookEven = false;  // the even night was made (Config::lookEvenLevel)
     int lookDegree = -1;
     float lookGradient = 0;
     float lookApplied = 0;  // mean correction weight over the frame

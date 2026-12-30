@@ -99,6 +99,7 @@ internal object NativeExposurePresentation {
         return current.copy(
             exposureApplied = applied,
             appliedExposureTimeNs = shownExposureNs,
+            viewfinderMsIso = snapshot.appliedExposureTimeNs?.let { ns -> snapshot.appliedSensitivity?.let { iso -> ns * 1e-6 * iso } },
             spotAe = if (snapshot.semanticExposureMode != 0) current.spotAe.copy(active = false) else current.spotAe,
             sensitivityBoost = snapshot.appliedPostRawSensitivityBoost,
             longExposure = longExposure,

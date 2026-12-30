@@ -60,6 +60,8 @@ internal data class NativeCameraUiSnapshot(
     val tapAfActive: Boolean = false,
     /** A continuous-AF tap past its dwell that AF still follows (released by a new framing or a tap). */
     val tapKept: Boolean = false,
+    /** Rawr 17U fork: the 2x in-sensor zoom holds the focus it found (camera/IszFocusHold.h). */
+    val focusHeld: Boolean = false,
     val focusRequestId: Long = 0L,
     val videoMode: Boolean = false,
     val videoPreviewFps: Int = 30,
@@ -182,6 +184,7 @@ internal data class NativeCameraUiSnapshot(
                 measuredViewfinderFps = j.nullableDouble("measuredViewfinderFps"),
                 tapAfActive = j.optBoolean("tapAfActive", false),
                 tapKept = j.optBoolean("tapKept", false),
+                focusHeld = j.optBoolean("focusHeld", false),
                 focusRequestId = j.optLong("focusRequestId", 0L),
                 videoMode = j.optBoolean("videoMode", false),
                 videoPreviewFps = j.optInt("videoPreviewFps", 30),
@@ -229,14 +232,14 @@ internal data class NativeCameraUiSnapshot(
                         val id = lens.optString("id", "")
                         if (id.isNotBlank()) {
                             add(
-                                LensCapability(
+                                com.rawr.camera.model.FixedIsz.of(LensCapability(
                                     id = id,
                                     displayName = lens.optString("label").ifBlank { id },
                                     cameraId = lens.optString("cameraId"),
                                     physicalCameraId = lens.optString("physicalCameraId"),
                                     group = lens.optString("group"),
                                     ownButton = lens.optBoolean("ownButton", false)
-                                )
+                                ))
                             )
                         }
                     }
@@ -281,14 +284,14 @@ internal data class NativeCameraUiSnapshot(
                     val id = lens.optString("id", "")
                     if (id.isNotBlank()) {
                         add(
-                            LensCapability(
+                            com.rawr.camera.model.FixedIsz.of(LensCapability(
                                 id = id,
                                 displayName = lens.optString("label").ifBlank { id },
                                 cameraId = lens.optString("cameraId"),
                                 physicalCameraId = lens.optString("physicalCameraId"),
                                 group = lens.optString("group"),
                                 ownButton = lens.optBoolean("ownButton", false)
-                            )
+                            ))
                         )
                     }
                 }

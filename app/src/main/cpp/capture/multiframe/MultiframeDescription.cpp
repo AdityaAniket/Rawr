@@ -7,6 +7,7 @@
 
 #include "capture/multiframe/FullSizeBaseFrame.h"
 #include "encoding/SoftwareName.h"
+#include "metadata/SourceFrames.h"
 
 namespace rawrcam::capture::multiframe {
 namespace {
@@ -35,7 +36,8 @@ std::string buildParametersBlock(const MultiframeTuningView& tuning, const Multi
                                  std::uint32_t frameCount, std::uint32_t outWidth, std::uint32_t outHeight) {
     std::ostringstream out;
     out << "\nPARAMETERS\nMultiframe parameters:\n"
-        << "- Frames: " << frameCount << '\n';
+        << "- Frames: " << frameCount
+        << (tuning.frameSeconds > 0.0 ? " x " + metadata::frameTimeText(tuning.frameSeconds) : std::string()) << '\n';
     {
         std::ostringstream scale;
         scale << std::fixed << std::setprecision(2) << tuning.outputScale;

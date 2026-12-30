@@ -5,7 +5,6 @@ import androidx.compose.ui.layout.positionInParent
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.layout
 
 import com.rawr.camera.i18n.tr
 import android.net.Uri
@@ -43,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
@@ -166,11 +166,16 @@ internal fun CaptureControls(
             Box(
                 Modifier.fillMaxWidth()
                     .goneIf(nightRun && overlay)
-                    .onGloballyPositioned { if (tight) PanelPlace.lensRowPx = it.size.height }
-                    .padding(top = if (tight) 4.dp else 10.dp),
+                    .onGloballyPositioned { if (tight && !PanelPlace.lensFoot) PanelPlace.lensRowPx = it.size.height }
+                    .padding(top = if (tight) 4.dp else 10.dp)
+                    // Studio and Minimal: the lens bar may reach as far as the values row over it (LensGroups.kt).
+                    .then(if (DockLayout.on && !PanelPlace.sideways) Modifier.wider(12.dp - LENS_BAR_EDGE_DP.dp) else Modifier),
                 contentAlignment = Alignment.Center
             ) {
-                LensAndDcpSelector(
+                // At the picture's foot while recording held sideways (ClassicCaptureLayout): its room is kept, so the shutter stays.
+                if (PanelPlace.sideways && PanelPlace.lensFoot)
+                    Spacer(Modifier.height(with(LocalDensity.current) { (PanelPlace.lensRowPx.toDp() - 4.dp).coerceAtLeast(0.dp) }))
+                else androidx.compose.runtime.CompositionLocalProvider(LocalLensRows provides !openGatePanel) { LensAndDcpSelector(
                     dcp = dcp,
                     onSelectDcp = onSelectDcp,
                     grouped = true,
@@ -183,7 +188,7 @@ internal fun CaptureControls(
                     modifier = Modifier.graphicsLayer {
                         alpha = if (tape || panelOpen) 0f else if (lensSwitchWhileRecording) 1f else selectorsAlpha
                     }
-                )
+                ) }
                 if (tape) {
                     Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { } }) {
                         if (teleTape) TeleZoomSheet(state, dispatch, Modifier.fillMaxSize(), inPlace = true)
@@ -1305,5 +1310,20 @@ private fun TurnedFnWithLook(modifier: Modifier, open: Boolean, tap: () -> Unit)
             FnGroove(upright = false)
             Box(keyModifier.fillMaxWidth().height(50.dp), contentAlignment = Alignment.Center) { name() }
         }
+    }
+}
+
+/** The lens bar's distance from the screen's edges at its widest, in dp. */
+internal const val LENS_BAR_EDGE_DP = 2f
+
+/** Laid out [by] past its room on each side, in its place. */
+private fun Modifier.wider(by: androidx.compose.ui.unit.Dp): Modifier = layout { measurable, constraints ->
+    val extra = by.roundToPx()
+    if (!constraints.hasBoundedWidth) {
+        val p = measurable.measure(constraints)
+        layout(p.width, p.height) { p.place(0, 0) }
+    } else {
+        val p = measurable.measure(constraints.copy(minWidth = constraints.minWidth + 2 * extra, maxWidth = constraints.maxWidth + 2 * extra))
+        layout(p.width - 2 * extra, p.height) { p.place(-extra, 0) }
     }
 }

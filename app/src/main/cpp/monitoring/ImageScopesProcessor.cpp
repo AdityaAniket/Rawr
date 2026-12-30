@@ -269,7 +269,8 @@ void ImageScopesProcessor::recordSceneExposure(VkCommandBuffer command, uint32_t
                                                const std::array<float, 4>& spot, uint32_t weighting,
                                                const std::array<float, 3>& channelCeilings,
                                                const std::array<float, 4>& focus,
-                                               const std::array<float, 4>& sample, float inputScale) {
+                                               const std::array<float, 4>& sample, float inputScale,
+        const std::array<float, 4>& window) {
     if (!backend_ || frameSlot >= rawrcam::imaging::kRealtimeFramesInFlight || linearView == VK_NULL_HANDLE) return;
     auto& rb = sceneStatsReadback_[frameSlot];
     rb.recorded = false;
@@ -303,6 +304,10 @@ void ImageScopesProcessor::recordSceneExposure(VkCommandBuffer command, uint32_t
     info.sampleY0 = sample[1];
     info.sampleX1 = sample[2];
     info.sampleY1 = sample[3];
+    info.windowX0 = window[0];
+    info.windowY0 = window[1];
+    info.windowX1 = window[2];
+    info.windowY1 = window[3];
     // For a merged LOFIC viewfinder frame (inputScale = headroom > 1), bin in the merged image's own
     // [0, 1] white coordinate so clipLuma (0.9 * white) and channelCeilings (0.95 * wb) reflect true
     // Short saturation rather than Long clipping. Consumers undo the exact log2(sceneMeterScale) shift.

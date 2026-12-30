@@ -153,11 +153,6 @@ private fun CompactStripStack(
             LookSheetState.modified = lookModified
             LookSheetState.film = filmOwner
         }
-        // Dock layout: over the picture the sheet gets the trays' dark backing.
-        val dockSheet = if (DockLayout.active && LookSheetState.open) Modifier
-            .padding(horizontal = 6.dp, vertical = 4.dp)
-            .background(androidx.compose.ui.graphics.Color(0xFF0E0E10).copy(alpha = sheetAlpha(.92f, if (DockLayout.on) DockLayout.buttons else 1f)), androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
-            .padding(6.dp) else Modifier
         // Rawr 17U fork: look engine on (#230) - a film look's sheet has a LOOKS chip that shows the look library
         // instead; picking a look or closing the sheet goes back to the usual sheet.
         val engineLooks = renderProfiles.look != null
@@ -176,7 +171,7 @@ private fun CompactStripStack(
                     com.rawr.camera.settings.model.FilmSimDiscreteField.valueOf(key), index)) },
                 onToggleFlag = { key, enabled -> onFilmEvent(CaptureFilmEvent.SetFlag(
                     com.rawr.camera.settings.model.FilmSimFlag.valueOf(key), enabled)) },
-                modifier = Modifier.fillMaxWidth().then(dockSheet),
+                modifier = Modifier.fillMaxWidth(),
                 onApplyLook = { edit -> onFilmEvent(CaptureFilmEvent.ApplyLook(edit)) },
                 onHoldLook = { held -> onFilmEvent(CaptureFilmEvent.HoldLook(held?.edit, held?.mode ?: 0)) },
                 open = LookSheetState.open && quick.showLook,
@@ -185,13 +180,16 @@ private fun CompactStripStack(
                 onLooks = if (engineLooks) ({ looksOverFilm = true }) else null
             ) }
         } else if ((!state.filmSimEnabled || forceTonemapStrip || (engineLooks && looksOverFilm)) && LookSheetState.open && quick.showLook) {
-            KeysOverPicture(DockLayout.active) { LookSheetPanel(
+            // Rawr 17U fork (Paulo, Dec 28): the dock's own panel, from side to side; Classic keeps the sheet.
+            if (DockLayout.active) KeysOverPicture(true) { LookPanel(renderProfiles, state, onSelectRenderProfile, dispatch,
+                onClose = { LookSheetState.open = false }, modifier = Modifier.fillMaxWidth()) }
+            else KeysOverPicture(false) { LookSheetPanel(
                 profiles = renderProfiles,
                 state = state,
                 onSelectProfile = onSelectRenderProfile,
                 dispatch = dispatch,
                 onClose = { LookSheetState.open = false },
-                modifier = Modifier.fillMaxWidth().then(dockSheet)
+                modifier = Modifier.fillMaxWidth()
             ) }
         }
         // Rawr 17U fork, U5: with the values under the picture an open sheet takes the tiles' room (PanelPlace).

@@ -6,6 +6,9 @@
 // the shape they share once each one's own slope is taken off; it predicts a photo left out of it to about 2%. The
 // lens' share of the light, 1 in the middle, corner-aligned over the sensor's frame.
 namespace rawrcam::capture::multiframe {
+// The dark sky's level (share of white less black, before the exposure below) and the JPEG's exposure: tried on six ASTRO
+// photos (moon, no moon, dawn, lamps) against the stock camera's viewfinder on the beach of Dec 27, 23:47: about 3,5,13 of 255.
+inline constexpr float kAstroSkyLevel17u = 0.0189f, kAstroNightEv17u = -1.3f;
 inline constexpr std::uint32_t kAstroFalloff17uCols = 17, kAstroFalloff17uRows = 13;
 inline constexpr std::array<float, 17 * 13> kAstroFalloff17u{
     0.292f, 0.332f, 0.358f, 0.388f, 0.412f, 0.435f, 0.454f, 0.477f, 0.492f, 0.494f, 0.494f, 0.482f, 0.465f, 0.440f, 0.395f, 0.344f, 0.290f,

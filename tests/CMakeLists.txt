@@ -267,6 +267,13 @@ rawr_test(sunlight_white_balance_test
   "${RAWR_ROOT}/tests/native/sunlight_white_balance_test.cpp")
 rawr_test(first_frame_meter_test
   "${RAWR_ROOT}/tests/native/first_frame_meter_test.cpp")
+rawr_test(isz_focus_search_test
+  "${RAWR_ROOT}/tests/native/isz_focus_search_test.cpp"
+  "${RAWR_ROOT}/app/src/main/cpp/imaging/FocusDetail.cpp")
+rawr_test(isz_focus_hold_test
+  "${RAWR_ROOT}/tests/native/isz_focus_hold_test.cpp")
+rawr_test(lens_handover_test
+  "${RAWR_ROOT}/tests/native/lens_handover_test.cpp")
 rawr_test(full_size_signal_test
   "${RAWR_ROOT}/tests/native/full_size_signal_test.cpp")
 rawr_test(full_size_sequence_test

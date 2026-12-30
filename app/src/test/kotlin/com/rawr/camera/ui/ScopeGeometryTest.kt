@@ -25,6 +25,13 @@ class ScopeGeometryTest {
         assertEquals(1, clockwise.presentationQuarterTurns)
         assertEquals(3, counter.presentationQuarterTurns)
         assertEquals(clockwise.copy(presentationQuarterTurns = 3), counter)
+        // A sheet open at the picture's foot as held: only the scope that sits there moves, whichever way it is turned.
+        fun x(index: Int, turned: Int, foot: Int) =
+            calculateScopeGeometry(360.dp, 480.dp, true, 2, index, false, turned, footInset = foot.dp).x
+        assertEquals(x(0, 90, 0), x(0, 90, 70))
+        assertEquals(x(1, 90, 0) + 70.dp, x(1, 90, 70))
+        assertEquals(x(0, 270, 0) - 70.dp, x(0, 270, 70))
+        assertEquals(x(1, 270, 0), x(1, 270, 70))
         val left = calculateScopeGeometry(360.dp, 480.dp, true, 2, 1, false, 90)
         assertTrue(left.x + left.physicalWidth < clockwise.x)
     }

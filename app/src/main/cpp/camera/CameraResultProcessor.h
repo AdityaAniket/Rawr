@@ -7,6 +7,7 @@
 #include "camera/CameraRequest.h"
 #include "camera/CameraResultState.h"
 #include "camera/CameraRouting.h"
+#include "camera/LensHandover.h"
 #include "camera/LensShadingRepair.h"
 #include "camera/SunlightWhiteBalance.h"
 #include "imaging/LoficAutoExposure.h"
@@ -44,6 +45,7 @@ class CameraResultProcessor final {
     LensShadingRepair shadingRepair_;
     bool shadingRepaired_ = false;
     bool sunlightRedLimited_ = false;
+    WhiteCarry whiteCarry_;  // across a lens switch (LensHandover.h); kept across sessions
     imaging::lofic_ae::PreviewRecovery loficRecovery_;
     uint64_t metadataLogCount_ = 0, frameOrdinal_ = 0;
     // The latest valid viewfinder result: colour for results that carry none.

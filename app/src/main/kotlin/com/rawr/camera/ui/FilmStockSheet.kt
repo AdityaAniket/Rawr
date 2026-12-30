@@ -76,7 +76,7 @@ object FilmCompareMode {
     const val LOUPE = 2
 }
 
-private class Card(
+internal class FilmCard(
     val key: String,
     val top: String,
     val name: String,
@@ -199,7 +199,7 @@ internal object FilmVideoLimits {
 }
 
 /** Long-press help for the sheet's tabs. */
-private fun tabHelp(tab: FilmSheetTab): String = when (tab) {
+internal fun filmTabHelp(tab: FilmSheetTab): String = when (tab) {
     FilmSheetTab.Presets -> "Presets: saved film looks (stock, paper and settings). Tap a card to use one; hold it to see it on the viewfinder."
     FilmSheetTab.Negative -> "Negative film: colour negative stocks, printed on the paper chosen in PAPER. Tap to use, hold to see it on the viewfinder."
     FilmSheetTab.Cinema -> "Cinema film: Kodak motion picture negatives - Vision3 daylight (D) and tungsten (T), and Verita - printed on the paper chosen in PAPER."
@@ -227,36 +227,36 @@ internal fun filmSheetSettingHelp(key: String): String? = when (key) {
 
 private fun near(a: Float, b: Float) = abs(a - b) < 0.02f
 
-private fun cardsFor(tab: Tab, quick: FilmSimQuickState): List<Card> {
+internal fun cardsFor(tab: FilmSheetTab, quick: FilmSimQuickState): List<FilmCard> {
     val film = quick.discretes["Film"]?.selectedIndex ?: -1
     val paper = quick.discretes["Paper"]?.selectedIndex ?: -1
     fun films(list: List<Int>) = list.map { i ->
-        Card("film$i", filmBrand(i), FilmStocks.films.getOrElse(i) { "?" },
+        FilmCard("film$i", filmBrand(i), FilmStocks.films.getOrElse(i) { "?" },
             stockEdit(FilmSimDiscreteField.Film, i), i == film)
     }
     return when (tab) {
         Tab.Presets -> quick.presets.mapNotNull { p ->
             val look = quick.presetLooks[p.id] ?: return@mapNotNull null
-            Card("preset:${p.id}", "PRESET", p.label, { look }, p.id == quick.selectedPresetId, presetId = p.id)
+            FilmCard("preset:${p.id}", "PRESET", p.label, { look }, p.id == quick.selectedPresetId, presetId = p.id)
         }
         Tab.Negative -> films(NegativeFilms)
         Tab.Cinema -> films(CinemaFilms)
         Tab.Slide -> films(SlideFilms)
         Tab.Bw -> films(BwFilms)
         Tab.Paper -> FilmStocks.papers.mapIndexed { i, name ->
-            Card("paper$i", paperBrand(i), name, stockEdit(FilmSimDiscreteField.Paper, i), i == paper)
+            FilmCard("paper$i", paperBrand(i), name, stockEdit(FilmSimDiscreteField.Paper, i), i == paper)
         }
         Tab.Filter -> {
             val on = quick.flags["CameraDiffusionEnabled"]?.enabled == true
             val family = quick.discretes["CameraDiffusionFamily"]?.selectedIndex ?: -1
             val strength = quick.params["CameraDiffusionStrength"]?.value ?: 0.5f
-            listOf(Card("filter:none", "FILTER", "None", { it.copy(cameraDiffusionEnabled = false) }, !on)) +
+            listOf(FilmCard("filter:none", "FILTER", "None", { it.copy(cameraDiffusionEnabled = false) }, !on)) +
                 FilmStocks.diffusionFamilies.mapIndexed { i, name ->
-                    Card("filter:$i", "FILTER", name,
+                    FilmCard("filter:$i", "FILTER", name,
                         { it.copy(cameraDiffusionEnabled = true, cameraDiffusionFamily = i) }, on && family == i)
                 } +
                 FilterStrengths.map { (value, label) ->
-                    Card("strength:$label", "STRENGTH", label,
+                    FilmCard("strength:$label", "STRENGTH", label,
                         { it.copy(cameraDiffusionEnabled = true, cameraDiffusionStrength = value) },
                         on && near(strength, value))
                 }
@@ -264,18 +264,18 @@ private fun cardsFor(tab: Tab, quick: FilmSimQuickState): List<Card> {
         Tab.Grain -> {
             val on = quick.flags["GrainEnabled"]?.enabled == true
             val amount = quick.params["GrainAmount"]?.value ?: 1f
-            listOf(Card("grain:off", "GRAIN", "Off", { it.copy(grainEnabled = false) }, !on)) +
+            listOf(FilmCard("grain:off", "GRAIN", "Off", { it.copy(grainEnabled = false) }, !on)) +
                 GrainSteps.map { (value, label) ->
-                    Card("grain:$label", "GRAIN", label,
+                    FilmCard("grain:$label", "GRAIN", label,
                         { it.copy(grainEnabled = true, grainAmount = value) }, on && near(amount, value))
                 }
         }
         Tab.Halation -> {
             val on = quick.flags["HalationEnabled"]?.enabled == true
             val amount = quick.params["HalationAmount"]?.value ?: 1f
-            listOf(Card("hal:off", "HALATION", "Off", { it.copy(halationEnabled = false) }, !on)) +
+            listOf(FilmCard("hal:off", "HALATION", "Off", { it.copy(halationEnabled = false) }, !on)) +
                 HalationSteps.map { (value, label) ->
-                    Card("hal:$label", "HALATION", label,
+                    FilmCard("hal:$label", "HALATION", label,
                         { it.copy(halationEnabled = true, halationAmount = value) }, on && near(amount, value))
                 }
         }
@@ -483,7 +483,7 @@ internal fun FilmStockSheet(
                         .captureCombinedClickable(
                             shape = CaptureTextRippleShape,
                             onLongClickLabel = "Explain",
-                            onLongClick = { showHelp(tabHelp(t)) }
+                            onLongClick = { showHelp(filmTabHelp(t)) }
                         ) {
                             haptics.selection()
                             onTab(t)
@@ -652,7 +652,7 @@ internal fun FilmStockSheet(
 }
 
 @Composable
-private fun CardView(card: Card, onTap: () -> Unit, onHold: (Boolean) -> Unit) {
+private fun CardView(card: FilmCard, onTap: () -> Unit, onHold: (Boolean) -> Unit) {
     val haptics = LocalCaptureHaptics.current
     // The latest callbacks: the gesture detector lives on with the card.
     val tap by rememberUpdatedState(onTap)
@@ -692,7 +692,7 @@ private fun CardView(card: Card, onTap: () -> Unit, onHold: (Boolean) -> Unit) {
                     }
                 )
             }
-            .semantics { contentDescription = "${card.name}${if (on) ", in use" else ""}. Tap to use, hold to preview." }
+            .semantics { contentDescription = card.name + (if (on) ", " + tr("In use") else "") + ". " + tr("Tap to use, hold to preview.") }
             .testTag("film_card:${card.key}")
             .padding(horizontal = 7.dp, vertical = 5.dp),
         verticalArrangement = Arrangement.SpaceBetween

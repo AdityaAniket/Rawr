@@ -263,7 +263,7 @@ internal fun HighlightQuickMode.railLabel(): String = when (this) {
 }
 
 /** Short enough for a 56dp chip at 10sp. */
-private fun RawrMaxShutter.railLabel(): String = if (this == RawrMaxShutter.Auto) "AUTO" else label
+internal fun RawrMaxShutter.railLabel(): String = if (this == RawrMaxShutter.Auto) "AUTO" else label
 
 internal fun CaptureSharpeningLevel.railLabel(): String = when (this) {
     CaptureSharpeningLevel.Low -> "LOW"
@@ -280,16 +280,16 @@ internal fun RawrMetering.railLabel(): String = when (this) {
     RawrMetering.Spot -> "SPOT"
 }
 
-private const val HELP_METERING =
+internal const val HELP_METERING =
     "Metering: how Rawr AE reads the scene. Matrix weighs the whole frame, Centre favours the middle, " +
         "Avg is a plain average, High protects the highlights. Tap the viewfinder for spot."
-private const val HELP_AE =
+internal const val HELP_AE =
     "Auto exposure: RAWR solves exposure in the app (with its own metering); DEVICE uses the phone's Camera2 AE."
-private const val HELP_HL =
+internal const val HELP_HL =
     "Highlight reconstruction: rebuilds clipped highlights. PROP spreads colour from unclipped neighbours, " +
         "OPP estimates the clipped channel from the others. Tap to choose OFF / PROP / OPP; " +
         "OPP shows THR (where clipping starts) and CMP (highlight compression)."
-private const val HELP_HL_MODE =
+internal const val HELP_HL_MODE =
     "Highlight mode: OFF, PROP (propagation from neighbours) or OPP (opposed channels). " +
         "OPP adds THR (where clipping starts) and CMP (highlight compression)."
 
@@ -728,7 +728,7 @@ internal fun SheetListRow(open: SheetList.Open, gap: Dp, height: Dp = StripDimen
         if (scrolls) Modifier.horizontalScroll(rememberScrollState()) else Modifier.fillMaxWidth(),
         horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(gap)
     ) {
-        tile("\u2039", open.title, false, "quick_sheet_back", Modifier.width(58.dp), onBack)
+        tile("\u2039", open.title, false, "quick_sheet_back", Modifier.width(if (tr(open.title).length > 8) 76.dp else 58.dp), onBack)
         items.forEach { i ->
             tile(i.value, i.name, i.selected, i.tag, if (scrolls) Modifier.width(62.dp) else Modifier.weight(1f)) { i.pick(); onBack() }
         }
@@ -790,6 +790,32 @@ internal fun SheetTabChip(text: String, active: Boolean, tag: String, modifier: 
     }
 }
 
+/** RESET's two actions: a tap puts this camera back to automatic (UNDO on the card), a long press offers every camera. */
+internal class LensReset(val lens: String, val tap: () -> Unit, val hold: () -> Unit)
+
+@Composable
+internal fun rememberLensReset(lensId: String, onEvent: (CaptureQuickEvent) -> Unit, resetFrames: Int?): LensReset {
+    val haptics = LocalCaptureHaptics.current
+    val showAction = rememberControlHelpAction()
+    val lens = lensId.substringBefore(' ').ifEmpty { "This lens" }
+    val undo = { what: String ->
+        showAction("Reset: $what back to Auto (exposure, ISO, shutter, EV, WB, focus).", "UNDO") {
+            onEvent(CaptureQuickEvent.UndoCameraControlsReset)
+        }
+    }
+    return LensReset(lens, tap = {
+        onEvent(CaptureQuickEvent.ResetCameraControls(allCameras = false))
+        resetFrames?.let { onEvent(CaptureQuickEvent.SetMultiframeFrames(it)) }
+        undo(lens)
+    }, hold = {
+        haptics.longPress()
+        showAction(HELP_RESET, "RESET ALL CAMERAS") {
+            onEvent(CaptureQuickEvent.ResetCameraControls(allCameras = true))
+            undo("every camera")
+        }
+    })
+}
+
 /** RESET: this camera back to automatic (UNDO on the card); long-press offers RESET ALL CAMERAS. */
 @Composable
 private fun ResetChip(
@@ -800,13 +826,8 @@ private fun ResetChip(
     resetFrames: Int? = null
 ) {
     val haptics = LocalCaptureHaptics.current
-    val showAction = rememberControlHelpAction()
-    val lens = lensId.substringBefore(' ').ifEmpty { "This lens" }
-    val undo = { what: String ->
-        showAction("Reset: $what back to Auto (exposure, ISO, shutter, EV, WB, focus).", "UNDO") {
-            onEvent(CaptureQuickEvent.UndoCameraControlsReset)
-        }
-    }
+    val reset = rememberLensReset(lensId, onEvent, resetFrames)
+    val lens = reset.lens
     Box(
         Modifier
             .width(width)
@@ -820,19 +841,8 @@ private fun ResetChip(
                 enabled = enabled,
                 role = Role.Button,
                 onLongClickLabel = "Reset all cameras",
-                onLongClick = {
-                    haptics.longPress()
-                    showAction(HELP_RESET, "RESET ALL CAMERAS") {
-                        onEvent(CaptureQuickEvent.ResetCameraControls(allCameras = true))
-                        undo("every camera")
-                    }
-                }
-            ) {
-                haptics.selection()
-                onEvent(CaptureQuickEvent.ResetCameraControls(allCameras = false))
-                resetFrames?.let { onEvent(CaptureQuickEvent.SetMultiframeFrames(it)) }
-                undo(lens)
-            }
+                onLongClick = reset.hold
+            ) { haptics.selection(); reset.tap() }
             .semantics { contentDescription = "Reset $lens exposure, white balance and focus to automatic" },
         contentAlignment = Alignment.Center
     ) {
@@ -906,44 +916,44 @@ private fun FrameStepper(
     }
 }
 
-private const val HELP_PEAKING =
+internal const val HELP_PEAKING =
     "Peaking: outlines what is in focus. FOCUS shows it while you focus; ALWAYS keeps it on, also in auto focus, to see what the camera is focusing on."
-private const val HELP_PEAK_LEVEL =
+internal const val HELP_PEAK_LEVEL =
     "Peaking sensitivity: LOW outlines only the sharpest edges, HIGH outlines more. Same setting as Settings > Display."
-private const val HELP_RAW_HL =
+internal const val HELP_RAW_HL =
     "Raw highlights: marks the areas clipped in the RAW, before any tone mapping."
-private const val HELP_TONEMAP_S =
+internal const val HELP_TONEMAP_S =
     "Tonemap shadows: marks where the tone mapping crushes the shadows."
-private const val HELP_FALSE_COLOR =
+internal const val HELP_FALSE_COLOR =
     "False colour: paints the image by exposure level, to judge exposure at a glance."
-private const val HELP_SCOPES =
+internal const val HELP_SCOPES =
     "Scopes: waveform and vectorscope in the corner of the viewfinder. WAVEFORM picks luma, RGB or parade."
-private const val HELP_VF =
+internal const val HELP_VF =
     "Viewfinder controls: which control groups show (EXPO, INFO), the lens bar layout and its button size. " +
         "Also in Settings > Display."
-private const val HELP_OWN_MF =
+internal const val HELP_OWN_MF =
     "Own multiframe: ON gives this lens its own merge settings and frame count (FR then changes only this " +
         "lens); OFF uses the shared ones. FR is capped by the lens limit (200 MP: 3)."
-private const val HELP_RESET =
+internal const val HELP_RESET =
     "Reset: tap puts this camera back to Auto - exposure mode, ISO, shutter, EV, WB and focus - and the row's MTR " +
         "to Matrix and SHUT to Auto. Other cameras keep what they had. Every camera reopens as you left it, even " +
         "after closing the app."
-private const val HELP_SHUT =
+internal const val HELP_SHUT =
     "Shutter: the slowest shutter Rawr AE picks before raising ISO. AUTO uses 1/15 s (OIS keeps it sharp); " +
         "faster limits freeze motion at higher ISO. Needs Rawr AE."
 internal const val HELP_SHARP =
     "Sharpening: capture sharpening applied to photos (JPEG). OFF, LOW, MED, SHARP or MAX; tap to choose."
 internal const val HELP_NR =
     "Noise reduction: wavelet denoise for the current mode (photo or video). Strength and detail are in Settings."
-private const val HELP_OWN_LOOK =
+internal const val HELP_OWN_LOOK =
     "Own look: ON keeps a separate profile, tone, AgX choice and film look for this lens (it starts from the " +
         "current look); OFF returns the lens to the shared look."
-private const val HELP_THR =
+internal const val HELP_THR =
     "Threshold: how bright a pixel must be before highlight reconstruction treats it as clipped. Lower catches " +
         "more of the highlights; 1.00 is the sensor clip point. Drag up/down; double-tap resets. Active with OPP."
-private const val HELP_CMP =
+internal const val HELP_CMP =
     "Compression: how strongly rebuilt highlights are rolled off into white. Higher keeps more highlight " +
         "detail but flatter. Drag up/down; double-tap resets. Active with OPP."
-private const val HELP_FRAMES =
+internal const val HELP_FRAMES =
     "Frames merged per multiframe photo on this lens, capped by the lens limit (200 MP: 3). With OWN MF on the " +
         "count is this lens's own; off, it is shared by the lenses without their own settings. Double-tap: default."

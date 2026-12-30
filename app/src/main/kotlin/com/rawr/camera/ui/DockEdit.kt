@@ -2,6 +2,9 @@ package com.rawr.camera.ui
 
 import com.rawr.camera.i18n.tr
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateOffsetAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,26 +17,33 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 
 /**
  * Rawr 17U fork, customised viewfinder (Paulo, Dec 7, mock-up A): what a cell of a customisable row shows while EDIT
- * is on - faded when hidden, a "-" (hide) or "+" (show) at its corner, and a long press that drags it along its row,
- * one place each time the finger passes half a cell. Its own action is off meanwhile; [onTap] takes the tap (the
+ * is on - faded when hidden, a "-" (hide) or "+" (show) at its corner, and a long press that lifts it to drag it to
+ * another place (DockDrag.kt). Its own action is off meanwhile; [onTap] takes the tap (the
  * option rows: move it between the row above the picture and the Fn row). Outside EDIT it is the bare content.
  */
 @Composable
@@ -55,38 +65,45 @@ internal fun DockEditable(
     }
     val context = LocalContext.current
     val haptics = LocalCaptureHaptics.current
-    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val order by rememberUpdatedState(shown)
     val tap by rememberUpdatedState(onTap)
-    Box(modifier, contentAlignment = Alignment.Center) {
+    val scope = rememberCoroutineScope()
+    val layer = rememberGraphicsLayer()
+    val density = LocalDensity.current
+    SideEffect { DockDrag.rows[row] = shown }
+    DisposableEffect(row, id) { onDispose { DockDrag.forget(row, id) } }
+    val lifted = { DockDrag.active?.let { it.row == row && it.id == id } == true }
+    val aside = animateOffsetAsState(DockDrag.shift(row, id, with(density) { 12.dp.toPx() }),
+        spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), label = "dockAside")
+    Box(
+        // Outside the key's own size and face, so that all of it moves; its place in the row stays put.
+        Modifier.onGloballyPositioned { DockDrag.cells[DockDrag.key(row, id)] = it }
+            .graphicsLayer {
+                if (DockDrag.active != null) { translationX = aside.value.x; translationY = aside.value.y }
+            }
+            .drawWithContent {
+                // Lifted, it is drawn over the screen instead (DockDragOverlay).
+                if (lifted()) layer.record { this@drawWithContent.drawContent() } else drawContent()
+            }
+            .then(modifier),
+        contentAlignment = Alignment.Center
+    ) {
         Box(Modifier.alpha(if (hidden) .3f else 1f), contentAlignment = Alignment.Center, content = content)
         Box(
             Modifier.matchParentSize()
-                .background(Color.White.copy(alpha = .07f))
+                .dockEditShade(row)
                 .pointerInput(mode, row, id) {
-                    var acc = 0f
                     detectDragGesturesAfterLongPress(
-                        onDragStart = { acc = 0f; haptics.selection() },
-                        onDrag = { change, drag ->
+                        onDragStart = { if (DockDrag.start(mode, row, id, layer)) haptics.longPress() },
+                        onDragEnd = { if (lifted()) scope.launch { DockDrag.drop(context) } },
+                        onDragCancel = { if (lifted()) DockDrag.cancel() },
+                        onDrag = { change, amount ->
                             change.consume()
-                            acc += drag.x
-                            // Past half a cell it swaps with its neighbour; the cell then sits a whole width further
-                            // on, under the finger, so that width comes off what the finger has travelled.
-                            val w = size.width.toFloat().coerceAtLeast(1f)
-                            if (kotlin.math.abs(acc) >= w * .5f) {
-                                val dir = (if (acc > 0) 1 else -1) * (if (rtl) -1 else 1)
-                                val before = order.indexOf(id)
-                                DockLayout.move(context, mode, row, order, id, dir)
-                                if (before + dir in order.indices) {
-                                    haptics.selection()
-                                    acc -= if (acc > 0) w else -w
-                                } else acc = 0f
-                            }
+                            if (lifted() && DockDrag.by(amount)) haptics.sliderTick()
                         }
                     )
                 }
                 .pointerInput(mode, row, id) {
-                    detectTapGestures(onTap = { tap?.invoke() })
+                    detectTapGestures(onTap = { if (DockDrag.active == null) tap?.invoke() })
                 }
         )
         if (hideable) {

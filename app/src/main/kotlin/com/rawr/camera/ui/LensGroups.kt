@@ -5,6 +5,7 @@ import com.rawr.camera.i18n.tr
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -71,6 +72,17 @@ internal fun splitLensName(displayName: String): Pair<String, String> {
 internal fun lensRow(lenses: List<LensCapability>, flat: Boolean): List<Pair<String, List<LensCapability>>> =
     lenses.groupBy { if (flat) "lens:" + it.id else it.barGroup }.toList()
 
+/** What the bar's buttons hold: the lenses each one's filter lets through, and the one in use whatever its filter. */
+internal fun lensesInFilter(
+    lenses: List<LensCapability>, filters: Map<String, com.rawr.camera.model.LensFilter>, selectedId: String
+): List<LensCapability> {
+    if (filters.isEmpty()) return lenses
+    val held = lenses.groupBy { it.barGroup }.flatMap { (key, members) ->
+        com.rawr.camera.model.LensFilter.pool(members, filters[key] ?: com.rawr.camera.model.LensFilter.All)
+    }.mapTo(HashSet()) { it.id }
+    return lenses.filter { it.id in held || it.id == selectedId }
+}
+
 /** Each lens with a button of its own right after the group it left, unless EDIT gave it a place ([placed]). */
 internal fun ownBesideItsGroup(order: List<String>, lenses: List<LensCapability>, placed: (String) -> Boolean): List<String> {
     val out = order.toMutableList()
@@ -79,6 +91,22 @@ internal fun ownBesideItsGroup(order: List<String>, lenses: List<LensCapability>
     }
     return out
 }
+
+/**
+ * The Studio and Minimal lens bar with 6 or 7 lenses (Paulo, Dec 28): the width of each button, in dp, so that all of them
+ * fit [available] with 2 dp between them. Null: as they are (they fit already, or there are too many and the bar moves).
+ */
+internal fun lensCellToFit(count: Int, available: Float, scale: Float): Float? {
+    if (count !in 6..7 || count * 60f * scale + (count - 1) * 6f <= available) return null
+    val cell = (available - (count - 1) * LENS_GAP_FITTED) / count
+    return cell.takeIf { it >= LENS_CELL_LEAST }
+}
+internal const val LENS_GAP_FITTED = 2f
+private const val LENS_CELL_SIDEWAYS = 35f
+
+/** The panel beside the picture has room for two rows of lenses. */
+internal val LocalLensRows = androidx.compose.runtime.compositionLocalOf { false }
+private const val LENS_CELL_LEAST = 52f  // "Normal" and "Front" with their 8 dp each side
 
 /** Lens button content: two lines, Leica red fill when selected; [outlined] = red outline instead of fill. */
 @Composable
@@ -89,7 +117,9 @@ internal fun LensButtonFace(
     state: CaptureUiState,
     modifier: Modifier = Modifier,
     outlined: Boolean = false,
-    moreVariants: Boolean = false
+    moreVariants: Boolean = false,
+    fitted: Float? = null,
+    height: androidx.compose.ui.unit.Dp? = null
 ) {
     val shape = CapturePalette.shape()
     val filled = selected && !outlined
@@ -106,8 +136,8 @@ internal fun LensButtonFace(
     Box(
         modifier
             // One width for every lens (labels fit in 60 dp), so Rounded/Pill buttons are all the same capsule.
-            .widthIn(min = if (DockLayout.on && PanelPlace.sideways) 42.dp else (60.dp * scale))
-            .height(44.dp * scale)
+            .widthIn(min = fitted?.dp ?: if (DockLayout.on && PanelPlace.sideways) 42.dp else (60.dp * scale))
+            .height(height ?: (44.dp * scale))
             .then(if (dock) Modifier.dockThumb(selected) else Modifier)
             .then(
                 if (!boxed) Modifier else Modifier
@@ -220,7 +250,6 @@ internal fun LensGroupSelector(
 ) {
     val haptics = LocalCaptureHaptics.current
     val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("rawr_lens_groups", android.content.Context.MODE_PRIVATE) }
     remember { com.rawr.camera.settings.model.LensDoubleTapSettings.load(context) }
     val doubleTapVariants = com.rawr.camera.settings.model.LensDoubleTapSettings.enabled
     val singleTapVariants = com.rawr.camera.settings.model.LensDoubleTapSettings.singleTap
@@ -242,12 +271,21 @@ internal fun LensGroupSelector(
     }
     // Rawr 17U fork: grouped, with lenses that have a button of their own (Settings > Lenses > a lens).
     val ownButtons = !flat && lenses.any { it.ownButton }
-    val groups: List<Pair<String, List<LensCapability>>> = remember(lenses, flat) { lensRow(lenses, flat) }
-    // Remember the variant each group was last left on.
-    val selectedGroup = groups.firstOrNull { (_, members) -> members.any { it.id == state.selectedLensId } }?.first
-    LaunchedEffect(state.selectedLensId, selectedGroup) {
-        if (selectedGroup != null) prefs.edit().putString(selectedGroup, state.selectedLensId).apply()
+    // Rawr 17U fork: each button holds the variants its lens's filter lets through (LensFilter), and the one in use.
+    remember { LensFilterStore.load(context) }
+    val filters = LensFilterStore.filters
+    // Rawr 17U fork: in video the 2x and 8.6x can be digital zoom (VideoZoomButtons): the tele's other ISZ then has no place.
+    val zooms by com.rawr.camera.settings.model.DigitalZoomSettings.zooms.collectAsState()
+    val iszInVideo by com.rawr.camera.settings.model.DigitalZoomSettings.videoIszButtons.collectAsState()
+    val pinchOn by com.rawr.camera.settings.model.DigitalZoomSettings.enabled.collectAsState()
+    val digital = !iszInVideo && pinchOn && com.rawr.camera.model.VideoZoomButtons.digital(state)
+    val digitalShown = if (digital) com.rawr.camera.model.VideoZoomButtons.shown(state, zooms[state.selectedLensId] ?: 1f) else null
+    val groups: List<Pair<String, List<LensCapability>>> = remember(lenses, flat, filters, state.selectedLensId, digital) {
+        lensRow(lensesInFilter(lenses.filterNot { digital && com.rawr.camera.model.FixedIsz.isMoving(it.id) }, filters, state.selectedLensId), flat)
     }
+    // Remember the variant each group was last left on.
+    val selectedGroup = groups.firstOrNull { (_, members) -> members.any { it.id == (digitalShown ?: state.selectedLensId) } }?.first
+    LaunchedEffect(state.selectedLensId) { lenses.firstOrNull { it.id == state.selectedLensId }?.let { LensFilterStore.used(context, it) } }
     var expandedGroup by remember { mutableStateOf<String?>(null) }
     val tapScope = androidx.compose.runtime.rememberCoroutineScope()
     // Auto-close 3 s after the last interaction (scrolling the variants counts).
@@ -282,18 +320,15 @@ internal fun LensGroupSelector(
         .filter { !DockLayout.on || DockLayout.editing || it == selectedGroup || !DockLayout.isHidden(lensMode, it) }
     // Rawr 17U fork: a sideways drag on the lenses opens the zoom dial (ZoomDial.kt); a tap still picks a lens. The
     // drag keeps going if the row gets disabled under the finger (the tele's bar opening as the dial reaches it). A row too long
-    // for the screen scrolls instead.
+    // for the screen moves with two fingers, and by itself to show the whole button of the lens in use.
     ZoomDialPopup()
     val rowScroll = rememberScrollState()
-    Row(
-        // Scrolls sideways only when the groups don't fit (rare once variants are grouped).
-        modifier.then(if (DockLayout.on) Modifier.dockTrack() else Modifier)
-            .zoomDialDrag((enabled && rowScroll.maxValue == 0 || ZoomDialState.dragging) && !DockLayout.editing) { haptics.detent() }
-            .horizontalScroll(rowScroll),
-        horizontalArrangement = Arrangement.spacedBy(if (DockLayout.on && PanelPlace.sideways) 2.dp else 6.dp)
-    ) {
-        visibleIds.forEach { key ->
-            androidx.compose.runtime.key(key) {
+    val fitted = if (DockLayout.on && !PanelPlace.sideways && !DockLayout.editing)
+        lensCellToFit(visibleIds.size, LocalConfiguration.current.screenWidthDp - 2 * LENS_BAR_EDGE_DP - (if (lensSideSplit(state)) 50f else 0f),
+            state.lensBarSize.scale)
+    else null
+    val oneFingerZooms = (enabled || ZoomDialState.dragging) && !DockLayout.editing
+    val cell: @Composable (String, Float?, androidx.compose.ui.unit.Dp?) -> Unit = { key, fitted, height ->
             DockEditable(lensMode, "lens", key, visibleIds) {
             if (key == "multi") {
         // Rawr 17U fork: MULTI opens the multi-lens camera (0.6x, 1x and 3.2x at once, a DNG from each). Photo only,
@@ -301,6 +336,7 @@ internal fun LensGroupSelector(
         if (android.os.Build.DEVICE == "nezha" && state.captureMode == CaptureMode.Photo) {
             LensButtonFace(
                 displayName = "Multi 3 lenses",  // written as the other lenses ("Front"), not in capitals
+                fitted = fitted, height = height,
                 selected = false,
                 enabled = enabled,
                 state = state,
@@ -321,22 +357,27 @@ internal fun LensGroupSelector(
             val members = groupMap.getValue(key)
             val isActive = key == selectedGroup
             val tapClock = remember(key) { LensTapClock() }
-            val shown = members.firstOrNull { it.id == state.selectedLensId }
-                ?: members.firstOrNull { it.id == prefs.getString(key, null) }
-                ?: members.first()
-            Box {
+            val shown = LensFilterStore.shown(context, members.first().barGroup, members, state.selectedLensId)
+            val inView = remember(key) { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+            LaunchedEffect(isActive, rowScroll.maxValue) {
+                if (isActive && rowScroll.maxValue > 0) inView.bringIntoView()
+            }
+            Box(Modifier.bringIntoViewRequester(inView)) {
                 LensButtonFace(
-                    displayName = com.rawr.camera.model.TeleOpticalZoom.displayName(shown, state.teleZoomMm),
+                    displayName = if (digital && com.rawr.camera.model.FixedIsz.isOne(shown.id)) com.rawr.camera.model.VideoZoomButtons.label(shown.id, true)
+                        else com.rawr.camera.model.TeleOpticalZoom.displayName(shown, state.teleZoomMm),
                     selected = isActive,
                     enabled = enabled,
                     state = state,
                     moreVariants = members.size > 1,
+                    fitted = fitted, height = height,
                     modifier = Modifier
                         .testTag(CaptureTestTags.lens(shown.id))
                         .then(
                             if (enabled) {
                                 Modifier.captureCombinedClickable(
                                     shape = CapturePalette.shape(),
+                                    showsPress = !ZoomDialState.dragging,
                                     onLongClickLabel = "${shown.displayName} lens settings",
                                     onLongClick = {
                                         haptics.selection()
@@ -346,6 +387,8 @@ internal fun LensGroupSelector(
                                     haptics.selection()
                                     val now = android.os.SystemClock.uptimeMillis()
                                     val gap = now - tapClock.last
+                                    // Its own button: it stays, in the dark too (AutoIsz.kt).
+                                    if (com.rawr.camera.model.AutoIsz.entered == shown.id) com.rawr.camera.model.AutoIsz.entered = null
                                     if (isActive && singleTapVariants && members.size > 1) {
                                         // Rawr 17U fork (iG0Lka_ru's request, Oppo style; option off by default): a tap
                                         // on the lens in use steps to its next variant at once, no list. The second tap
@@ -512,8 +555,40 @@ internal fun LensGroupSelector(
             }
             }
             }
+    }
+    // Rawr 17U fork (Paulo, Dec 28): in the panel beside the picture more than four lenses go in two rows, as even as they go
+    // (6 are 3 and 3), so that the last one is not cut; a drag on either row zooms. Where the panel has no room for two
+    // (Open Gate video) they share one row's width.
+    if (DockLayout.on && PanelPlace.sideways && !PanelPlace.lensFoot && visibleIds.size in 5..10) {
+        val twoRows = LocalLensRows.current
+        androidx.compose.foundation.layout.BoxWithConstraints(
+            modifier.dockTrack().zoomDialDrag(oneFingerZooms) { haptics.detent() }
+        ) {
+            val lines = if (twoRows) panelRows(visibleIds.size, maxOf(4, (visibleIds.size + 1) / 2)) else listOf(visibleIds.size)
+            val width = ((maxWidth.value - (lines.max() - 1) * LENS_GAP_FITTED) / lines.max()).coerceAtLeast(LENS_CELL_SIDEWAYS)
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(LENS_GAP_FITTED.dp)) {
+                var from = 0
+                lines.forEach { count ->
+                    val ids = visibleIds.subList(from, from + count)
+                    from += count
+                    Row(horizontalArrangement = Arrangement.spacedBy(LENS_GAP_FITTED.dp)) {
+                        ids.forEach { androidx.compose.runtime.key(it) {
+                            cell(it, width, if (twoRows) minOf(44.dp * state.lensBarSize.scale, 40.dp) else null)
+                        } }
+                    }
+                }
             }
         }
+        return
+    }
+    Row(
+        // Scrolls sideways only when the groups don't fit (rare once variants are grouped).
+        modifier.then(if (DockLayout.on) Modifier.dockTrack() else Modifier)
+            .zoomDialDrag(oneFingerZooms, onPan = { rowScroll.dispatchRawDelta(-it) }) { haptics.detent() }
+            .horizontalScroll(rowScroll, enabled = !oneFingerZooms),
+        horizontalArrangement = Arrangement.spacedBy(if (fitted != null) LENS_GAP_FITTED.dp else if (DockLayout.on && PanelPlace.sideways) 2.dp else 6.dp)
+    ) {
+        visibleIds.forEach { androidx.compose.runtime.key(it) { cell(it, fitted, null) } }
     }
 }
 

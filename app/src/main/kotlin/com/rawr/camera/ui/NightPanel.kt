@@ -46,8 +46,12 @@ import com.rawr.camera.night.NightRun
 import com.rawr.camera.night.NightSettings
 import kotlinx.coroutines.delay
 
-/** The 1x: Astro runs on it (its large sensor at f/1.67, infinity focus). */
-private const val ASTRO_LENS = "1x"
+/**
+ * The lens ASTRO goes to: the 1x (its large sensor at f/1.67) on DCG where the phone has it, else as it comes ("1x Normal", or
+ * "1x" on the phones that name it so). Paulo, Dec 29.
+ */
+internal fun astroLens(lenses: List<com.rawr.camera.model.LensCapability>): String? =
+    listOf("1x DCG", "1x Normal", "1x").firstNotNullOfOrNull { id -> lenses.firstOrNull { it.id.equals(id, ignoreCase = true) }?.id }
 
 /** Gyro rate under which the phone counts as on a tripod (about 0.9 deg/s), and for how long. */
 private const val STEADY_RAD_S = 0.016
@@ -60,7 +64,7 @@ private const val STEADY_HOLD_MS = 1500L
  *   press will take (frames x frame shutter, ISO, total) and STEADY / TRIPOD from the gyro.
  * - During a run: the frame being taken, the time left and the shot; the screen at its lowest brightness. The shutter is a stop
  *   square (the frames in are merged).
- * - ASTRO moves to the 1x and sets focus to infinity; AF comes back when Astro (or NIGHT) goes.
+ * - ASTRO moves to the 1x (on DCG where there is one) and sets focus to infinity; AF comes back when Astro (or NIGHT) goes.
  */
 @Composable
 internal fun NightPanel(state: CaptureUiState, dispatch: CaptureDispatch, modifier: Modifier = Modifier, fill: Boolean = false) {
@@ -77,7 +81,7 @@ internal fun NightPanel(state: CaptureUiState, dispatch: CaptureDispatch, modifi
 
     NightSteadyEffect(night)
     val long = plan.family == com.rawr.camera.night.NightFamily.Motion
-    NightAstroEffect(night && (plan == NightPlan.Astro || plan == NightPlan.StarTrails), state, dispatch)
+    NightAstroEffect(plan.takeIf { night }, state, dispatch)
     val trails by NightRun.trails.collectAsState()
     NightDimEffect(night && run != null && !long)  // LONG keeps the screen's brightness (as apos-fandango's)
     if (!night) return
@@ -502,24 +506,56 @@ private fun NightSteadyEffect(active: Boolean) {
     }
 }
 
-/** ASTRO: onto the 1x, then focus at infinity (manual); AF back when Astro goes, if Astro set it. */
+/** What ASTRO / STAR TRAILS do with the lens and the focus now. */
+internal enum class NightFocusStep { None, ToAstroLens, Infinity, BackToAf }
+
+/**
+ * [stars]: ASTRO or STAR TRAILS is on. [move]: ASTRO was just picked and another lens is in use. [set]: this camera's focus was
+ * put at infinity since; a focus set by hand after that stays. [held]: it was, and AF has not come back (each camera keeps its
+ * own focus, over all the variants of its lens).
+ */
+internal fun nightFocusStep(stars: Boolean, move: Boolean, manualFocus: Boolean, set: Boolean, held: Boolean): NightFocusStep = when {
+    stars && move -> NightFocusStep.ToAstroLens
+    stars && manualFocus && !set -> NightFocusStep.Infinity
+    !stars && held && manualFocus -> NightFocusStep.BackToAf
+    else -> NightFocusStep.None
+}
+
+/**
+ * ASTRO goes to the 1x once, when it is picked ([astroLens]); a lens picked after that stays, and STAR TRAILS keeps the lens in
+ * use. Both put the focus at infinity (manual), and AF comes back when they go. The camera keeps the focus of each lens over a
+ * restart of the app: closed (or updated) on ASTRO, it opened in Photo with the focus still at infinity and nothing gave AF back
+ * (Paulo, Dec 29). So which ones were set is kept too.
+ */
 @Composable
-private fun NightAstroEffect(astro: Boolean, state: CaptureUiState, dispatch: CaptureDispatch) {
-    val astroSetFocus = remember { booleanArrayOf(false) }
-    val hasAstroLens = state.capabilities.lenses.any { it.id == ASTRO_LENS }
-    LaunchedEffect(astro, state.selectedLensId, state.capabilities.manualFocus.supported) {
-        if (astro) {
-            if (state.selectedLensId != ASTRO_LENS && hasAstroLens) {
-                dispatch(com.rawr.camera.architecture.SelectLens(ASTRO_LENS))
-            } else if (state.capabilities.manualFocus.supported && !astroSetFocus[0]) {
+internal fun NightAstroEffect(plan: NightPlan?, state: CaptureUiState, dispatch: CaptureDispatch) {
+    val context = LocalContext.current
+    remember(context) { NightSettings.init(context) }
+    val set = remember { mutableSetOf<String>() }
+    val moved = remember { booleanArrayOf(false) }
+    val stars = plan == NightPlan.Astro || plan == NightPlan.StarTrails
+    val camera = state.capabilities.lenses.firstOrNull { it.id == state.selectedLensId }
+        ?.let { it.physicalCameraId.ifBlank { it.cameraId }.ifBlank { it.barGroup } }.orEmpty()
+    LaunchedEffect(plan, state.selectedLensId, camera, state.capabilities.manualFocus.supported) {
+        val target = if (plan == NightPlan.Astro) astroLens(state.capabilities.lenses) else null
+        val move = target != null && !moved[0] && state.selectedLensId != target
+        val held = NightSettings.focusHeldOn
+        when (nightFocusStep(stars, move, camera.isNotEmpty() && state.capabilities.manualFocus.supported, camera in set, camera in held)) {
+            NightFocusStep.ToAstroLens -> dispatch(com.rawr.camera.architecture.SelectLens(target!!))
+            NightFocusStep.Infinity -> {
+                NightSettings.focusHeldOn = held + camera
+                set += camera
                 dispatch(com.rawr.camera.architecture.SetFocusMode(FocusMode.Mf))
                 dispatch(com.rawr.camera.architecture.SetManualFocus(1f))
-                astroSetFocus[0] = true
             }
-        } else if (astroSetFocus[0]) {
-            astroSetFocus[0] = false
-            dispatch(com.rawr.camera.architecture.SetFocusMode(FocusMode.Af))
+            NightFocusStep.BackToAf -> {
+                NightSettings.focusHeldOn = held - camera
+                dispatch(com.rawr.camera.architecture.SetFocusMode(FocusMode.Af))
+            }
+            NightFocusStep.None -> Unit
         }
+        moved[0] = target != null
+        if (!stars) set.clear()
     }
 }
 

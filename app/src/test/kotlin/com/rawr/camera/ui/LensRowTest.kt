@@ -24,4 +24,15 @@ class LensRowTest {
         assertEquals(listOf("tele", "lens:3.2x ISZ", "main", "lens:1x ISZ", "uw", "front"), ownBesideItsGroup(order, lenses) { false })
         assertEquals(order, ownBesideItsGroup(order, lenses) { true })
     }
+
+    @Test
+    fun sevenLensesFitTheSeventeenUltra() {
+        assertEquals(null, lensCellToFit(5, 396f, 1f))  // they fit as they are
+        val six = lensCellToFit(6, 389f, 1f)!!
+        val seven = lensCellToFit(7, 396f, 1f)!!
+        assertEquals(389f, 6 * six + 5 * LENS_GAP_FITTED, .01f)
+        assertEquals(396f, 7 * seven + 6 * LENS_GAP_FITTED, .01f)
+        assertEquals(null, lensCellToFit(8, 396f, 1f))  // the bar moves with two fingers
+        assertEquals(null, lensCellToFit(7, 356f, 1f))  // a narrow phone: too tight for the names
+    }
 }

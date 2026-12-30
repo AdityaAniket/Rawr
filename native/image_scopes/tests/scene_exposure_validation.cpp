@@ -1,4 +1,5 @@
 // GPU scene exposure histogram vs the CPU reference on an rgba16f image.
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -97,7 +98,7 @@ int main() {
         const float clipLuma = 4.0f;
         const float ceilings[3] = {2.0f, 1.0f, 1.5f};
         const float focus[4] = {0.55f, 0.3f, 0.8f, 0.7f};
-        const auto measure = [&](std::uint32_t block, bool spot) {
+        const auto measure = [&](std::uint32_t block, bool spot, const std::array<float, 4>& window = {}) {
             vk.beginCommands();
             SceneExposureStatsRecordInfo info{};
             info.commandBuffer = vk.commandBuffer();
@@ -115,6 +116,10 @@ int main() {
                 info.spotX0 = info.spotY0 = 0.4f;
                 info.spotX1 = info.spotY1 = 0.6f;
             }
+            info.windowX0 = window[0];
+            info.windowY0 = window[1];
+            info.windowX1 = window[2];
+            info.windowY1 = window[3];
             scopes.recordSceneExposureStats(info);
             scopes.recordCopySceneExposureStats(vk.commandBuffer(), 1, readback.buffer, 0);
             vk.submitAndWait();
@@ -153,6 +158,21 @@ int main() {
             // log2 precision may round a sample differently; the mean must match.
             require(std::abs(double(gpu.frameLogSum) - double(cpu.frameLogSum)) <= double(gpu.frameSamples) * 0.01,
                     "frame log sum differs from CPU reference");
+            {
+                // The digital zoom's window: its own samples alone, its own centre x3. The right 0.3 of the ramp is brighter
+                // than anything left of it.
+                const auto whole = measure(block, false, {0.0f, 0.0f, 1.0f, 1.0f});
+                require(whole.sampleCount == gpu.sampleCount && whole.frameLogSum == gpu.frameLogSum, "a whole window must change nothing");
+                const auto part = measure(block, false, {0.7f, 0.4f, 1.0f, 0.9f});
+                const double share = double(part.sampleCount) / double(gpu.sampleCount);
+                require(share > 0.12 && share < 0.18, "the window must hold its share of the samples");
+                const double weight = double(part.totalWeight) / double(part.sampleCount);
+                require(weight > 1.35 && weight < 1.65, "the window's centre quarter must weigh 3");
+                std::uint32_t lowest = 0;
+                while (lowest < kSceneExposureBins && part.weightedBins[lowest] == 0) ++lowest;
+                require(lowest >= cpu::sceneExposureBin(std::exp2(-5.5f)), "samples outside the window were metered");
+                std::cout << "SCENE_WINDOW block=" << block << " share=" << share << " weight=" << weight << "\n";
+            }
             const auto spot = measure(block, true);
             require(spot.sampleCount < gpu.sampleCount / 10u && spot.sampleCount > 0, "spot must restrict the bins");
             require(spot.frameSamples == gpu.frameSamples && spot.frameLogSum == gpu.frameLogSum,

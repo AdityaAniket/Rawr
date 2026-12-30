@@ -2059,7 +2059,8 @@ tinydng_status tinydng_writer_create(tinydng_context *ctx,
             e->big_endian = be;
             e->bigtiff = w->bigtiff;
             e->extras_cap = 64u * 1024u +
-                            (ex->maker_note.present ? ex->maker_note.size + 16u : 0u);
+                            (ex->maker_note.present ? ex->maker_note.size + 16u : 0u) +
+                            (ex->composite_times ? ex->composite_times_size + 16u : 0u);
             e->extras = (uint8_t *)td_ctx_alloc(ctx, e->extras_cap, err);
             if (!e->extras) {
               td_ctx_free(ctx, w->w.extras);
@@ -2160,6 +2161,13 @@ tinydng_status tinydng_writer_create(tinydng_context *ctx,
           }
           if (ex->has_focal_length_35mm) {
             td_add_short(e, TD_WTAG_FOCAL_LENGTH_35MM, ex->focal_length_35mm);
+          }
+          if (ex->has_composite_image) {
+            td_add_short(e, 0xA460u, ex->composite_image);
+            td_add_shorts(e, 0xA461u, ex->composite_count, 2);
+            if (ex->composite_times && ex->composite_times_size)
+              td_add(e, 0xA462u, TD_TYPE_UNDEFINED, ex->composite_times_size,
+                     ex->composite_times, ex->composite_times_size);
           }
           if (ex->has_exposure_compensation) {
             td_add_srational_pairs(e, TD_WTAG_EXPOSURE_COMPENSATION,

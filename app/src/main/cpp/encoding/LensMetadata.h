@@ -87,6 +87,12 @@ inline bool lensIsInSensorZoom(std::string_view lensId) noexcept {
     return false;
 }
 
+// The 17 Ultra's tele in-sensor zoom whose optics move with the zoom; the other one ("Tele ISZ") stays at its profile's 100 mm.
+inline bool lensIsMovingInSensorZoom(std::string_view lensId) noexcept { return lensId == "Tele ISZ Zoom"; }
+inline bool lensKeepsOpticsPosition(std::string_view lensId) noexcept {
+    return lensIsInSensorZoom(lensId) && !lensIsMovingInSensorZoom(lensId);
+}
+
 // Xiaomi 17 Ultra tele: continuous optical zoom 75-100 mm. The stock camera writes these EXIF values (75/85/90/100 mm
 // read by Steve from its shots, Dec 17 2026; 80 and 95 mm by Paulo, Dec 18). Its aperture moves smoothly with the zoom
 // (f/2.54 at 80 mm, f/2.88 at 95 mm, between their neighbours), so in between both the focal length and the aperture

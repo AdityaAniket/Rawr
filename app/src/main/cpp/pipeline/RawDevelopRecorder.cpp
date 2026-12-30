@@ -4,6 +4,7 @@
 
 #include "video/ContextKeptArea.h"
 #include "camera/DigitalZoom.h"
+#include "camera/ShownZoom.h"
 #include "geometry/Stabilizer.h"
 #include "video/VideoResamplePolicy.h"
 
@@ -645,10 +646,15 @@ RawDevelopRecordResult RawDevelopRecorder::record(const RawDevelopRecordInput& i
     vkCmdPipelineBarrier(slot.command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0,
                          nullptr, 0, nullptr, displayImage == slot.linear.image ? 1u : 2u, linearBarriers);
 
+    // This frame's zoom, read once: the meter below and the screen's window take the same.
+    const auto frameAim = rawrcam::camera::shownZoom(in.metadata.cameraContext.get(),
+                                                     rawrcam::camera::ZoomReader::Viewfinder, in.videoCropOutWidth != 0);
     if (in.sceneExposureEnabled && in.diagnosticMode == 0u) {
         recordSceneExposure(slot.command, in.slotIndex, slot.linear.view, in.previewWidth, in.previewHeight,
                             in.sensorToLinearSrgb, in.whiteBalance, in.sceneSpot, in.sceneWeighting, in.sceneFocus,
-                            in.sceneSample, in.meterScale);
+                            in.sceneSample, in.meterScale,
+                            // Steve (Dec 27): zoomed in, what the screen shows is metered, as a recording does.
+                            rawrcam::camera::zoomMeterWindow(frameAim));
     }
 
     if (onDcpProfile_) onDcpProfile_(in.metadata.cameraContext ? in.metadata.cameraContext->dcpProfile : nullptr);
@@ -1012,9 +1018,7 @@ RawDevelopRecordResult RawDevelopRecorder::record(const RawDevelopRecordInput& i
         }
     }
     // Rawr 17U fork (Dec 23, audit 10): the zoom of this frame's own lens (DigitalZoom.h frameDigitalZoom), read once.
-    const float frameZoom = rawrcam::camera::frameDigitalZoom(
-        in.metadata.cameraContext ? in.metadata.cameraContext->lensId : std::string(),
-        rawrcam::camera::ZoomReader::Viewfinder);
+    const float frameZoom = frameAim.zoom;
     // Rawr 17U fork: digital zoom (camera/DigitalZoom.h): the centre 1/zoom of whatever the screen would show.
     if (in.diagnosticMode == 0u && in.previewWidth >= 2 && in.previewHeight >= 2) {
         const float zoom = frameZoom;
@@ -1028,8 +1032,12 @@ RawDevelopRecordResult RawDevelopRecorder::record(const RawDevelopRecordInput& i
             }
             const uint32_t w = std::max(2u, uint32_t(float(base.width) / zoom) & ~1u);
             const uint32_t h = std::max(2u, uint32_t(float(base.height) / zoom) & ~1u);
-            base.x += ((base.width - w) / 2u) & ~1u;
-            base.y += ((base.height - h) / 2u) & ~1u;
+            const auto place = [](uint32_t at, uint32_t size, uint32_t window, float shift) {  // LensAim: towards the tele
+                const int32_t room = int32_t(size - window);
+                return at + (uint32_t(std::clamp(int32_t(room / 2) + int32_t(std::lround(shift)), 0, room)) & ~1u);
+            };
+            base.x = place(base.x, base.width, w, frameAim.x * float(in.previewWidth));
+            base.y = place(base.y, base.height, h, frameAim.y * float(in.previewHeight));
             base.width = w;
             base.height = h;
             previewCrop = base;
@@ -1095,7 +1103,8 @@ void RawDevelopRecorder::recordSceneExposure(VkCommandBuffer command, uint32_t f
                                              const std::array<float, 4>& wb,
                                              const std::array<float, 4>& spot, uint32_t weighting,
                                              const std::array<float, 4>& focus,
-                                             const std::array<float, 4>& sample, float inputScale) const {
+                                             const std::array<float, 4>& sample, float inputScale,
+                                             const std::array<float, 4>& window) const {
     // Luma row = AP1 luma . camera->AP1 (column-major), the same working
     // space the render applies its gain in. White is the WB ceiling.
     constexpr std::array<float, 3> ap1Luma{0.2722287168f, 0.6740817658f, 0.0536895174f};
@@ -1107,7 +1116,7 @@ void RawDevelopRecorder::recordSceneExposure(VkCommandBuffer command, uint32_t f
     float whiteLuma = 0.0f;
     for (size_t c = 0; c < 3; ++c) whiteLuma += lumaRow[c] * ceilings[c];
     monitor_.recordSceneExposure(command, frameSlot, view, width, height, lumaRow, 0.9f * whiteLuma, spot, weighting,
-                                 ceilings, focus, sample, inputScale);
+                                 ceilings, focus, sample, inputScale, window);
 }
 
 void RawDevelopRecorder::recordVideoScopes(VkCommandBuffer command, uint32_t slot, VkImageView view, VkImage image,

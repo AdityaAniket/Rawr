@@ -54,7 +54,15 @@ class CameraDeviceSession final {
         ANativeWindow* window = nullptr;
         std::optional<LevelOverride> staticLevels, captureStaticLevels;
         CameraControlState control;  // its initial controls (its own physical camera's limits)
+        // Rawr 17U fork, in-sensor zoom: [sharesReader] - it has no reader of its own, but runs in the one of the other
+        // lens of its physical camera. [readerBase]: the generation that reader was made with.
+        bool sharesReader = false;
+        uint64_t readerBase = 0;
     };
+    [[nodiscard]] uint64_t readerBase() const noexcept { return readerBase_; }
+    [[nodiscard]] ANativeWindow* rawWindow() const noexcept { return rawWindow_; }
+    // A sensor mode was asked for in this session (keysForLens names the normal ones since).
+    [[nodiscard]] bool sensorModesUsed() const noexcept { return sensorModesUsed_; }
     // The other lenses, before createSession (their readers already made). Cleared by release().
     void setGroupLenses(std::vector<GroupLens> lenses) { groupLenses_ = std::move(lenses); }
     bool grouped() const noexcept { return !groupLenses_.empty(); }
@@ -191,6 +199,7 @@ class CameraDeviceSession final {
     // value back. Kept across sessions (a photo session, a restart) until changed; applyOpticalZoomCode puts it on
     // the running repeating request (resubmit to send it). False when the lens has no such key.
     void setOpticalZoomCode(std::optional<double> code) { opticalZoomCode_ = code; }
+    [[nodiscard]] double opticalZoomCodeOf(const LensRoute& route) const;  // 3.2 (75 mm) where none is sent
     bool applyOpticalZoomCode(const Diagnostic& diag);
     // Rawr 17U fork: RAW video's monitor - a display surface (the app's SurfaceView) the camera's ISP fills while a RAW
     // recording runs, so the viewfinder needs no RAW development then. Configured with the next session (not owned);
@@ -205,6 +214,12 @@ class CameraDeviceSession final {
     std::vector<CameraKeySetting> keysForLens(const LensRoute& route) const;
     std::optional<double> opticalZoomCode_;
     std::vector<GroupLens> groupLenses_;
+    uint64_t readerBase_ = 0;       // the lens in use's reader, by the generation it was made with (camera 0 only)
+    bool sensorModesUsed_ = false;
+    void noteSensorMode(const LensRoute& route);
+    void resolveSharedReaders();
+    // Whether the lens in use or an earlier lens of the group already stands for [g]'s reader.
+    bool sharesEarlierReader(const GroupLens& g) const;
     std::optional<CameraControlState> activeLensControl_;  // the lens in use's initial controls, after a switch
     uint64_t sessionGeneration_ = 0;
     void releaseRequestOutputs(bool orphan) noexcept;

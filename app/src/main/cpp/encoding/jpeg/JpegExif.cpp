@@ -188,6 +188,18 @@ std::vector<unsigned char> buildExif(const JpegCaptureContext& c, std::uint32_t 
     std::vector<IfdEntry> exif;
     if (c.exposureTimeNs > 0)
         exif.push_back({0x829A, 5, 1, rationalData(static_cast<double>(c.exposureTimeNs) / 1.0e9, 1000000u)});
+    // Rawr 17U fork: made of many frames (metadata/SourceFrames.h). 3 = composite captured while shooting.
+    if (c.sourceFrames.present()) {
+        std::vector<unsigned char> frames = shortData(static_cast<std::uint16_t>(c.sourceFrames.taken));
+        const auto used = shortData(static_cast<std::uint16_t>(c.sourceFrames.used));
+        frames.insert(frames.end(), used.begin(), used.end());
+        exif.push_back({0xA460, 3, 1, shortData(3)});
+        exif.push_back({0xA461, 3, 2, frames});
+        if (auto times = metadata::sourceExposureTimes(c.sourceFrames); !times.empty()) {
+            const auto size = static_cast<std::uint32_t>(times.size());
+            exif.push_back({0xA462, 7, size, std::move(times)});
+        }
+    }
     if (c.aperture && validLensNumber(*c.aperture)) exif.push_back({0x829D, 5, 1, rationalData(*c.aperture, 10000u)});
     const auto apertureValue = c.apertureValue ? c.apertureValue : lensApertureValue(c.aperture);
     if (apertureValue) exif.push_back({0x9202, 5, 1, rationalData(*apertureValue)});

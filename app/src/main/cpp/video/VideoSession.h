@@ -127,7 +127,7 @@ class VideoSession final {
     // Rawr 17U fork: see VideoRecorder::setMeterFrame.
     void setMeterFrame(const VideoDemosaic::Frame* frame) noexcept { recorder_.setMeterFrame(frame); }
     // Rawr 17U fork (Dec 23, audit 10): see VideoRecorder::setFrameZoom.
-    void setFrameZoom(float zoom) noexcept { recorder_.setFrameZoom(zoom); }
+    void setFrameZoom(rawrcam::camera::LensAim aim) noexcept { recorder_.setFrameZoom(aim); }
     bool meteredLive() const noexcept { return recorder_.meteredLive(); }
     // Padded raw edges of the active lens (image.cropEdges). Set under the
     // transition mutex when the camera is configured; recordings and the

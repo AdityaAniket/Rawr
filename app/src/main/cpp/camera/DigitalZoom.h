@@ -273,6 +273,13 @@ inline float currentDigitalZoom() {
     const float z = float(std::exp2(e.value));
     return z > 1.001f ? std::min(z, kDigitalZoomMax) : 1.0f;
 }
+// The zoom asked of a lens, drawn or not (from Steve's patch v71, for LensHandover.h).
+inline float digitalZoomAsked(const std::string& lens) {
+    auto& t = lensZoomTable();
+    std::lock_guard<std::mutex> guard(t.mutex);
+    const auto* z = findLensZoomLocked(t, lens);
+    return z ? z->target : 1.0f;
+}
 // The zoom for a frame of `lens` (its context's lensId); the one zoom when per-lens is off or the frame names no lens.
 inline float frameDigitalZoom(const std::string& lens, ZoomReader reader) {
     return zoomPerLens() && !lens.empty() ? digitalZoomForLens(lens, reader) : currentDigitalZoom();

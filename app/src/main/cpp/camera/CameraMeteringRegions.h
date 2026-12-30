@@ -16,6 +16,8 @@ using CameraMeteringRegion = std::array<int32_t, 5>;  // left, top, right, botto
 // Distortion correction is OFF: requests use the pre-correction array when
 // advertised, otherwise the ordinary active array. Geometry stays native.
 std::optional<CameraMeteringRegion> tapFocusRegion(const metadata::SensorGeometry& geometry, SensorPoint point);
+// Rawr 17U fork: the middle sixth, where the app looks for the in-sensor zooms' focus without a tap (IszFocusSearch.h).
+std::optional<CameraMeteringRegion> centreFocusRegion(const metadata::SensorGeometry& geometry);
 std::optional<CameraMeteringRegion> faceFocusRegion(const metadata::SensorGeometry& geometry,
                                                     const FaceDetection& face);
 // A region back in the normalized coordinates its point/face came in

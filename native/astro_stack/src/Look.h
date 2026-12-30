@@ -234,13 +234,98 @@ inline SkyShape fitSkyShape(const std::vector<double>& us, const std::vector<dou
     out.valid = true;
     return out;
 }
+// Rawr 17U fork (Paulo, Dec 27, 23:39, a beach with lamps): the sky's level taken off left what the curve misses (up to a
+// tenth of a sky 10 times brighter than the dark one asked for), so the dark sky came out yellow at the top and blue at the
+// horizon; and the sky's blue taken off the ground turned the sand yellow and the hut red. Now the sky is divided by its own
+// level (the curve, corrected by what each part of the sky really shows), so a miss stays as small as it is, and
+// what stands out of it (stars, the moon, a lit cloud) is added back with its own light and colour. The ground goes
+// down by one factor for the three colours: it keeps its own.
+constexpr double kSkyWithin = 0.25;   // a box is sky when every colour is this near the curve
+constexpr double kSkyColours = 0.12;  // and the colours are off it by the same share, within this
+constexpr double kStandsOut = 0.12;   // above the sky's level by this share: something in front of it, not the sky
+constexpr double kStarLift = 3.5;     // the stars' own light: ASTRO renders 1.3 EV darker, and they are to stand out
+inline void evenNight(std::vector<std::uint16_t>& cfa, std::uint32_t W, std::uint32_t H, const float black[4],
+                      const std::vector<float> box[4], std::uint32_t bw, std::uint32_t bh, const std::vector<float>& isSky,
+                      const double target[4], const double lo[4], const GainGrid& gain, const GainGrid& falloff,
+                      const SkyShape& shape) {
+    const std::uint32_t W2 = W / 2, H2 = H / 2;
+    const std::size_t nb = std::size_t(bw) * bh;
+    // The sky's level per colour, box by box: the curve times the share the box is off it, from the sky boxes around.
+    std::vector<float> sky[4];
+    for (int p = 0; p < 4; ++p) {
+        std::vector<float> fit(nb), off(nb, 0.0f), on(nb, 0.0f);
+        for (std::uint32_t by = 0; by < bh; ++by)
+            for (std::uint32_t bx = 0; bx < bw; ++bx) {
+                const std::size_t k = std::size_t(by) * bw + bx;
+                const double cx = (bx + 0.5) * double(W) / bw, cy = (by + 0.5) * double(H) / bh;
+                fit[k] = float(std::max(1.0, shape.at(p, (bx + 0.5) / bw * 2.0 - 1.0, (by + 0.5) / bh * 2.0 - 1.0) *
+                                                 double(falloff.at(p, cx, cy)) * gain.at(p, cx + (p & 1), cy + (p >> 1))));
+                const double share = box[p][k] / fit[k];
+                if (isSky[k] > 0.5f && std::fabs(share - 1.0) < kSkyWithin) off[k] = float(share), on[k] = 1.0f;
+            }
+        sky[p].resize(nb);
+        for (int by = 0; by < int(bh); ++by)
+            for (int bx = 0; bx < int(bw); ++bx) {
+                double sum = 0.3, weight = 0.3;  // no sky around: the curve alone
+                for (int y = std::max(0, by - 2); y <= std::min(int(bh) - 1, by + 2); ++y)
+                    for (int x = std::max(0, bx - 2); x <= std::min(int(bw) - 1, bx + 2); ++x) {
+                        const double near = std::exp(-0.5 * double((x - bx) * (x - bx) + (y - by) * (y - by)));
+                        const std::size_t k = std::size_t(y) * bw + std::size_t(x);
+                        sum += near * off[k], weight += near * on[k];
+                    }
+                const std::size_t k = std::size_t(by) * bw + std::size_t(bx);
+                sky[p][k] = float(fit[k] * sum / weight);
+            }
+    }
+    std::uint32_t fw, fh;
+    std::vector<float> fine[4];
+    blockMedians(cfa, W, H, black, 8, fw, fh, fine, false);
+    const double groundLevel = 0.25 * (lo[0] + lo[1] + lo[2] + lo[3]);
+    const double groundTarget = 0.25 * (target[0] + target[1] + target[2] + target[3]);
+    const double groundKeep = groundTarget / groundLevel;
+    for (std::uint32_t qy = 0; qy < H2; ++qy)
+        for (std::uint32_t qx = 0; qx < W2; ++qx) {
+            double v[4], s[4], g[4], sumV = 0, sumS = 0;
+            const double cx = 2.0 * qx + 1.0, cy = 2.0 * qy + 1.0;
+            for (int p = 0; p < 4; ++p) {
+                const std::uint32_t x = 2 * qx + std::uint32_t(p & 1), y = 2 * qy + std::uint32_t(p >> 1);
+                g[p] = gain.empty() ? 1.0 : double(gain.at(p, x, y));
+                v[p] = (double(cfa[std::size_t(y) * W + x]) - double(black[p])) * g[p];
+                s[p] = std::max(1.0, double(gridAt(sky[p], bw, bh, double(W) / bw, double(H) / bh, cx, cy)));
+                sumV += v[p], sumS += s[p];
+            }
+            const double w = gridAt(isSky, bw, bh, double(W) / bw, double(H) / bh, cx, cy);
+            const double level = 0.25 * sumV, r = sumV / sumS;
+            // Ground: up to the darkest sky's level it goes down with the sky; above it, its own light.
+            const double over = level - groundLevel;
+            const double soft = 0.35 * groundLevel;
+            const double lit = over > 8 * soft ? over : soft * std::log1p(std::exp(over / soft));
+            const double ground = level > 1.0 ? std::min(1.0, groundKeep + (1.0 - groundKeep) * lit / level) : groundKeep;
+            const double stands = std::max(0.0, r - 1.0 - kStandsOut);
+            double around = 0;
+            for (int p = 0; p < 4; ++p) around += double(gridAt(fine[p], fw, fh, double(W2) / fw, double(H2) / fh, qx + 0.5, qy + 0.5)) * g[p];
+            // Only what is smaller than a block of 8 is a star: the clouds keep their light.
+            const double point = stands > 0 ? std::clamp((r - std::max(1.0, around / sumS)) / (r - 1.0), 0.0, 1.0) : 0.0;
+            const double lift = 1.0 + (kStarLift - 1.0) * point * std::min(1.0, 2.0 * stands);
+            const double share = stands > 0 ? lift * stands / r : 0.0;
+            for (int p = 0; p < 4; ++p) {
+                // What stands out comes back in its own colour: a cloud less the sky's blue turned green and yellow.
+                const double held = std::clamp(v[p] / s[p], 0.0, 1.0 + 2 * kStandsOut);
+                const double out = w * (target[p] * held + share * std::max(0.0, v[p])) + (1.0 - w) * v[p] * ground;
+                const std::uint32_t x = 2 * qx + std::uint32_t(p & 1), y = 2 * qy + std::uint32_t(p >> 1);
+                cfa[std::size_t(y) * W + x] =
+                    std::uint16_t(std::clamp(std::lround(out / g[p] + double(black[p])), 0L, 65535L));
+            }
+        }
+}
 // Dec 10: `color` (0..1) how much of the sky's own colour stays: 1 = its hue kept (as on Dec 9), 0 = neutral grey
 // after white balance (wb: the JPEG's gains per 2x2 position, green = 1); the default 0.3 follows the user's own
 // StopBath edit (sky mostly desaturated). Default level 0.1 (user's pick from 15 / 10 / 7 % on the 22:58 stack).
 inline DarkenReport skyDarken(std::vector<std::uint16_t>& cfa, std::uint32_t W, std::uint32_t H, const float black[4],
                               const std::vector<float>& stackMask, float level,
                               const std::vector<std::pair<float, float>>& skyStarsPlane, const float wb[4] = nullptr,
-                              float color = 1.0f, const GainGrid& gain = GainGrid{}, const GainGrid& falloff = GainGrid{}) {
+                              float color = 1.0f, const GainGrid& gain = GainGrid{}, const GainGrid& falloff = GainGrid{},
+                              float ceiling = 0.0f) {
     DarkenReport rep;
     const std::uint32_t W2 = W / 2, H2 = H / 2;
     constexpr std::uint32_t kBox = 32;
@@ -298,7 +383,11 @@ inline DarkenReport skyDarken(std::vector<std::uint16_t>& cfa, std::uint32_t W, 
     }
     rep.levelGreen = float(0.5 * (lo[1] + lo[2]));  // (approximate: the two middle positions are green on RGGB/BGGR)
     if (rep.levelGreen <= 1.0f) return rep;
-    const double keep = std::clamp(double(level), 0.02, 1.0);
+    // Rawr 17U fork (Dec 27): the even night (a ceiling, codes above black) brings the sky to one level, as dark whatever the
+    // exposure and the moon, with half of its own colour.
+    const bool evenSky = ceiling > 0 && shape.valid;
+    const double wanted = evenSky ? std::min(0.9, double(ceiling) / rep.levelGreen) : double(level);
+    const double keep = std::clamp(wanted, 0.02, 1.0);
     // Target per colour: `color` of its own level plus the rest of a neutral level (white balanced: the two greens'
     // level, the positions whose gain is nearest 1), all times keep.
     double target[4];
@@ -309,26 +398,29 @@ inline DarkenReport skyDarken(std::vector<std::uint16_t>& cfa, std::uint32_t W, 
         int order[4] = {0, 1, 2, 3};
         std::sort(order, order + 4, [&](int a, int b) { return std::fabs(g[a] - 1) < std::fabs(g[b] - 1); });
         const double neutral = 0.5 * (lo[order[0]] * g[order[0]] + lo[order[1]] * g[order[1]]);
-        const double c = wb ? std::clamp(double(color), 0.0, 1.0) : 1.0;
+        const double c = wb ? std::clamp(evenSky ? 0.5 : double(color), 0.0, 1.0) : 1.0;
         for (int p = 0; p < 4; ++p) target[p] = keep * (c * lo[p] + (1 - c) * neutral / g[p]);
     }
-    rep.flattened = shape.valid;
+    rep.flattened = evenSky;
     // The shape is the sky's (Dec 27): where the sky is 3 times brighter at the horizon, its level there would take the sea
     // and the trees below down to black. The ground gets no more than 1.4 times the darkest sky's level. Boxes count as sky
     // when they stand on the shape in every colour; grown by two boxes and smoothed over about five, so a treeline has
     // the sky's level right up to its edge and the change below it has no line.
     std::vector<float> isSky;
-    if (shape.valid) {
+    if (evenSky) {
         isSky.assign(nb, 0.0f);
         for (std::uint32_t by = 0; by < bh; ++by)
             for (std::uint32_t bx = 0; bx < bw; ++bx) {
                 const double cx = (bx + 0.5) * double(W) / bw, cy = (by + 0.5) * double(H) / bh;
-                bool on = true;
-                for (int p = 0; p < 4 && on; ++p) {
+                double least = 1e9, most = 0;
+                for (int p = 0; p < 4; ++p) {
                     const double sky = shape.at(p, (bx + 0.5) / bw * 2.0 - 1.0, (by + 0.5) / bh * 2.0 - 1.0) *
                                        falloff.at(p, cx, cy) * gain.at(p, cx + (p & 1), cy + (p >> 1));
-                    on = std::fabs(double(box[p][std::size_t(by) * bw + bx]) / std::max(sky, 1e-3) - 1.0) < 0.15;
+                    const double part = double(box[p][std::size_t(by) * bw + bx]) / std::max(sky, 1e-3);
+                    least = std::min(least, part), most = std::max(most, part);
                 }
+                // A cloud is off the curve by its colour too: the sky's glow keeps the sky's.
+                const bool on = least > 1.0 - kSkyWithin && most < 1.0 + kSkyWithin && most - least < kSkyColours * most;
                 isSky[std::size_t(by) * bw + bx] = on ? 1.0f : 0.0f;
             }
         const auto window = [&](int radius, auto&& combine) {
@@ -351,23 +443,17 @@ inline DarkenReport skyDarken(std::vector<std::uint16_t>& cfa, std::uint32_t W, 
         window(1, mean);
         window(1, mean);
     }
+    if (evenSky) {
+        evenNight(cfa, W, H, black, box, bw, bh, isSky, target, lo, gain, falloff, shape);
+        rep.applied = true;
+        return rep;
+    }
     for (std::uint32_t y = 0; y < H; ++y)
         for (std::uint32_t x = 0; x < W; ++x) {
             const int p = int((y & 1u) * 2 + (x & 1u));
             const std::size_t q = std::size_t(y) * W + x;
             const double g = gain.empty() ? 1.0 : double(gain.at(p, x, y));
-            double level = lo[p];
-            if (shape.valid) {
-                const double w = gridAt(isSky, bw, bh, double(W) / bw, double(H) / bh, x, y);
-                const double sky = shape.at(p, (x + 0.5) / W * 2.0 - 1.0, (y + 0.5) / H * 2.0 - 1.0) *
-                                   double(falloff.at(p, x, y)) * g;
-                // Off the sky the shape still holds while it is near the darkest sky (an even night: a cloud must not
-                // stand in a lighter patch); only a much brighter one stops short.
-                const double off = std::min(sky, 1.4 * lo[p]);
-                level = off + w * (sky - off);
-            }
-            // The darkened sky is even too: the target is the darkest sky's, whatever the level under it.
-            const double t = target[p], off = level - t;
+            const double t = target[p], off = lo[p] - t;
             if (t <= 0.0) continue;
             const double v = (double(cfa[q]) - double(black[p])) * g - off;
             const double outv = v > t ? v : t * std::exp(std::max(-50.0, (v - t) / t));

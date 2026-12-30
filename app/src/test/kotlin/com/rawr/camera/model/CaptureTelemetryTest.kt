@@ -18,4 +18,16 @@ class CaptureTelemetryTest {
         assertEquals(applied, state.controlProjection().exposureApplied)
         assertEquals(applied, state.monitorProjection().exposureApplied)
     }
+
+    @Test fun theLineShowsTheEvOfItsButtonNotTheCamerasZero() {
+        val base = CaptureUiState(CaptureFixtures.baseline(),
+            exposureApplied = ExposureAppliedState(null, null, AppliedExposureReadout("+0.0")))
+        base.capabilities.ev.candidates.forEach { ev ->
+            val state = base.copy(exposureControl = base.exposureControl.copy(mode = ExposureMode.Auto, requestedEvId = ev.id))
+            assertEquals(ev.displayLabel, state.monitorProjection().evOrMeterLabel)
+        }
+        val manual = base.copy(exposureControl = base.exposureControl.copy(mode = ExposureMode.Manual))
+        assertEquals("+0.0", manual.monitorProjection().evOrMeterLabel)
+        assertEquals("—", manual.copy(exposureApplied = ExposureAppliedState(null, null, null)).monitorProjection().evOrMeterLabel)
+    }
 }

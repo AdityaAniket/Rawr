@@ -98,6 +98,16 @@ void fillDngExif(TinyDngWriteParams& p, const rawrcam::imaging::RawSnapshot& fra
             }
         }
     }
+    // Rawr 17U fork: made of many frames (ASTRO, STAR TRAILS). 3 = composite captured while shooting.
+    if (const auto& source = frame.metadata.sourceFrames; source.present()) {
+        ex.composite_image = 3;
+        ex.has_composite_image = 1;
+        ex.composite_count[0] = static_cast<uint16_t>(source.taken);
+        ex.composite_count[1] = static_cast<uint16_t>(source.used);
+        p.compositeTimes = metadata::sourceExposureTimes(source);
+        ex.composite_times = p.compositeTimes.empty() ? nullptr : p.compositeTimes.data();
+        ex.composite_times_size = static_cast<uint32_t>(p.compositeTimes.size());
+    }
     if (frame.metadata.sensitivity > 0 && frame.metadata.sensitivity <= 65534) {
         ex.iso = frame.metadata.sensitivity;
         ex.has_iso = 1;

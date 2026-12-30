@@ -34,6 +34,8 @@ class NativeCaptureScreenController(
     private val onTapFocusEnded: () -> Unit = {},
     /** Native kept the tap past its dwell (continuous AF follows it until it is released). */
     private val onTapFocusKept: () -> Unit = {},
+    /** Rawr 17U fork: the 2x in-sensor zoom holds its focus until the framing changes. */
+    private val onFocusHeld: () -> Unit = {},
     /** Rawr 17U fork: the last lens of each mode (Photo, Video), restored when the mode changes. */
     private val modeLens: (CaptureMode) -> String? = { null },
     private val rememberModeLens: (CaptureMode, String) -> Unit = { _, _ -> },
@@ -166,7 +168,9 @@ class NativeCaptureScreenController(
                 }
                 // Rawr 17U fork: each mode keeps its own lens (Paulo: 1x DCG in Photo went with him to Video).
                 if (action is SetCaptureMode && before.captureMode != state.value.captureMode) {
-                    if (before.selectedLensId.isNotEmpty()) rememberModeLens(before.captureMode, before.selectedLensId)
+                    val zoomed = com.rawr.camera.model.VideoZoomButtons.shown(before)
+                    if (before.selectedLensId.isNotEmpty()) rememberModeLens(before.captureMode, zoomed ?: before.selectedLensId)
+                    if (zoomed != null) com.rawr.camera.settings.model.DigitalZoomSettings.set(before.selectedLensId, 1f)
                     val target = modeLens(state.value.captureMode)
                     if (target != null && target != state.value.selectedLensId) selectLens(target)
                 }
@@ -518,7 +522,13 @@ class NativeCaptureScreenController(
     @Volatile private var pendingLensId: String? = null
     private var pendingLensJob: kotlinx.coroutines.Job? = null
 
-    private fun selectLens(lensId: String) {
+    private fun selectLens(asked: String) {
+        // Rawr 17U fork: in video the 2x and 8.6x can be digital zoom on the 1x and the tele (VideoZoomButtons.kt).
+        val pick = com.rawr.camera.model.VideoZoomButtons.pick(asked, state.value, videoLocked())
+        if (pick.refused) com.rawr.camera.model.VideoZoomButtons.refused?.invoke()
+        pick.zoom?.let { (lens, zoom) -> com.rawr.camera.settings.model.DigitalZoomSettings.set(lens, zoom) }
+        pick.teleMm?.let { if (it != state.value.teleZoomMm) dispatch(SetTeleZoomMm(it)) }
+        val lensId = pick.lens ?: return
         if (state.value.bracketHoldActive) {
             pendingLensId = lensId
             if (pendingLensJob?.isActive != true) {
@@ -864,7 +874,7 @@ class NativeCaptureScreenController(
                     // camera for another long one.
                     coordinator.setExposureMode(ExposureMode.Auto.ordinal)
                     delay(300L)
-                    com.rawr.camera.storage.CaptureFileNames.setNextStillSuffix("_TRAILS")
+                    com.rawr.camera.storage.CaptureFileNames.setNextStillSuffix("_TRAILS${status[0]}")  // the frames in it
                     enqueueStillCapture(token)
                     delay(1_500L)
                 }
@@ -1189,6 +1199,7 @@ class NativeCaptureScreenController(
         // stops the framing watcher too. Snapshots predating the latest gesture are ignored.
         if (snapshot.focusRequestId >= focusRequestIds.get()) {
             if (snapshot.tapKept) onTapFocusKept()
+            else if (snapshot.focusHeld) onFocusHeld()
             else if (!snapshot.tapAfActive) onTapFocusEnded()
         }
         selfTimer.reconcile()

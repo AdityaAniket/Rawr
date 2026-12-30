@@ -210,7 +210,7 @@ private fun EditHintCard() {
             Text(tr("ARRANGE THE SCREEN"), color = Color(0xFFA6A6A6), fontSize = 10.sp, letterSpacing = 1.2.sp)
             listOf(
                 "Tap a key" to "move it between the row above the picture and Fn",
-                "Hold and drag" to "change its place in its row",
+                "Hold and drag" to "put it in another place, also in the other option row",
                 "−  /  +" to "hide it / show it again (options, values, lenses)",
                 "RESET" to "this mode as it came",
                 "DONE" to "finish; Photo, Video and NIGHT each keep their own"

@@ -79,8 +79,8 @@ internal fun DisplayControlsSettings(state: SettingsUiState, dispatch: SettingsD
             SettingsSwitchRow(
                 title = "Eye button shows/hides these",
                 checked = state.values.vfEyeControls,
-                supportingText = forkOnly("Adds a VF tab to the viewfinder top sheet (eye button or swipe down from the top) to toggle them while shooting."),
-                enabled = !original,
+                supportingText = forkOnly("Classic: adds a VF tab to the viewfinder top sheet (eye button or swipe down from the top) to toggle them while shooting. Studio and Minimal have them only here."),
+                enabled = !original && !com.rawr.camera.ui.DockLayout.on,
                 testTag = SettingsTestTags.row("DisplayControls", "vf_eye_controls")
             ) { dispatch.invoke(SetEyeControlsViewfinder(it)) }
             SettingDivider()
@@ -209,6 +209,16 @@ internal fun DisplayControlsSettings(state: SettingsUiState, dispatch: SettingsD
             SettingDivider()
             // Only the 17 Ultra has the tele whose optics move.
             if (com.rawr.camera.model.DeviceSupport.isXiaomi17Ultra) {
+                val iszButtons by com.rawr.camera.settings.model.DigitalZoomSettings.videoIszButtons.collectAsState()
+                val videoIsz by com.rawr.camera.settings.model.DigitalZoomSettings.videoIsz.collectAsState()
+                SettingsSwitchRow(
+                    title = "ISZ by itself in video",
+                    checked = videoIsz,
+                    enabled = pinchZoom && pinchRecording && iszButtons && !original,
+                    supportingText = forkOnly("With Pinch while recording: a zoom that rests at 2x, or at 8.6x on the tele, goes on in the sensor's own zoom, for more detail. The picture stops for up to 0.2 s at each switch. Seamless, up to 30 fps, not in the dark"),
+                    testTag = SettingsTestTags.row("DisplayControls", "video_isz")
+                ) { com.rawr.camera.settings.model.DigitalZoomSettings.setVideoIsz(it) }
+                SettingDivider()
                 // Rawr 17U fork: the tele optical zoom control's look (bar above the exposure row, or a vertical
                 // wheel / dial / rocker on the viewfinder's edge, ported from the Telezoom module).
                 val teleStyle = com.rawr.camera.model.TeleZoomStyle.fromId(state.values.teleZoomStyle)

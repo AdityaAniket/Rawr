@@ -166,6 +166,52 @@ static void roundTrip(const std::optional<tinydng_gps>& gps,
 }
 
 int main() {
+    // ASTRO / STAR TRAILS: the composite image fields, the same in the JPEG and the DNG.
+    {
+        rawrcam::metadata::SourceFrames source{120, 118, 10'000'000'000, 1'415'000'000'000};
+        rawrcam::encoding::jpeg::JpegCaptureContext c;
+        c.exposureTimeNs = source.frameNs;
+        c.sourceFrames = source;
+        const auto data = rawrcam::encoding::jpeg::buildExif(c, 2, 2);
+        const auto fields = ifdFields(data.data() + 6, data.size() - 6, 0x8769);
+        assert((fields.at(0xA460) == std::vector<uint8_t>{3, 1, 3, 0}));
+        assert((fields.at(0xA461) == std::vector<uint8_t>{3, 2, 120, 0, 118, 0}));
+        const auto& times = fields.at(0xA462);
+        assert(times.size() == 2 + 7 * 8 + 4 + 120 * 8);
+        const auto u32 = [&](size_t at) { return uint32_t(times[2 + at]) | uint32_t(times[3 + at]) << 8 | uint32_t(times[4 + at]) << 16 | uint32_t(times[5 + at]) << 24; };
+        assert(u32(0) == 1'415'000 && u32(4) == 1000 && u32(8) == 1'200'000 && u32(16) == 1'180'000 && u32(24) == 10'000);
+        assert(times[2 + 56] == 1 && times[2 + 58] == 120 && u32(60) == 10'000 && u32(60 + 119 * 8) == 10'000);
+        tinydng_error error{};
+        auto* context = tinydng_context_create(nullptr, &error);
+        const auto bytesOfTimes = rawrcam::metadata::sourceExposureTimes(source);
+        tinydng_exif exif{};
+        exif.composite_image = 3;
+        exif.has_composite_image = 1;
+        exif.composite_count[0] = 120;
+        exif.composite_count[1] = 118;
+        exif.composite_times = bytesOfTimes.data();
+        exif.composite_times_size = uint32_t(bytesOfTimes.size());
+        uint16_t pixels[4] = {1, 2, 3, 4};
+        tinydng_write_image image{};
+        image.width = image.height = 2;
+        image.bits_per_sample = 16;
+        image.samples_per_pixel = 1;
+        image.data = reinterpret_cast<const uint8_t*>(pixels);
+        image.data_size = sizeof(pixels);
+        image.exif = &exif;
+        tinydng_write_options options{};
+        options.as_dng = 1;
+        uint8_t* bytes = nullptr;
+        size_t size = 0;
+        assert(tinydng_write_memory(context, &image, &options, &bytes, &size, &error) == TINYDNG_OK);
+        const auto dng = ifdFields(bytes, size, 0x8769);
+        for (uint16_t tag : {0xA460, 0xA461, 0xA462}) assert(dng.at(tag) == fields.at(tag));
+        c.sourceFrames = {};
+        const auto plain = rawrcam::encoding::jpeg::buildExif(c, 2, 2);
+        assert(!ifdFields(plain.data() + 6, plain.size() - 6, 0x8769).count(0xA460));
+        assert(rawrcam::metadata::sourceExposureTimes({2000, 2000, 10'000'000'000, 0}).empty());
+        assert(rawrcam::metadata::frameTimeText(15.0) == "15 s" && rawrcam::metadata::frameTimeText(0.5) == "1/2 s");
+    }
     using namespace rawrcam::metadata;
     roundTrip(std::nullopt);
     auto zero = makeGps(0, 0, 0.0, std::nullopt, 0, 1);

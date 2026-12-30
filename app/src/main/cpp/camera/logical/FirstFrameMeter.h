@@ -24,10 +24,15 @@ struct FirstFrameInput {
     size_t rowBytes = 0;
     uint32_t width = 0, height = 0;
     uint32_t cfa = 0;                 // 0 RGGB, 1 GRBG, 2 GBRG, 3 BGGR
+    uint32_t cfaBlock = 1;            // side of the same-colour blocks: 2 on the in-sensor zoom lenses
     std::array<float, 4> black{};     // R, Gr, Gb, B
     float white = 0.0f;
     std::array<float, 4> wb{};        // R, Gr, Gb, B
     std::array<float, 3> lumaRow{};   // camera RGB (after wb) -> luma
+    // Rawr 17U fork (Dec 28): while recording the GPU's meter reads the picture before the white balance (VideoFastPath's meter image,
+    // the full path's demosaic), against the same ceilings. Read after it here, each new lens counted 0.3 to 0.5 EV brighter and came
+    // on that much too dark (Paulo's beach recording, Dec 28).
+    bool beforeWb = false;
     const float* shading = nullptr;   // 4 gains (R, Gr, Gb, B) a point, row by row; none = 1
     uint32_t shadingWidth = 0, shadingHeight = 0;
     std::array<float, 4> area{0.0f, 0.0f, 1.0f, 1.0f};  // the part of the frame shown (the recording's crop)
@@ -44,6 +49,8 @@ inline FirstFrameStats meterFirstFrame(const FirstFrameInput& in, uint32_t colum
     namespace is = image_scopes;
     FirstFrameStats out;
     if (!in.base || in.width < 64 || in.height < 64 || in.rowBytes < size_t(in.width) * 2u) return out;
+    // Rawr 17U fork (Dec 28): read as plain Bayer, a 2x2 block gave one colour as all four, and the 1x ISZ came on too bright.
+    const uint32_t block = std::clamp(in.cfaBlock, 1u, 4u), cell = 2u * block;
     static constexpr uint8_t kSite[4][4] = {{0, 1, 2, 3}, {1, 0, 3, 2}, {2, 3, 0, 1}, {3, 2, 1, 0}};
     const auto& site = kSite[in.cfa & 3u];
     const std::array<float, 3> ceiling{in.wb[0], 0.5f * (in.wb[1] + in.wb[2]), in.wb[3]};
@@ -65,13 +72,13 @@ inline FirstFrameStats meterFirstFrame(const FirstFrameInput& in, uint32_t colum
     const bool shaded = in.shading && in.shadingWidth > 1 && in.shadingHeight > 1;
     for (uint32_t j = 0; j < rows; ++j) {
         const float v = (float(j) + 0.5f) / float(rows), fy = in.area[1] + v * areaH;
-        const uint32_t y = std::min(uint32_t(fy * float(in.height)), in.height - 2u) & ~1u;
+        const uint32_t y = std::min(uint32_t(fy * float(in.height)), in.height - cell) / cell * cell;
         const auto* row0 = reinterpret_cast<const uint16_t*>(in.base + size_t(y) * in.rowBytes);
-        const auto* row1 = reinterpret_cast<const uint16_t*>(in.base + size_t(y + 1u) * in.rowBytes);
+        const auto* row1 = reinterpret_cast<const uint16_t*>(in.base + size_t(y + block) * in.rowBytes);
         for (uint32_t i = 0; i < columns; ++i) {
             const float u = (float(i) + 0.5f) / float(columns), fx = in.area[0] + u * areaW;
-            const uint32_t x = std::min(uint32_t(fx * float(in.width)), in.width - 2u) & ~1u;
-            const uint16_t raw[4] = {row0[x], row0[x + 1u], row1[x], row1[x + 1u]};
+            const uint32_t x = std::min(uint32_t(fx * float(in.width)), in.width - cell) / cell * cell;
+            const uint16_t raw[4] = {row0[x], row0[x + block], row1[x], row1[x + block]};
             const float* gains = nullptr;
             if (shaded) {
                 const auto sx = uint32_t(std::lround(fx * float(in.shadingWidth - 1u)));
@@ -83,7 +90,7 @@ inline FirstFrameStats meterFirstFrame(const FirstFrameInput& in, uint32_t colum
             for (uint32_t s = 0; s < 4; ++s) {
                 const uint32_t c = site[s];
                 const float range = std::max(1.0f, in.white - in.black[c]);
-                ch[c] = std::clamp((float(raw[s]) - in.black[c]) / range, 0.0f, 1.0f) * in.wb[c] * (gains ? gains[c] : 1.0f);
+                ch[c] = std::clamp((float(raw[s]) - in.black[c]) / range, 0.0f, 1.0f) * (in.beforeWb ? 1.0f : in.wb[c]) * (gains ? gains[c] : 1.0f);
             }
             const float rgb[3] = {ch[0], 0.5f * (ch[1] + ch[2]), ch[3]};
             float luma = 0.0f, peak = 0.0f;

@@ -33,7 +33,7 @@ object TeleOpticalZoom {
     private val codeCache = java.util.concurrent.ConcurrentHashMap<String, Double>()
 
     /** The lens can move the tele's optics (the 4.3x lenses of the 17 Ultra profile). */
-    fun supports(lens: LensCapability?): Boolean = lensCode(lens) != null
+    fun supports(lens: LensCapability?): Boolean = lensCode(lens) != null && !FixedIsz.isOne(lens?.id)
 
     fun label(mm: Int): String = "${mm}mm"
 
@@ -49,9 +49,9 @@ object TeleOpticalZoom {
      * the twin at 75 mm, so the lens bar shows one tele button. Null for every other lens.
      */
     fun twinOf(lens: LensCapability, lenses: List<LensCapability>): LensCapability? {
-        if (supports(lens) || lens.group.isBlank()) return null
+        if (lensCode(lens) != null || lens.group.isBlank()) return null
         return lenses.firstOrNull { other ->
-            supports(other) && baseGroup(other) == lens.group && mode(other) == mode(lens)
+            lensCode(other) != null && baseGroup(other) == lens.group && mode(other) == mode(lens)
         }
     }
 
@@ -71,7 +71,7 @@ object TeleOpticalZoom {
         val prefix = legacyPrefixes.firstOrNull { id.startsWith(it) } ?: return null
         val mode = id.removePrefix(prefix)
         return listOf("Tele $mode", "4.3x $mode").firstNotNullOfOrNull { candidate ->
-            lenses.firstOrNull { it.id == candidate && it.id != id && supports(it) }?.id
+            lenses.firstOrNull { it.id == candidate && it.id != id && lensCode(it) != null }?.id
         }
     }
 
@@ -105,7 +105,7 @@ object TeleOpticalZoom {
      * name holds no zoom (the front lenses).
      */
     fun zoomBase(lens: LensCapability, mm: Int): Double? =
-        if (supports(lens)) mm / 23.4
+        FixedIsz.zoom(lens.id) ?: if (supports(lens)) mm / 23.4 * (if (FixedIsz.isMoving(lens.id)) 2 else 1)
         else (lens.id.substringBefore(' ').removeSuffix("x").toDoubleOrNull()
             ?: lens.displayName.trim().substringBefore(' ').removeSuffix("x").toDoubleOrNull())?.takeIf { it > 0.0 }
 
@@ -119,5 +119,6 @@ object TeleOpticalZoom {
     /** "4.3x DCG" shown as "3.6x DCG" at 85 mm on a lens that moves the optics. */
     fun displayName(lens: LensCapability, mm: Int): String =
         if (!supports(lens)) lens.displayName
+        else if (FixedIsz.isMoving(lens.id)) "%.1fx ISZ".format(java.util.Locale.ROOT, 2 * (zoomLabel(mm).removeSuffix("x").toDouble()))
         else (zoomLabel(mm) + " " + mode(lens)).trim()
 }

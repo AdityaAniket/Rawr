@@ -39,7 +39,7 @@ class GalleryMediaStore(private val context: Context) {
             android.util.Log.i("RawrGallery", "GALLERY_QUERY rows=${all.size} first=${all.firstOrNull()?.second} kept=${rows.map { it.second }}")
             val first = rows.firstOrNull() ?: return@use null
             // The capture's JPEG when it has one: a merged shot's is "…_372_MF17.jpg" beside "…_372.dng".
-            val base = first.second.substringBeforeLast('.').replace(Regex("_MF\\d+$"), "")
+            val base = first.second.substringBeforeLast('.').replace(Regex("_(MF|ASTRO)\\d+$"), "")
             (rows.firstOrNull { it.second.endsWith(".jpg", true) && it.second.startsWith(base) } ?: first)
         } ?: return rememberedJpeg()
         android.util.Log.i("RawrGallery", "GALLERY_LATEST id=${newest.first} name=${newest.second}")

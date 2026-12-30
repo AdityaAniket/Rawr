@@ -15,6 +15,7 @@
 
 #include <chrono>
 
+#include "imaging/FocusDetail.h"
 #include "imaging/LoficGrab.h"
 #include "imaging/RawPixelSource.h"
 #include "video/RawVideoWriter.h"
@@ -215,6 +216,18 @@ void RawFrameIngress::drainLocked(AImageReader* reader) {
             offerLoficLong(image, ahb, fenceFd, timestamp);
         } else if (LoficGrab::instance().active()) {
             sampleLoficPreview(image, ahb, fenceFd, timestamp);
+        }
+        // Rawr 17U fork (from Steve's patch, v57): the detail in the area whose focus the app looks for. RAW16 frames only.
+        if (tapped && FocusGauge::instance().wanted()) {
+            int32_t imageFormat = 0, width = 0, height = 0, stride = 0, step = 0;
+            if (AImage_getFormat(image, &imageFormat) == AMEDIA_OK && imageFormat == AIMAGE_FORMAT_RAW16 &&
+                AImage_getWidth(image, &width) == AMEDIA_OK && AImage_getHeight(image, &height) == AMEDIA_OK &&
+                AImage_getPlaneRowStride(image, 0, &stride) == AMEDIA_OK &&
+                AImage_getPlanePixelStride(image, 0, &step) == AMEDIA_OK && step == 2 && width > 0 && height > 0 && stride > 0) {
+                const LoficCpuRead mapped(ahb, fenceFd);
+                if (const auto* base = mapped.data())
+                    FocusGauge::instance().offer(timestamp, base, uint32_t(width), uint32_t(height), uint32_t(stride));
+            }
         }
         // Rawr 17U fork: RAW video copies every frame here, in sensor order, before the viewfinder takes it.
         if (tapped && video::RawVideoWriter::instance().active())

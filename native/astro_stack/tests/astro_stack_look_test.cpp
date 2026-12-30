@@ -334,6 +334,59 @@ int main() {
         check(std::fabs(sK - 2000) < 40 && std::fabs(s30 - 2000) < 40, "the star keeps its light");
     }
 
+    // Rawr 17U fork (Dec 27): the even night. A sky 3 times brighter at one end, darker towards the corners, over warm lit
+    // sand: the sky at one level and colour everywhere, the sand in its own colour, a star over the sky, a cloud not green.
+    {
+        constexpr std::uint32_t w = 1024, h = 768, sandY = 640;
+        const float blk[4] = {4096, 4096, 4096, 4096};
+        const float wbp[4] = {1.62f, 1.0f, 1.0f, 2.2f};
+        std::vector<float> fall(17 * 13);
+        for (int j = 0; j < 13; ++j)
+            for (int i = 0; i < 17; ++i) {
+                const double x = i / 8.0 - 1.0, y = j / 6.0 - 1.0;
+                fall[std::size_t(j * 17 + i)] = float(1.0 / (1.0 + 0.7 * (x * x + y * y)));
+            }
+        rawr::astro_stack::detail::GainGrid none, lens;
+        lens.cols = 17, lens.rows = 13, lens.width = w, lens.height = h;
+        for (auto& g : lens.g) g = &fall;
+        const double skyWb[4] = {0.64, 1.0, 1.0, 1.6}, sandWb[4] = {1.3, 1.0, 1.0, 0.6};
+        std::vector<std::uint16_t> cfa(std::size_t(w) * h);
+        for (std::uint32_t y = 0; y < h; ++y)
+            for (std::uint32_t x = 0; x < w; ++x) {
+                const int p = int((y & 1) * 2 + (x & 1));
+                const double sky = 1500.0 * std::exp(1.1 * y / sandY) * lens.at(p, x, y) * skyWb[p];
+                const bool cloud = x >= 640 && x < 800 && y >= 200 && y < 300;
+                const double v = y >= sandY ? 20000.0 * sandWb[p] : cloud ? 2.5 * sky : sky;
+                cfa[std::size_t(y) * w + x] = std::uint16_t(blk[p] + v / wbp[p]);
+            }
+        for (int p = 0; p < 4; ++p) cfa[std::size_t(100 + (p >> 1)) * w + 300 + (p & 1)] += 6000;
+        std::vector<float> mask(std::size_t(w / 2) * (h / 2), 0.0f);
+        for (std::size_t q = 0; q < std::size_t(w / 2) * (sandY / 2); ++q) mask[q] = 1.0f;
+        auto out = cfa;
+        const auto rep = rawr::astro_stack::detail::skyDarken(out, w, h, blk, mask, 0.1f, {}, wbp, 0.3f, none, lens, 1000.0f);
+        check(rep.applied && rep.flattened, "even night: made");
+        auto at = [&](std::uint32_t x, std::uint32_t y, int p) {
+            return (double(out[std::size_t(y + std::uint32_t(p >> 1)) * w + x + std::uint32_t(p & 1)]) - blk[p]) * wbp[p];
+        };
+        double least[4] = {1e9, 1e9, 1e9, 1e9}, most[4] = {0, 0, 0, 0};
+        for (std::uint32_t y = 20; y < sandY - 80; y += 20)
+            for (std::uint32_t x = 20; x < 560; x += 20)
+                for (int p = 0; p < 4; ++p) {
+                    if (y == 100 && x == 300) continue;
+                    least[p] = std::min(least[p], at(x, y, p)), most[p] = std::max(most[p], at(x, y, p));
+                }
+        std::printf("  even night: green %.0f..%.0f red %.0f..%.0f blue %.0f..%.0f, star %.0f, sand R/G %.2f, cloud R/G %.2f\n",
+                    least[1], most[1], least[0], most[0], least[3], most[3], at(300, 100, 1), at(500, 720, 0) / at(500, 720, 1),
+                    at(720, 250, 0) / at(720, 250, 1));
+        for (int p = 0; p < 4; ++p) check(most[p] < 1.12 * least[p], "even night: one level all over the sky");
+        check(most[1] < 1150 && least[1] > 700, "even night: at the level asked for");
+        check(at(300, 100, 1) > 5 * most[1], "even night: the star stands out");
+        check(std::fabs(at(500, 720, 0) / at(500, 720, 1) - 1.3) < 0.05, "even night: the sand keeps its colour");
+        check(at(500, 720, 1) > 12000, "even night: the lit sand keeps its light");
+        check(std::fabs(at(720, 250, 0) / at(720, 250, 1) - 0.68) < 0.1, "even night: the cloud keeps its colour");
+        check(at(720, 250, 1) > 1.5 * most[1], "even night: the cloud is seen");
+    }
+
     // No sky motion: no look.
     kRotDegPerFrame = 0.0;
     frames.clear();

@@ -31,6 +31,7 @@
 #include "diagnostics/probes/RawCpuCopyProbe.h"
 #include "diagnostics/probes/RawIntegrityProbe.h"
 #include "geometry/DisplayToSensorMapper.h"
+#include "imaging/ReaderLensTag.h"
 #include "imaging/FrameLimits.h"
 #include "imaging/FrameIngressQueue.h"
 #include "imaging/RawReaderUsageLadder.h"
@@ -432,10 +433,17 @@ class SessionEngine {
     // how many of that generation's frames were. Written by that slot's reader thread only; read lock-free.
     std::atomic<uint64_t> heldFrameGeneration_[kRawSlots]{};
     std::atomic<uint64_t> heldFrameCount_[kRawSlots]{};
+    // In-sensor zoom (imaging/ReaderLensTag.h): the generation each reader was made with, whose frames it carries, and the
+    // lens that takes over the viewfinder's own reader (0: none), held back until it is promoted.
+    std::atomic<uint64_t> slotReader_[kRawSlots]{};
+    imaging::ReaderLensTag slotLens_[kRawSlots];
+    std::atomic<uint64_t> comingLens_{0};
     std::size_t slotIngressImages_[kRawSlots]{};  // guarded by mu_; each reader's ingress queue depth, set on promote           // guarded by mu_; the viewfinder used it (GPU idled before freeing)
     int otherSlotOf(uint64_t generation) const {
         for (int i = 0; i < kRawSlots; ++i)
-            if (i != activeIngressSlot_ && generation != 0 && otherSlotGeneration_[i] == generation) return i;
+            if (i != activeIngressSlot_ && generation != 0 && otherSlotGeneration_[i] != 0 &&
+                (otherSlotGeneration_[i] == generation || slotLens_[i].latest(otherSlotGeneration_[i]) == generation))
+                return i;
         return -1;
     }
     void freeOtherSlotLocked(int slot);
@@ -494,7 +502,9 @@ class SessionEngine {
     // frames at that shutter, adopted as the prepared merge (0: none).
     std::mutex longBurstMu_;
     std::weak_ptr<rawrcam::capture::multiframe::BracketCollector> longBurstCollector_;
-    uint32_t prepareLadderCapture(uint32_t limit);
+    uint32_t prepareLadderCapture(uint32_t limit, bool freshLens);
+    bool waitForFreshLens();
+    uint32_t framesSinceFocusLook();
     uint32_t prepareLongExposureBurst(uint32_t maxFrames, int64_t exposureTimeNs);
     uint32_t prepareFlashBurst(uint32_t maxFrames);
     uint32_t adoptCollectedBurst(const std::shared_ptr<rawrcam::capture::multiframe::BracketCollector>& collector,

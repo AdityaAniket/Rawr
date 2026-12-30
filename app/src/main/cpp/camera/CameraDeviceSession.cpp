@@ -31,6 +31,7 @@
 #include "geometry/CfaPattern.h"
 #include "metadata/CameraMetadataReader.h"
 #include "camera/CameraMetadataTags.h"
+#include "encoding/LensMetadata.h"
 
 namespace rawrcam::camera {
 namespace {
@@ -982,7 +983,9 @@ bool CameraDeviceSession::createSession(ANativeWindow* window, const std::option
     }
 
     // Camera 0 route: the other lenses' RAW, one physical output each (no request targets them until a switch).
+    resolveSharedReaders();
     for (const auto& g : groupLenses_) {
+        if (sharesEarlierReader(g)) continue;
         if (!g.window || g.route.physicalCameraId.empty() || lofic || companionWindow_ || captureWindow_ ||
             monitorConfigured_ || recipe.auxJpeg)
             return fail("logical_group", "reason=unsupported_layout lens=" + g.route.lensId);
@@ -992,9 +995,10 @@ bool CameraDeviceSession::createSession(ANativeWindow* window, const std::option
     sessionGeneration_ = groupLenses_.empty() ? 0 : generation_;
     callbackContext->physicalCameraId = physicalCameraId;
     if (!groupLenses_.empty()) {
-        callbackContext->lensGenerations.emplace_back(physicalCameraId, generation_);
+        callbackContext->lensGenerations.emplace_back(physicalCameraId, readerBase_);
         for (const auto& g : groupLenses_)
-            callbackContext->lensGenerations.emplace_back(g.route.physicalCameraId, g.generation);
+            if (!sharesEarlierReader(g))
+                callbackContext->lensGenerations.emplace_back(g.route.physicalCameraId, g.readerBase);
         callbackContext->lensGeneration.store(generation_, std::memory_order_release);
     }
     callbackContext->outputWindows.clear();
@@ -1308,6 +1312,8 @@ CameraReaderRetirement CameraDeviceSession::release(const Diagnostic& diag) {
     if (!minimal)
         for (const auto& g : groupLenses_) reader.others.push_back(g.generation);
     groupLenses_.clear();
+    readerBase_ = 0;
+    sensorModesUsed_ = false;
     activeLensControl_.reset();
     sessionGeneration_ = 0;
     rawWindow_ = nullptr;
@@ -1673,14 +1679,33 @@ constexpr const char* kOpticalZoomTag = "xiaomi.zoomRatio.debug.setZoomRatioCode
 
 std::vector<CameraKeySetting> CameraDeviceSession::keysForLens(const LensRoute& route) const {
     auto keys = route.vendorKeys;
-    if (!opticalZoomCode_) return keys;
+    // Rawr 17U fork: a sensor mode sent once stays on until another is named (probe, Dec 27), so after an in-sensor zoom
+    // every lens of camera 0 names its own normal one.
+    if (sensorModesUsed_ && route.logicalGroup &&
+        std::none_of(keys.begin(), keys.end(), [](const auto& k) { return k.enabled && k.tag == kSensorModeTag; }))
+        if (const int mode = normalSensorMode(route.physicalCameraId); mode >= 0) {
+            CameraKeySetting key;
+            key.tag = kSensorModeTag;
+            key.type = CameraKeySetting::Type::Int32;
+            key.scope = CameraKeySetting::Scope::Request;
+            key.values = {double(mode)};
+            keys.push_back(key);
+        }
+    // An in-sensor zoom keeps its profile's position (Tele ISZ: 4.3, 100 mm = 8.6x), wherever the tele was left.
+    if (!opticalZoomCode_ || encoding::lensKeepsOpticsPosition(route.lensId)) return keys;
     for (auto& key : keys)
         if (key.enabled && key.tag == kOpticalZoomTag && !key.values.empty()) key.values = {*opticalZoomCode_};
     return keys;
 }
 
+double CameraDeviceSession::opticalZoomCodeOf(const LensRoute& route) const {
+    for (const auto& key : keysForLens(route))
+        if (key.enabled && key.tag == kOpticalZoomTag && !key.values.empty()) return double(key.values.front());
+    return 3.2;  // no position sent: 75 mm
+}
+
 bool CameraDeviceSession::applyOpticalZoomCode(const Diagnostic& diag) {
-    if (!request_ || !opticalZoomCode_) return false;
+    if (!request_ || !opticalZoomCode_ || encoding::lensKeepsOpticsPosition(resultKeysLensId_)) return false;
     // resultKeys_ holds the running lens's keys (read by the result logging): only a copy is changed here.
     for (const auto& sent : resultKeys_) {
         if (!sent.enabled || sent.tag != kOpticalZoomTag || sent.values.empty()) continue;

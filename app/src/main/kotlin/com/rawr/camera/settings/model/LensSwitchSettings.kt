@@ -15,7 +15,7 @@ import kotlinx.coroutines.flow.asStateFlow
 object LensSwitchSettings {
     enum class Mode(val id: Int, val label: String, val detail: String) {
         Classic(0, "Classic", "Closes the lens, then opens the next: the viewfinder stops for about 0.6 s"),
-        Seamless(1, "Seamless", "0.6x, 1x and Tele (Normal) share one camera, so the viewfinder and a recording go on through a switch. The other lenses still close and open"),
+        Seamless(1, "Seamless", "0.6x, 1x and Tele (Normal, DCG / DSG, ISZ) share one camera, so the viewfinder and a recording go on through a switch. The other lenses still close and open"),
     }
 
     val available: Boolean = DeviceSupport.isXiaomi17Ultra

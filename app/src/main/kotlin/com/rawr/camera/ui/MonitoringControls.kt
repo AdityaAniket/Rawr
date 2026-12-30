@@ -30,7 +30,9 @@ internal fun ScopeLayer(
     preview: CapturePreview,
     // Rawr 17U fork: the compact scopes move down below the viewfinder top sheet while it is open.
     topInset: androidx.compose.ui.unit.Dp = 0.dp,
-    bottomInset: androidx.compose.ui.unit.Dp = 0.dp
+    bottomInset: androidx.compose.ui.unit.Dp = 0.dp,
+    /** Held sideways: a sheet open at the picture's foot as held. */
+    footInset: androidx.compose.ui.unit.Dp = 0.dp
 ) {
     val haptics = LocalCaptureHaptics.current
     // Rawr 17U fork: hidden while a film-sheet card is held - the scopes would mix the two halves of the split
@@ -46,7 +48,8 @@ internal fun ScopeLayer(
             activeScopes.size, index, expanded, preview.deviceRotationDegrees, topInset, bottomInset,
             // U6: with the controls beside the picture nothing covers its end: the scope goes into the corner.
             bottomReserve = if (PanelPlace.below || PanelPlace.cleanRecording) 0.dp else 80.dp,
-            topCorner = PanelPlace.sideways
+            topCorner = PanelPlace.sideways,
+            footInset = footInset
         )
         val geometries = activeScopes.mapIndexed { index, scope -> geometry(index, state.expandedScope == scope) }
         val presentation = activeScopes.take(3).mapIndexed { index, scope ->

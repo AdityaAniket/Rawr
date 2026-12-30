@@ -40,6 +40,7 @@ struct TinyDngWriteParams {
     std::string subsec, subsecOrig, subsecDig;
     std::string lensMake, lensModel;
     std::string profileName, profileCopyright;
+    std::vector<uint8_t> compositeTimes;  // Rawr 17U fork: EXIF 0xA462 (metadata/SourceFrames.h)
     // Keeps the embedded camera profile's tables alive for the write.
     color::DcpProfilePtr dcp;
 

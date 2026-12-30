@@ -38,6 +38,11 @@ PreviewColorMode parsePreviewColorMode(const std::string& mode);
 FrameColorTransform deriveFrameColorTransform(const metadata::FrameMetadataSnapshot& frameMetadata,
                                               PreviewColorMode mode);
 
+// Rawr 17U fork: a fixed daylight white in place of the camera's own AWB, from the lens' calibration: the frame's
+// neutral point and gains become those of daylight at `kelvin`, so deriveFrameColorTransform and the DNG's AsShotNeutral
+// follow. False, the frame as it was, when the calibration can't say.
+bool setDaylightWhite(metadata::FrameMetadataSnapshot& frameMetadata, float kelvin);
+
 std::string describe(const FrameColorTransform& state, const metadata::FrameMetadataSnapshot& frameMetadata);
 
 }  // namespace rawrcam::color

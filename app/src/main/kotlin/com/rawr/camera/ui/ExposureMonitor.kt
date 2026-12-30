@@ -76,7 +76,7 @@ internal fun ExposureMonitor(state: CaptureMonitorState) {
                     MonitorMetric("ISO", state.exposureApplied.iso?.displayLabel ?: "—")
                 }
                 Row(Modifier.fillMaxWidth().height(CaptureDimens.MonitorHeight - 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-                    MonitorMetric(meterLabel, state.exposureApplied.evOrMeter?.displayLabel ?: "—")
+                    MonitorMetric(meterLabel, state.evOrMeterLabel)
                     MonitorMetric("FOC", focusValue)
                     MonitorMetric("FPS", fpsValue)
                     MonitorMetric("BST", boostValue, valueColor = if (boostActive) Color.White else Color.White.copy(alpha = .45f))
@@ -89,7 +89,7 @@ internal fun ExposureMonitor(state: CaptureMonitorState) {
             MonitorMetric("WB", wbValue, modifier = Modifier.weight(12f))
             MonitorMetric("SS", state.exposureApplied.shutter?.displayLabel ?: "—", modifier = Modifier.weight(8.5f))
             MonitorMetric("ISO", state.exposureApplied.iso?.displayLabel ?: "—", modifier = Modifier.weight(8.5f))
-            MonitorMetric(meterLabel, state.exposureApplied.evOrMeter?.displayLabel ?: "—", modifier = Modifier.weight(9f))
+            MonitorMetric(meterLabel, state.evOrMeterLabel, modifier = Modifier.weight(9f))
             MonitorMetric("FOC", focusValue, modifier = Modifier.weight(8.5f))
         } else {
             Spacer(Modifier.weight(10f))

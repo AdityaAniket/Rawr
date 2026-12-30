@@ -518,7 +518,8 @@ std::optional<TinyDngWriteParams> makeTinyDngWriteParams(const rawrcam::imaging:
     }
     p.exif.has_exif_version = 1;
     // CameraElevationAngle (pitch) is an EXIF 3.0 tag, so a level promotes the version like GPS does.
-    std::memcpy(p.exif.exif_version, (p.gps || captureContext.level) ? "0300" : "0231", 4);
+    std::memcpy(p.exif.exif_version, (p.gps || captureContext.level) ? "0300"
+                : p.exif.has_composite_image ? "0232" : "0231", 4);
     if (captureContext.level) {
         const auto angle = rawrcam::metadata::elevationAngleRational(captureContext.level->pitchDeg);
         p.exif.camera_elevation_angle[0] = angle[0];

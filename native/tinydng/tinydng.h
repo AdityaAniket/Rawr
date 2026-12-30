@@ -316,6 +316,13 @@ typedef struct tinydng_exif {
   uint32_t pressure[2];
   uint8_t has_pressure;
   tinydng_blob maker_note; /* ExifIFD */
+  /* Rawr 17U fork: Exif 2.32 composite image fields (0xA460 to 0xA462), written only. The times are the field's
+     bytes in the file's byte order, borrowed for the write. */
+  uint16_t composite_image;
+  uint8_t has_composite_image;
+  uint16_t composite_count[2]; /* taken, used */
+  const uint8_t *composite_times;
+  uint32_t composite_times_size;
 } tinydng_exif;
 
 typedef struct tinydng_cfa {

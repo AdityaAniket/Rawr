@@ -31,7 +31,9 @@ internal fun calculateScopeGeometry(
      * the top of the picture as the phone is held, on the side away from the controls (the phone's top end): top
      * left turned one way, top right the other. More scopes stack down from it.
      */
-    topCorner: Boolean = false
+    topCorner: Boolean = false,
+    /** Rawr 17U fork: landscape, room taken at the picture's foot as the phone is held (the strip or VIEW open there). */
+    footInset: androidx.compose.ui.unit.Dp = 0.dp
 ): ScopeGeometry {
     val availablePhysicalWidth = maxWidth - 32.dp
     val availablePhysicalHeight = maxHeight - 80.dp
@@ -67,9 +69,11 @@ internal fun calculateScopeGeometry(
             if (deviceRotationDegrees == 270) compactOuterMargin + step
             else maxWidth - compactOuterMargin - physicalWidth - step
         } else if (landscape) {
+            // The foot as held is the screen's left edge, turned the other way its right edge.
+            val otherWay = deviceRotationDegrees == 270
             when (index) {
-                1 -> compactOuterMargin
-                else -> maxWidth - compactOuterMargin - physicalWidth
+                1 -> compactOuterMargin + if (otherWay) 0.dp else footInset
+                else -> maxWidth - compactOuterMargin - physicalWidth - if (otherWay) footInset else 0.dp
             }
         } else {
             when (index) {

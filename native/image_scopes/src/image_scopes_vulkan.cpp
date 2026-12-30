@@ -202,8 +202,9 @@ struct SceneMeasurePush {
     std::uint32_t focus;
     std::uint32_t sample;  // WB sampler rectangle, packed like focus (Rawr 17U fork)
     float inputScale;      // Rawr 17U fork: see SceneExposureStatsRecordInfo::inputScale
+    std::uint32_t window;  // Rawr 17U fork: see SceneExposureStatsRecordInfo::windowX0
 };
-static_assert(sizeof(SceneMeasurePush) == 56);
+static_assert(sizeof(SceneMeasurePush) == 60);
 // Measure/reduce pipeline layouts: the scene meter's push block is the largest.
 constexpr std::uint32_t kMeasurePushBytes = sizeof(SceneMeasurePush);
 struct WaveMeasurePush {
@@ -659,6 +660,8 @@ void ImageScopes::recordSceneExposureStats(const SceneExposureStatsRecordInfo& i
                           i.focusX1, i.focusY1, i.sampleX0, i.sampleY0, i.sampleX1, i.sampleY1};
     for (float v : rects)
         if (!std::isfinite(v)) throw std::invalid_argument("image_scopes: scene spot/focus must be finite");
+    for (float v : {i.windowX0, i.windowY0, i.windowX1, i.windowY1})
+        if (!std::isfinite(v)) throw std::invalid_argument("image_scopes: scene window must be finite");
     // Packed 8-bit x0,y0,x1,y1 (floor/ceil so a rectangle never shrinks to nothing).
     const auto pack = [](float x0, float y0, float x1, float y1) -> std::uint32_t {
         if (!(x1 > x0 && y1 > y0)) return 0;
@@ -681,7 +684,8 @@ void ImageScopes::recordSceneExposureStats(const SceneExposureStatsRecordInfo& i
     SceneMeasurePush mp{i.input.width,    i.input.height,   i.sampleBlockSize | (weighting << 8), i.lumaWeights[0],
                         i.lumaWeights[1], i.lumaWeights[2], i.clipLuma,        spotPacked,
                         invCeil[0],       invCeil[1],       invCeil[2],        focusPacked,
-                        samplePacked,     std::isfinite(i.inputScale) && i.inputScale > 0.0f ? i.inputScale : 1.0f};
+                        samplePacked,     std::isfinite(i.inputScale) && i.inputScale > 0.0f ? i.inputScale : 1.0f,
+                        pack(i.windowX0, i.windowY0, i.windowX1, i.windowY1)};
     vkCmdBindPipeline(i.commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, impl_->sceneMeasure);
     vkCmdBindDescriptorSets(i.commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, impl_->measurePl, 0, 1, &ms, 0, nullptr);
     vkCmdPushConstants(i.commandBuffer, impl_->measurePl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(mp), &mp);

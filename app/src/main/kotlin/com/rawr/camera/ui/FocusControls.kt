@@ -46,10 +46,9 @@ import com.rawr.camera.model.*
 import kotlin.math.roundToInt
 
 /** Rawr 17U fork: the viewfinder's digital zoom (DigitalZoomSettings); the markers sit where their point shows. */
-internal val LocalViewfinderZoom = androidx.compose.runtime.compositionLocalOf { 1f }
+internal val LocalViewfinderZoom = androidx.compose.runtime.compositionLocalOf { LensAim(1f) }
 
-private fun NormalizedPoint.shownAt(zoom: Float): NormalizedPoint =
-    if (zoom <= 1.001f) this else NormalizedPoint(x = .5f + (x - .5f) * zoom, y = .5f + (y - .5f) * zoom)
+private fun NormalizedPoint.shownAt(aim: LensAim): NormalizedPoint = aim.toScreen(this)
 
 @Composable
 internal fun AfTarget(state: CaptureUiState, dispatch: CaptureDispatch) {
@@ -130,8 +129,10 @@ internal fun AfTarget(state: CaptureUiState, dispatch: CaptureDispatch) {
 internal fun FaceBoxes(faces: List<com.rawr.camera.model.FaceDetection>) {
     if (faces.isEmpty()) return
     // Rawr 17U fork: with the digital zoom the boxes are scaled about the centre, like the picture.
-    val zoom = LocalViewfinderZoom.current
-    fun zx(v: Float) = if (zoom <= 1.001f) v else .5f + (v - .5f) * zoom
+    val aim = LocalViewfinderZoom.current
+    val zoom = aim.zoom
+    fun zx(v: Float) = aim.screenX(v)
+    fun zy(v: Float) = aim.screenY(v)
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
@@ -147,7 +148,7 @@ internal fun FaceBoxes(faces: List<com.rawr.camera.model.FaceDetection>) {
                     val side = 16.dp.toPx()
                     drawRect(
                         color = CaptureColors.Success,
-                        topLeft = Offset(size.width * zx(face.eyeX!!) - side / 2, size.height * zx(face.eyeY!!) - side / 2),
+                        topLeft = Offset(size.width * zx(face.eyeX!!) - side / 2, size.height * zy(face.eyeY!!) - side / 2),
                         size = androidx.compose.ui.geometry.Size(side, side),
                         style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx())
                     )
@@ -155,7 +156,7 @@ internal fun FaceBoxes(faces: List<com.rawr.camera.model.FaceDetection>) {
             }
             Box(
                 Modifier
-                    .offset(x = maxWidth * zx(face.x), y = maxHeight * zx(face.y))
+                    .offset(x = maxWidth * zx(face.x), y = maxHeight * zy(face.y))
                     .size(width = maxWidth * face.w * zoom.coerceAtLeast(1f), height = maxHeight * face.h * zoom.coerceAtLeast(1f))
                     .testTag(CaptureTestTags.faceBox(index))
             ) {
@@ -194,8 +195,9 @@ internal fun FaceBoxes(faces: List<com.rawr.camera.model.FaceDetection>) {
 internal fun SpotAeTarget(state: CaptureUiState, dispatch: CaptureDispatch) {
     if (!state.spotAe.active || state.exposureControl.mode != ExposureMode.Auto) return
     val haptics = LocalCaptureHaptics.current
-    val zoom = LocalViewfinderZoom.current
-    val shown = state.spotAe.target.shownAt(zoom)
+    val aim = LocalViewfinderZoom.current
+    val zoom = aim.zoom
+    val shown = state.spotAe.target.shownAt(aim)
     val target = state.spotAe.target
     val color = targetColor(state.spotAe.status)
     val alpha = pulsingAlpha(state.spotAe.status)

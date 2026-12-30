@@ -5,7 +5,10 @@
 // The plain rear lenses (0.6x, 1x, tele) stream through the logical camera 0, one session with each lens's RAW as a
 // physical output; a switch moves the request's RAW target (logicalSwitchLocked). No camera closes beside another, and
 // the lenses not asked for stop their sensors (mikebilly's probe: 2.8 W with all three ready, 2.7 W for the 1x alone).
-// Every other lens (DCG, DSG, ISZ, 50 MP, LOFIC, front) opens its own camera, as before.
+// From Steve (his patch v70, Dec 27): DCG, DSG and the in-sensor zoom lenses (1x ISZ, Tele ISZ) run inside it too, as other
+// modes of the same sensors: a switch to one asks the sensor for its mode, where it closed and opened a camera. Each stays
+// a lens of its own here, entered whenever it is picked (his patch made them a 2x zoom of the plain lens, not in the dark).
+// Every other lens (50 MP, LOFIC, front) opens its own camera, as before.
 // `adb shell setprop debug.rawr.logical_route 0` turns it off, as does Settings > Capture > Lens switch at Classic.
     bool logicalRouteFailed = false;  // camera 0 refused the layout once: direct routes for the rest of the run
     // Audit 11: a camera 0 start that configures but never delivers a frame (no start ladder on this route) falls back
@@ -58,6 +61,8 @@
         int64_t seenTimestampNs = 0;
         uint32_t hiddenOld = 0, earlyNew = 0;
         bool deferredSubmit = false;
+        uint64_t reader = 0;      // in-sensor zoom: the reader that changes lens with this cut (0: none does)
+        bool readerTold = false;
     } logicalCut;
     // Only while the session that sent the cut is the one streaming (a restart beside the wait starts clean).
     bool logicalCutActiveLocked() const {
@@ -107,14 +112,20 @@
     }
     // A lens camera 0 can carry: a plain route on one of its physical cameras, RAW16, request-scope keys only (the
     // session is shared, so a lens's session keys would hold for every lens).
+    bool sensorModesAllowed() const { return !cadencePolicy.videoMode() || cadencePolicy.videoFps() <= 30; }
     bool logicalLensEligible(const LensRoute& r) {
         if (!plainRoute(r) || r.lensId.rfind("Front", 0) == 0 || r.companionSize ||
             r.preferredStream.format != geometry::RawPixelFormat::Raw16 || r.cameraId.empty() || r.cameraId == "0")
             return false;
-        // Review 10: only keys proven on camera 0 (the tele's optics position). Sensor-mode keys (DCG, DSG, ISZ
-        // current_mode) fail every capture there (5285b441): those lenses open their own camera.
+        // Review 10: only keys proven on camera 0: the tele's optics position, and since Dec 27 the sensor mode. (5285b441
+        // saw every capture fail with that key: with two lenses asked for at once. ISZ probe 2: one at a time, all work.)
+        // Dec 27: DCG and DSG too, so that they switch among each other (and from and to the plain lenses) as those do. At
+        // 60 fps the sensor has modes of its own: there they run on their own cameras (logicalGroupFor, switchInCameraZeroLocked).
+        const bool mode = namesSensorMode(r);
+        if (mode && (!on17Ultra() || r.sensorLayoutBlock != 1 || normalSensorMode(r.cameraId) < 0))
+            return false;
         for (const auto& k : r.vendorKeys)
-            if (k.enabled && (k.scope != CameraKeySetting::Scope::Request || k.tag.rfind("xiaomi.zoomRatio.debug.", 0) != 0))
+            if (k.enabled && !(mode && k.tag == kSensorModeTag) && (k.scope != CameraKeySetting::Scope::Request || k.tag.rfind("xiaomi.zoomRatio.debug.", 0) != 0))
                 return false;
         const auto& ids = cameraZeroPhysicalIds();
         return std::find(ids.begin(), ids.end(), r.cameraId) != ids.end();
@@ -134,16 +145,48 @@
         // fallback for the whole run).
         if (!logicalRouteWanted() || logicalRouteFailed || rawrcam::video::pip::enabled() || !preferredCameraId.empty() ||
             deviceSession.monitorWindow() || systemProperty("debug.rawr.companion_stream") == "1" ||
-            !logicalLensEligible(main))
+            !logicalLensEligible(main) || (namesSensorMode(main) && !sensorModesAllowed()))
             return group;
         std::set<std::string> cameras{main.cameraId};
-        for (const auto& lens : profile.lenses) {
-            if (cameras.count(lens.cameraId) || !logicalLensEligible(lens)) continue;
-            cameras.insert(lens.cameraId);
-            group.push_back(logicalRouteFor(lens));
-            if (group.size() >= 2) break;  // SessionEngine's three reader slots: the lens in use and two more
-        }
+        // Of the same kind first (plain with plain, DCG with DSG), else whatever the camera has.
+        for (const bool sameKind : {true, false})
+            for (const auto& lens : profile.lenses) {
+                if (group.size() >= 2) break;  // SessionEngine's three reader slots: the lens in use and two more
+                if (cameras.count(lens.cameraId) || (namesSensorMode(lens) == namesSensorMode(main)) != sameKind ||
+                    !logicalLensEligible(lens))
+                    continue;
+                cameras.insert(lens.cameraId);
+                group.push_back(logicalRouteFor(lens));
+            }
         return group;
+    }
+    // The other lenses of the group's cameras: the sensor's other modes, and the in-sensor zoom of the plain ones. They take
+    // turns in the same readers.
+    std::vector<LensRoute> logicalModesFor(const LensRoute& main, const std::vector<LensRoute>& group) {
+        std::vector<LensRoute> modes;
+        if (group.empty() || !on17Ultra() || !callbacks.readerCarries) return modes;
+        std::set<std::string> cameras{main.cameraId}, taken{main.lensId};
+        for (const auto& g : group) {
+            cameras.insert(g.physicalCameraId);
+            taken.insert(g.lensId);
+        }
+        for (const auto& lens : profile.lenses) {
+            if (!cameras.count(lens.cameraId)) continue;
+            if (logicalLensEligible(lens)) {
+                if (taken.insert(lens.lensId).second) modes.push_back(logicalRouteFor(lens));
+                continue;
+            }
+            if (!sharedInSensorZoom(lens)) continue;
+            // It runs in the reader its camera already has: that lens's stream.
+            for (const auto& own : profile.lenses)
+                if (own.cameraId == lens.cameraId && (own.lensId == main.lensId || taken.count(own.lensId)) && logicalLensEligible(own)) {
+                    LensRoute zoomed = lens;
+                    zoomed.preferredStream = own.preferredStream;
+                    if (taken.insert(lens.lensId).second) modes.push_back(logicalRouteFor(std::move(zoomed)));
+                    break;
+                }
+        }
+        return modes;
     }
 
     // The plain lenses: nothing in their route needs a camera of its own.
@@ -198,6 +241,11 @@
         // Audit 12: the seed as prepare computed it (routeSeed, under this lock), not read back from rawrAePending,
         // which the frame lane writes without the lock (an AE step of the lens in use landed in between: ~1 EV off).
         in.seed = routeSeed;
+        // The same sensor in another mode (1x Normal, 1x DCG): no seed was worked out, the exposure goes on.
+        if (!in.seed && sameReaderSwitch && savedControl.rawrAeActive && savedControl.rawrAeExposureTimeNs > 0 &&
+            savedControl.rawrAeSensitivity > 0)
+            in.seed = uint64_t(savedControl.rawrAeExposureTimeNs) << 24 | uint64_t(savedControl.rawrAeSensitivity);
+        if (control.exposureMode == ExposureControlMode::Auto) in.seed = seedWithin(g.route, in.seed);
         if (in.seed && control.exposureMode != ExposureControlMode::Manual && rawrAeEligibleLocked()) {
             control.rawrAeActive = true;
             control.rawrAeExposureTimeNs = static_cast<int64_t>(in.seed >> 24);
@@ -217,9 +265,18 @@
         publishProfileLocked();  // the lens in use's again (prepareControlForRouteLocked published the incoming's)
         return in;
     }
+    // An exposure for a sensor mode that stops at a lower ISO: the shutter takes the rest.
+    static uint64_t seedWithin(const LensRoute& to, uint64_t seed) {
+        const int64_t shutter = int64_t(seed >> 24), iso = int64_t(seed & 0xFFFFFFu), top = sensorModeIsoMax(to);
+        if (seed == 0 || top <= 0 || iso <= top) return seed;
+        const int64_t longer = std::min<int64_t>(std::max<int64_t>(shutter, kViewfinderShutterMaxNs),
+                                                 int64_t(double(shutter) * double(iso) / double(top)));
+        return uint64_t(longer) << 24 | uint64_t(top);
+    }
     // The repeating request once with the incoming lens's controls; control stays the lens in use's (its in-flight
     // results are still processed against it). Starts the cut: the serial the swap waits for.
-    bool submitCutLocked(const IncomingControls& in, const CameraDeviceSession* session, uint64_t generation) {
+    bool submitCutLocked(const IncomingControls& in, const CameraDeviceSession* session, uint64_t generation,
+                         uint64_t reader = 0) {
         const CameraControlState kept = control;
         const bool keptShutter = halShutterPriority, keptIso = halIsoPriority;
         control = in.control;
@@ -241,6 +298,7 @@
         logicalCut.sessionGeneration = session->sessionGeneration();
         logicalCut.serial = serial;
         logicalCut.generation = generation;
+        logicalCut.reader = reader;
         return true;
     }
     // Lock let go: the incoming lens's first result from the cut request, and a RAW of it held. Capped at the trailing
@@ -298,6 +356,8 @@
             ~Done() {
                 self->logicalSwitching = false;
                 self->switchBlocksCaptures = false;
+                self->sameReaderSwitch = false;
+                self->handoverStepEv.reset();
                 self->logicalCut.pending = false;  // audit 10: every way out ends the cut
                 self->captureChanged.notify_all();
             }
@@ -316,7 +376,27 @@
         const LensRoute route = g->route;
         const CameraControlState incomingControl = g->control;
         const uint64_t heldBefore = callbacks.heldRawFrames(generation);
-        const int cutMode = logicalCutMode();
+        // Sensor modes: the lenses of one sensor take turns in its reader; the cut's first frame hands it over.
+        const uint64_t reader = g->readerBase;
+        const bool handsOver = reader != 0 && readerLens[reader].latest(reader) != generation;
+        sameReaderSwitch = g->window == session->rawWindow();
+        if ((handsOver || sameReaderSwitch) && !callbacks.readerCarries) return skip("callbacks");
+        // From Steve's patch v71 (camera/LensHandover.h): the zoom passing over to a lens that shows the same view hands it
+        // the brightness and the focus. A lens's button to another view does not: that lens meters its own.
+        const bool viewStays = on17Ultra() && sameView(handoverView(*activeRoute), handoverView(route));
+        const bool viewGoesOn = viewStays && !sameReaderSwitch;
+        handoverStepEv = viewGoesOn ? sensitivityStepEv(activeRoute->physicalCameraId, fromLens, route.physicalCameraId, value)
+                                    : std::nullopt;
+        // The brightness into and out of an in-sensor zoom too (Dec 28): it came on 0.3 to 0.5 EV darker, metered by itself.
+        // By its button it shows another part of the scene: then the exposure goes on, and eases to its own from there.
+        const bool fromIsz = activeRoute->sensorLayoutBlock == 2, toIsz = route.sensorLayoutBlock == 2;
+        const auto modeStep = !viewStays && on17Ultra() && activeRoute->physicalCameraId == route.physicalCameraId
+                                  ? modeStepEv(route.physicalCameraId, fromIsz, toIsz, toIsz ? fromLens : value)
+                                  : std::nullopt;
+        LensHandoverNote::instance().set(viewStays || modeStep ? LensHandover{session->generation(), generation, modeStep} : LensHandover{});
+        const float focusBefore = control.appliedFocusDistance.value_or(-1.0f);
+        const bool focusGoesOn = viewGoesOn && control.focusMode == FocusControlMode::Continuous && !control.tapAfActive;
+        const int cutMode = handsOver || sameReaderSwitch || session->sensorModesUsed() ? 2 : logicalCutMode();
         IncomingControls incoming;
         bool cutSent = false;
         int64_t cutWaitMs = 0;
@@ -330,17 +410,29 @@
         if (cutMode == 2) {
             // Audit 10, mode 2: no pre-roll. One request moves the RAW target and carries the new lens's controls.
             incoming = incomingControlsLocked(*g, *session);
+            // Rawr 17U fork (Minh, Dec 27): from the cut's first frame at the distance it found from here before; the swap's
+            // request gives the lens its own autofocus back.
+            if (focusGoesOn && incoming.control.focusMode == FocusControlMode::Continuous)
+                if (const auto expected = focusHandover.expect(fromLens, value, focusBefore)) {
+                    incoming.control.viewfinderFocusHold = std::clamp(*expected, 0.0f, incoming.control.capabilities.minimumFocusDistance);
+                    diag("CAMERA_HANDOVER_FOCUS from=" + fromLens + " to=" + value + " fromD=" + std::to_string(focusBefore) +
+                         " expectD=" + std::to_string(*expected));
+                }
             (void)session->applyGroupLensKeys(value, diagFn);
-            if (!session->setGroupLensTargeted(value, true, diagFn, /*resubmit=*/false)) {
-                (void)session->restoreActiveLensKeys(value, diagFn);
-                return skip("target");
+            if (!sameReaderSwitch) {
+                if (!session->setGroupLensTargeted(value, true, diagFn, /*resubmit=*/false)) {
+                    (void)session->restoreActiveLensKeys(value, diagFn);
+                    return skip("target");
+                }
+                (void)session->setGroupLensTargeted(fromLens, false, diagFn, /*resubmit=*/false);
             }
-            (void)session->setGroupLensTargeted(fromLens, false, diagFn, /*resubmit=*/false);
             const int64_t c0 = monotonicMs();
             const uint64_t heldAtCut = callbacks.heldRawFrames(generation);
-            if (!submitCutLocked(incoming, session, generation)) {
-                (void)session->setGroupLensTargeted(value, false, diagFn, /*resubmit=*/false);
-                (void)session->setGroupLensTargeted(fromLens, true, diagFn, /*resubmit=*/false);
+            if (!submitCutLocked(incoming, session, generation, handsOver ? reader : 0)) {
+                if (!sameReaderSwitch) {
+                    (void)session->setGroupLensTargeted(value, false, diagFn, /*resubmit=*/false);
+                    (void)session->setGroupLensTargeted(fromLens, true, diagFn, /*resubmit=*/false);
+                }
                 restoreLensInUse();
                 return skip("cut_submit");
             }
@@ -359,7 +451,7 @@
                 diag("CAMERA_LOGICAL_SWITCH_SUPERSEDED from=" + fromLens + " to=" + value + " stage=cut");
                 return false;  // the usual switch (or nothing, once stopped) brings the lens asked for
             }
-            if (!cut && (logicalCut.seen || callbacks.heldRawFrames(generation) > heldAtCut)) {
+            if (!cut && (!handsOver || logicalCut.readerTold) && (logicalCut.seen || callbacks.heldRawFrames(generation) > heldAtCut)) {
                 // Audit 12: half of it came (its result, or a RAW a few ms late at the deadline): the new lens streams,
                 // so the swap goes ahead (a restart from scratch would freeze for ~1 s).
                 diag("CAMERA_LOGICAL_CUT_LATE from=" + fromLens + " to=" + value + " waitMs=" +
@@ -368,8 +460,10 @@
             }
             if (!cut) {
                 logicalCut.pending = false;
-                (void)session->setGroupLensTargeted(fromLens, true, diagFn, /*resubmit=*/false);
-                (void)session->setGroupLensTargeted(value, false, diagFn, /*resubmit=*/false);
+                if (!sameReaderSwitch) {
+                    (void)session->setGroupLensTargeted(fromLens, true, diagFn, /*resubmit=*/false);
+                    (void)session->setGroupLensTargeted(value, false, diagFn, /*resubmit=*/false);
+                }
                 restoreLensInUse();  // the lens in use's controls again
                 noteLogicalNoFrameLocked();
                 diag("CAMERA_LOGICAL_SWITCH_NO_FRAME from=" + fromLens + " to=" + value + " mode=2 waitMs=" +
@@ -507,6 +601,7 @@
         if (cutMode != 2 || !cutSent)
             (void)session->setGroupLensTargeted(fromLens, false, diagFn, /*resubmit=*/false);
         logicalLeftAtMs[fromLens] = monotonicMs();
+        focusLesson = {fromLens, value, focusBefore, focusGoesOn && focusBefore >= 0.0f ? monotonicMs() : -1};
         (void)session->applyOpticalZoomCode(diagFn);  // the tele, moved since: nothing without a position set
         switchBlocksCaptures = false;  // submitRepeatingLocked sends what a capture would copy from now on
         const bool submitted = submitRepeatingLocked();
@@ -516,6 +611,87 @@
              std::to_string(cutSent ? callbacks.heldRawFrames(newGeneration) - heldAtSeen : uint64_t{0}) +
              " promoted=" + (promoted ? "1" : "0") + " submitted=" + (submitted ? "1" : "0"));
         if (!promoted || !submitted) restartCurrentLensLocked(lock, "CAMERA_LOGICAL_RECOVER");
+        return true;
+    }
+    struct LogicalStart {
+        std::vector<CameraDeviceSession::GroupLens> group;
+        std::vector<std::pair<uint64_t, std::shared_ptr<const metadata::CameraContextMetadata>>> stages;
+        bool on = false;
+    };
+    // ---- From Steve (his patch v70, Dec 27; Rawr 17U fork): the sensor's modes inside camera 0. His probe 2: 0.12-0.16 s
+    // without a new frame each way; one lens asked for at a time (1x ISZ beside the 0.6x stops the camera).
+    std::map<uint64_t, imaging::ReaderLensTag> readerLens;  // by reader: whose results come from it, as the engine's frames
+    bool sameReaderSwitch = false;  // the switch under way changes the sensor mode only
+    std::optional<double> handoverStepEv;  // LensHandover.h: the switch under way, between lenses showing the same view
+    FocusHandover focusHandover;
+    struct {
+        std::string from, to;
+        float fromFocus = -1.0f;
+        int64_t atMs = -1;
+    } focusLesson;
+    // The part of the scene a lens shows, as the zoom counts it.
+    double handoverView(const LensRoute& r) const {
+        // By its layout: sharedInSensorZoom is about a lens as the profile has it, and says no to camera 0's own route, with its
+        // physical camera named. An in-sensor zoom counted as half its zoom, so nothing was handed over (Dec 28).
+        const double sensor = r.sensorLayoutBlock == 2 ? 2.0 : 1.0;
+        return lensBaseZoom(r.physicalCameraId, deviceSession.opticalZoomCodeOf(r)) * sensor * double(digitalZoomAsked(r.lensId));
+    }
+    void learnFocusLocked() {
+        if (focusLesson.atMs < 0 || monotonicMs() - focusLesson.atMs < 1200) return;
+        const auto lesson = focusLesson;
+        focusLesson.atMs = -1;
+        if (lensId != lesson.to || control.focusMode != FocusControlMode::Continuous || control.tapAfActive ||
+            !control.appliedFocusDistance || control.lensState.value_or(1) != 0)
+            return;
+        focusHandover.learn(lesson.from, lesson.to, lesson.fromFocus, *control.appliedFocusDistance);
+        diag("CAMERA_HANDOVER_FOCUS_LEARNED from=" + lesson.from + " to=" + lesson.to + " fromD=" +
+             std::to_string(lesson.fromFocus) + " toD=" + std::to_string(*control.appliedFocusDistance));
+    }
+    // A result's lens: the one whose sensor mode ran at its time.
+    uint64_t resultLens(uint64_t generation, const ACameraMetadata* result) {
+        if (readerLens.empty() || !result || !grouped()) return generation;
+        uint64_t reader = generation == deviceSession.generation() ? deviceSession.readerBase() : 0;
+        for (const auto& g : deviceSession.groupLenses())
+            if (g.generation == generation || g.readerBase == generation) reader = g.readerBase;
+        if (generation == deviceSession.readerBase()) reader = generation;
+        const auto it = readerLens.find(reader);
+        ACameraMetadata_const_entry ts{};
+        if (it == readerLens.end() || ACameraMetadata_getConstEntry(result, ACAMERA_SENSOR_TIMESTAMP, &ts) != ACAMERA_OK ||
+            ts.count == 0)
+            return generation;
+        return it->second.of(reader, ts.data.i64[0]);
+    }
+    // The cut's first exposure began: its reader carries the new lens from here (a little earlier, as the two clocks of a
+    // logical and a physical camera may differ by milliseconds; no frame is near, the mode change takes 100 ms and more).
+    void cutStartedLocked(const CameraRequest* request, int64_t sensorTimestamp) {
+        if (!logicalCutActiveLocked() || logicalCut.reader == 0 || logicalCut.readerTold || sensorTimestamp <= 0) return;
+        void* userContext = nullptr;
+        if (!request || request->userContext(&userContext) != ACAMERA_OK || !userContext) return;
+        if (static_cast<const CameraRequestProvenance*>(userContext)->requestSerial < logicalCut.serial) return;
+        const int64_t from = sensorTimestamp - 10'000'000;
+        readerLens[logicalCut.reader].follow(logicalCut.generation, from);
+        callbacks.readerCarries(logicalCut.reader, logicalCut.generation, from);
+        logicalCut.readerTold = true;
+    }
+    // logicalModesFor, as camera 0 starts; they need no reader of their own.
+    void addSensorModes(LogicalStart& start, const LensRoute& main, const std::vector<LensRoute>& group) {
+        for (const auto& want : logicalModesFor(main, group)) {
+            CameraDeviceSession probe;
+            const auto chosen = probe.select(want, [this](const std::string& line) { diag(line); }, /*retry=*/true);
+            if (!chosen) continue;
+            auto g = probe.takeSelectedAsGroupLens(*chosen);
+            g.sharesReader = true;
+            start.group.push_back(std::move(g));
+            diag("CAMERA_ZERO_MODE_READY lens=" + want.lensId);
+        }
+    }
+    // Each control tick. 60 fps has sensor modes of its own: it starts from a session that never named one. True: restarted.
+    bool sensorModesTickLocked(std::unique_lock<std::mutex>& lock) {
+        if (!grouped() || !active || starting || shutDown || logicalSwitching || !deviceSession.hasSession() ||
+            logicalWatchGeneration.load(std::memory_order_acquire) != 0 || !deviceSession.sensorModesUsed() ||
+            sensorModesAllowed() || cadencePolicy.recording() || captureBusyLocked())
+            return false;
+        restartCurrentLensLocked(lock, "CAMERA_MODES_CLEAR");
         return true;
     }
     bool stillCurrentAfterSwap(const CameraDeviceSession* session, uint64_t sessionGeneration,
@@ -534,6 +710,30 @@
         active = true;
         startLocked(lock);
     }
+    int lensSwitchModeSeen = -1;
+    int64_t lensSwitchModeSeenMs = 0;
+    int lensSwitchModeStarted = 1;    // the setting the running session was started with
+    // Lens switch set to Classic or Seamless while the camera runs: this lens starts again that way, so that the next switch
+    // already is the one chosen. True: restarted.
+    bool lensSwitchModeChangedLocked(std::unique_lock<std::mutex>& lock) {
+        const int mode = lensSwitchMode();
+        if (mode == lensSwitchModeStarted) lensSwitchModeSeen = mode;
+        if (mode == lensSwitchModeStarted || !active || starting || shutDown || logicalSwitching) return false;
+        if (cadencePolicy.recording() || captureBusyLocked()) return false;  // once it is over
+        // The lens bar changes side with the setting, so a lens switch of its own is on its way: only without one.
+        const int64_t now = monotonicMs();
+        if (lensSwitchModeSeen != mode) {
+            lensSwitchModeSeen = mode;
+            lensSwitchModeSeenMs = now;
+        }
+        if (now - lensSwitchModeSeenMs < 600) return false;
+        lensSwitchModeStarted = mode;
+        const auto route = selectedRouteLocked();
+        const bool wantGroup = route && !logicalGroupFor(*route).empty();
+        if (wantGroup == grouped()) return false;
+        restartCurrentLensLocked(lock, "CAMERA_LENS_SWITCH_MODE");
+        return true;
+    }
     int lensSwitchMode() const { return lensSwitchModeSetting().load(std::memory_order_relaxed); }
 
     // ---- The calls NativeCameraController.cpp makes. Each does nothing while camera 0 is not in use.
@@ -541,6 +741,9 @@
     // setLens. True: the switch is done, or something else took the camera meanwhile. False: the usual switch.
     bool switchInCameraZeroLocked(std::unique_lock<std::mutex>& lock, const std::string& value) {
         if (!grouped()) return false;
+        // Video above 30 fps: DCG, DSG and the in-sensor zoom open their own camera.
+        if (const auto* g = deviceSession.groupLens(value); g && namesSensorMode(g->route) && !sensorModesAllowed())
+            return false;
         if (logicalSwitchLocked(lock, value)) return true;
         return lensId == value || !active || shutDown;
     }
@@ -569,27 +772,29 @@
         const auto& lenses = deviceSession.groupLenses();
         bool changed = lenses.size() != groupRoutesBefore.size();
         // Audit 12: a lens the edit made eligible (or took out) changes the group camera 0 would form now.
-        if (!changed && activeRoute) {
+        // On an in-sensor zoom lens there is nothing to compare: a start there takes its own camera.
+        if (!changed && activeRoute && activeRoute->sensorLayoutBlock == 1) {
             std::set<std::string> running, wanted;
+            running.insert(activeRoute->lensId);
             for (const auto& l : lenses) running.insert(l.route.lensId);
-            if (const auto mainRoute = routeForLens(profile, lensId))
-                for (const auto& other : logicalGroupFor(*mainRoute)) wanted.insert(other.lensId);
+            if (const auto mainRoute = routeForLens(profile, lensId)) {
+                const auto group = logicalGroupFor(*mainRoute);
+                if (!group.empty()) wanted.insert(mainRoute->lensId);
+                for (const auto& other : group) wanted.insert(other.lensId);
+                for (const auto& other : logicalModesFor(*mainRoute, group)) wanted.insert(other.lensId);
+            }
             changed = running != wanted;
         }
         for (size_t i = 0; !changed && i < lenses.size(); ++i) {
             const auto route = routeForLens(profile, lenses[i].route.lensId);
-            changed = !route || describeRoute(*route) != groupRoutesBefore[i] || !logicalLensEligible(*route);
+            changed = !route || describeRoute(*route) != groupRoutesBefore[i] ||
+                      (!logicalLensEligible(*route) && !sharedInSensorZoom(*route));
         }
         if (changed) restartCurrentLensLocked(lock, "CAMERA_LOGICAL_PROFILE_RESTART");
         return changed;
     }
     // startLocked, in its order. The other lenses first (their characteristics only); any refused, the lens starts on
     // its own camera.
-    struct LogicalStart {
-        std::vector<CameraDeviceSession::GroupLens> group;
-        std::vector<std::pair<uint64_t, std::shared_ptr<const metadata::CameraContextMetadata>>> stages;
-        bool on = false;
-    };
     void selectGroupLocked(LogicalStart& start, LensRoute& requestedRoute) {
         auto& group = start.group;
         try {
@@ -607,18 +812,21 @@
             diag("CAMERA_LOGICAL_GROUP_REFUSED lens=" + requestedRoute.lensId + " reason=exception");
             group.clear();
         }
+        if (!group.empty()) addSensorModes(start, requestedRoute, logicalGroupFor(requestedRoute));
         start.on = !group.empty();
         if (start.on) requestedRoute = logicalRouteFor(requestedRoute);
     }
     // Lock let go: each other lens's reader beside the viewfinder's (it holds their frames until a switch).
     void createGroupWindows(LogicalStart& start) {
         for (auto& g : start.group) {
+            if (g.sharesReader) continue;
             if (!callbacks.createStandbyRawWindow) break;
             g.window = callbacks.createStandbyRawWindow(g.generation, g.route.stream.width, g.route.stream.height,
                                                         g.route.stream.format);
             if (!g.window) break;
         }
-        if (std::all_of(start.group.begin(), start.group.end(), [](const auto& g) { return g.window != nullptr; })) return;
+        if (std::all_of(start.group.begin(), start.group.end(), [](const auto& g) { return g.sharesReader || g.window != nullptr; }))
+            return;
         // Camera 0 with this lens alone: switches take the usual path, and the next start its own camera.
         diag("CAMERA_LOGICAL_GROUP_REFUSED lens=" + start.group.front().route.lensId + " reason=reader");
         logicalReaderRefused.store(true, std::memory_order_relaxed);
@@ -633,6 +841,7 @@
     void handGroupToSessionLocked(LogicalStart& start, const LensRoute& route) {
         if (logicalReaderRefused.exchange(false)) logicalRouteFailed = true;
         activeRoute = route;
+        readerLens.clear();
         std::string lenses;
         for (const auto& g : start.group) {
             start.stages.emplace_back(g.generation, g.context);
@@ -712,6 +921,9 @@
         // Rawr 17U fork (Dec 23, audit 10): the camera 0 cut is short (capped, ~250 ms at 60 fps); its swap submits the
         // state as it stands when it ends.
         if (logicalCutActiveLocked()) return true;
+        if (lensSwitchModeChangedLocked(lock)) return true;
+        if (sensorModesTickLocked(lock)) return true;
+        learnFocusLocked();
         if (cutSeedAtMs >= 0 && monotonicMs() - cutSeedAtMs >= 500) {
             if (lensId == cutSeedTo && control.rawrAeActive && cutSeed && control.rawrAeExposureTimeNs > 0 &&
                 control.rawrAeSensitivity > 0) {

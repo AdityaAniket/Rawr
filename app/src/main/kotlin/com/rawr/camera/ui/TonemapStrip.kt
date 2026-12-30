@@ -127,7 +127,7 @@ internal fun TonemapStrip(
                         groups = AgxQuickGroups,
                         tagPrefix = "agx",
                         advDescription = "All AgX parameters",
-                        helpFor = ::agxHelp
+                        helpFor = { agxHelp(it) }
                     )
                 }
                 TonemapStripMode.Adv -> { cardWidth: Dp ->
@@ -158,7 +158,7 @@ internal fun TonemapStrip(
                         onScrubParam = { key, value -> dispatchAgx(dispatch, key, value) },
                         onResetParam = { key -> dispatchAgx(dispatch, key, null) },
                         modifier = Modifier.fillMaxSize().testTag(CaptureTestTags.TONEMAP_STRIP_PARAMS),
-                        helpFor = ::agxHelp
+                        helpFor = { agxHelp(it) }
                     )
                 }
             } else null
@@ -475,8 +475,7 @@ private val AgxQuickGroups: List<Pair<String, List<FilmQuickEntry>>> = listOf(
 )
 
 /** Long-press explanation of each AgX strip control (darktable's AgX meanings), "Title: body". */
-private fun agxHelp(key: String): String? {
-    val tail = " Drag up/down to adjust; double-tap resets."
+internal fun agxHelp(key: String, tail: String = " Drag up/down to adjust; double-tap resets."): String? {
     val text = when (key) {
         AGX_STRIP_EXPOSURE_KEY -> "Exposure: brightens or darkens the render before the AgX curve. The RAW is untouched."
         "whiteEv" -> "White: how many stops above mid-grey become pure white. Higher keeps more highlight detail but flattens the image."
@@ -517,7 +516,7 @@ private fun agxPrimaryHelp(key: String): String? {
 }
 
 /** AgX strip edits: the RANGE exposure cell is render exposure, every other key an AgX control. */
-private fun dispatchAgx(dispatch: CaptureDispatch, key: String, value: Float?) {
+internal fun dispatchAgx(dispatch: CaptureDispatch, key: String, value: Float?) {
     if (key == AGX_STRIP_EXPOSURE_KEY) {
         dispatch(SetRenderExposureTenths(value?.let { renderExposureTenthsOf(it) } ?: 0))
         return
@@ -526,7 +525,7 @@ private fun dispatchAgx(dispatch: CaptureDispatch, key: String, value: Float?) {
     dispatch(SetAgxControl(spec.parameter, value?.let(spec::clamp)))
 }
 
-private fun signedTone(value: Int): String = if (value >= 0) "+$value" else "$value"
+internal fun signedTone(value: Int): String = if (value >= 0) "+$value" else "$value"
 
 /**
  * Rawr 17U fork: the look sheet opened by the LOOK button next to the shutter ([LookSheetState]), in the film sheet's
@@ -559,8 +558,6 @@ internal fun LookSheetPanel(
     }
     var tab by remember { mutableStateOf(LOOK_SHEET_LOOKS) }
     if (tab != LOOK_SHEET_LOOKS && tab !in paramTabs) tab = LOOK_SHEET_LOOKS
-    var agxSection by remember { mutableStateOf<String?>(null) }
-    var agxSubsection by remember { mutableStateOf<String?>(null) }
     val modified = !profiles.log && (state.renderExposureTenths != 0 ||
         TonemapCatalog.tone.any { !TonemapCatalog.isDefault(state, requireNotNull(it.param)) } ||
         profiles.agx?.modified == true)
@@ -610,46 +607,7 @@ internal fun LookSheetPanel(
                     }
                 }
             } else if (agxQuick != null && tab == LOOK_SHEET_ADV) {
-                val section = agxQuick.sections.firstOrNull { it.key == agxSection } ?: agxQuick.sections.firstOrNull()
-                val subsection = section?.let { sec -> sec.subsections.firstOrNull { it.key == agxSubsection } ?: sec.subsections.firstOrNull() }
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val widths = paramsCellWidths(maxWidth)
-                    val cardWidth = maxWidth
-                    Column(verticalArrangement = Arrangement.spacedBy(gap)) {
-                        FilmAdvCard(
-                            quick = agxQuick,
-                            sectionKey = section?.key,
-                            subsectionKey = subsection?.key,
-                            cardWidth = cardWidth,
-                            onSection = {
-                                agxSection = it
-                                agxSubsection = null
-                            },
-                            onSubsection = { agxSubsection = it },
-                            onBackToQuick = { tab = AgxQuickGroups.first().first },
-                            sectionTag = { "capture_agx_section_$it" },
-                            subsectionTag = { sec, sub -> "capture_agx_subsection_${sec}_$sub" },
-                            backTag = "agx_adv_back"
-                        )
-                        if (subsection != null) {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(StripDimens.ParamRowHeight)
-                            ) {
-                                FilmNumericRow(
-                                    quick = agxQuick,
-                                    items = subsection.items,
-                                    widths = widths,
-                                    onScrubParam = { key, value -> dispatchAgx(dispatch, key, value) },
-                                    onResetParam = { key -> dispatchAgx(dispatch, key, null) },
-                                    modifier = Modifier.fillMaxSize(),
-                                    helpFor = ::agxHelp
-                                )
-                            }
-                        }
-                    }
-                }
+                AgxAdvBlock(agxQuick, dispatch) { tab = AgxQuickGroups.first().first }
             } else if (agxQuick != null && tab != LOOK_SHEET_LOOKS) {
                 FilmQuickCard(
                     quick = agxQuick,
@@ -660,7 +618,7 @@ internal fun LookSheetPanel(
                     groups = AgxQuickGroups.filter { it.first == tab },
                     tagPrefix = "agx",
                     advDescription = "All AgX parameters",
-                    helpFor = ::agxHelp
+                    helpFor = { agxHelp(it) }
                 )
             }
         }
@@ -782,6 +740,54 @@ internal fun LookSheetPanel(
     }
 }
 
+/** Every AgX parameter by section, with a way back to the quick ones. */
+@Composable
+internal fun AgxAdvBlock(agxQuick: com.rawr.camera.model.FilmSimQuickState, dispatch: CaptureDispatch, onBack: () -> Unit) {
+    val gap = CaptureDimens.ControlGap
+    var agxSection by remember { mutableStateOf<String?>(null) }
+    var agxSubsection by remember { mutableStateOf<String?>(null) }
+    val section = agxQuick.sections.firstOrNull { it.key == agxSection } ?: agxQuick.sections.firstOrNull()
+    val subsection = section?.let { sec -> sec.subsections.firstOrNull { it.key == agxSubsection } ?: sec.subsections.firstOrNull() }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val widths = paramsCellWidths(maxWidth)
+        val cardWidth = maxWidth
+        Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+            FilmAdvCard(
+                quick = agxQuick,
+                sectionKey = section?.key,
+                subsectionKey = subsection?.key,
+                cardWidth = cardWidth,
+                onSection = {
+                    agxSection = it
+                    agxSubsection = null
+                },
+                onSubsection = { agxSubsection = it },
+                onBackToQuick = onBack,
+                sectionTag = { "capture_agx_section_$it" },
+                subsectionTag = { sec, sub -> "capture_agx_subsection_${sec}_$sub" },
+                backTag = "agx_adv_back"
+            )
+            if (subsection != null) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(StripDimens.ParamRowHeight)
+                ) {
+                    FilmNumericRow(
+                        quick = agxQuick,
+                        items = subsection.items,
+                        widths = widths,
+                        onScrubParam = { key, value -> dispatchAgx(dispatch, key, value) },
+                        onResetParam = { key -> dispatchAgx(dispatch, key, null) },
+                        modifier = Modifier.fillMaxSize(),
+                        helpFor = { agxHelp(it) }
+                    )
+                }
+            }
+        }
+    }
+}
+
 private const val LOOK_SHEET_LOOKS = "LOOKS"
 private const val LOOK_SHEET_ADV = "ADV"
 
@@ -809,7 +815,7 @@ private fun lookCardKind(id: com.rawr.camera.model.RenderProfileSelection): Stri
 }
 
 /** The values RESET replaced: tone controls, render exposure and (AgX look) the AgX controls by strip key. */
-private class LookSnapshot(
+internal class LookSnapshot(
     val tone: Map<com.rawr.camera.model.ToneParameter, Int>,
     val renderExposureTenths: Int,
     val agx: Map<String, Float>
@@ -833,7 +839,7 @@ private class LookSnapshot(
     }
 }
 
-private fun resetLook(state: CaptureUiState, agxQuick: com.rawr.camera.model.FilmSimQuickState?, dispatch: CaptureDispatch) {
+internal fun resetLook(state: CaptureUiState, agxQuick: com.rawr.camera.model.FilmSimQuickState?, dispatch: CaptureDispatch) {
     TonemapCatalog.tone.forEach { descriptor ->
         val parameter = requireNotNull(descriptor.param)
         val current = TonemapCatalog.valueOf(state, parameter)

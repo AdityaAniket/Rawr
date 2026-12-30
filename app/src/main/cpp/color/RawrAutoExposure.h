@@ -619,6 +619,16 @@ class ExposureFilter {
         v_ = (c - w * (y + c * dt)) * decay;
         return x_;
     }
+    // The value stays; the measurement goes on.
+    double wait(double desired, std::uint64_t timestampNs, const FilterPolicy& p = {}) noexcept {
+        if (!primed_ || !std::isfinite(desired) || timestampNs <= lastNs_) return x_;
+        const double dt = std::min(double(timestampNs - lastNs_) * 1e-9, 0.2);
+        lastNs_ = timestampNs;
+        measured_ += (desired - measured_) * (1.0 - std::exp(-dt / p.measureTauSec));
+        if (std::abs(desired - measured_) > p.sceneChangeEv) measured_ = desired;
+        v_ = 0.0;
+        return x_;
+    }
     void snap(double value) noexcept {
         x_ = measured_ = goal_ = value;
         v_ = 0.0;
@@ -740,9 +750,15 @@ class Controller {
         // Clamp the desire to what the sensor (+ digital cap) can deliver, so
         // the viewfinder never has to show an exposure the photo cannot get.
         const auto reachable = solve(requestFor(m->desiredLogExposure - headroom, s)).logExposure() + headroom;
-        const double target = filter_.update(reachable, f.timestampNs, fp);
+        // After startFrom with [waitNs]: a darkening is shown once the sensor has it, which takes about 0.6 s after a switch. Shown
+        // before, what the old exposure clipped was a flat grey.
+        const bool leads = f.timestampNs < leadUntilNs_;
+        const bool waits = leads && f.timestampNs < waitUntilNs_ && reachable < filter_.value() - double(fp.startEv) &&
+                           f.logExposure > reachable + 0.5;
+        if (!waits) waitUntilNs_ = 0;
+        const double target = waits ? filter_.wait(reachable, f.timestampNs, fp) : filter_.update(reachable, f.timestampNs, fp);
         const double sensorTarget =
-            fp.sensorLeadsDarkening && filter_.measured() < target - double(fp.startEv) ? filter_.measured() : target;
+            (leads || fp.sensorLeadsDarkening) && filter_.measured() < target - double(fp.startEv) ? filter_.measured() : target;
         Step step{solve(requestFor(sensorTarget - headroom, s)), target, *m, headroom};
         // Requests only change by a visible-to-the-sensor amount; the
         // residual gain covers the rest exactly (no stream of tiny
@@ -766,6 +782,16 @@ class Controller {
         filter_.reset();
         headroom_ = extraHeadroom_ = 0.0;
         headroomNs_ = 0;
+        waitUntilNs_ = leadUntilNs_ = 0;
+    }
+    // Rawr 17U fork (Minh, Dec 27): the lens takes over at the brightness the last one showed (camera/LensHandover.h) and
+    // eases from there, as with any change of light. Right after restartMeter, with the frame about to be metered.
+    // [waitNs]: a darker exposure is asked of the sensor at once and shown from when it has it, this long at most.
+    void startFrom(double logExposure, std::uint64_t timestampNs, const FilterPolicy& fp = {}, std::uint64_t waitNs = 0) noexcept {
+        if (!std::isfinite(logExposure) || timestampNs == 0) return;
+        (void)filter_.update(logExposure, timestampNs - 1, fp);
+        waitUntilNs_ = waitNs ? timestampNs + waitNs : 0;
+        leadUntilNs_ = waitNs ? timestampNs + waitNs + 1'500'000'000ULL : 0;
     }
     // Viewfinder/still gain (EV) bringing a frame of realized logExposure to
     // the target in effect at the frame's timestamp (the latest metered frame
@@ -855,6 +881,7 @@ class Controller {
         float residualEv = 0.0f;
     };
     ExposureFilter filter_;
+    std::uint64_t waitUntilNs_ = 0, leadUntilNs_ = 0;  // startFrom
     std::array<Entry, 256> ring_{};  // ~8 s at 30 fps: covers the ZSL reference
     std::size_t next_ = 0;
     struct TargetEntry {

@@ -105,7 +105,9 @@ SessionEngine::SessionEngine(std::string filesDir) : filesDir_(std::move(filesDi
         std::lock_guard<std::mutex> lock(mu_);
         LOGI("CONFIGURE_PREVIEW_LOCKED generation=%llu", static_cast<unsigned long long>(generation));
         // Camera 0: a lens comes back with its own, older generation.
-        if (generation < cameraSetupGeneration_ && otherSlotOf(generation) < 0) return false;
+        if (generation < cameraSetupGeneration_ && otherSlotOf(generation) < 0 &&
+            comingLens_.load(std::memory_order_acquire) != generation)
+            return false;
         cameraSetupGeneration_ = generation;
         capture_.multiframe().setRecordingProbe([this] { return videoSession_.ready(); });
         capture_.multiframe().setFullSizeExpected(metadata.photoStream);
@@ -153,6 +155,9 @@ SessionEngine::SessionEngine(std::string filesDir) : filesDir_(std::move(filesDi
                  static_cast<unsigned long long>(otherSlotGeneration_[i]), i);
             freeOtherSlotLocked(i);
         }
+        comingLens_.store(0, std::memory_order_release);
+        slotLens_[activeIngressSlot_].reset();
+        slotReader_[activeIngressSlot_].store(generation, std::memory_order_release);
         auto* window = createRawInputWindow(generation, width, height, format);
         if (window) {
             cameraReaderGeneration_ = generation;
@@ -272,7 +277,14 @@ SessionEngine::SessionEngine(std::string filesDir) : filesDir_(std::move(filesDi
         rawrcam::video::VideoKeptArea kept{}, keptHighFps{};
         {
             std::lock_guard<std::mutex> lock(mu_);
-            if (otherSlotOf(generation) < 0) return;
+            if (metadata.cfaBlock > 1u) {  // an in-sensor zoom's colour layout: its stage is ready before the first switch
+                try { vulkanContext_.prepareRemosaic(); }
+                catch (const std::exception& e) { LOGE("REMOSAIC_PREWARM_START_FAILED %s", e.what()); }
+            }
+            // A sensor mode of a lens there (DCG, in-sensor zoom) has no reader of its own; its size may still be new.
+            if (otherSlotOf(generation) < 0 && metadata.geometry.rawBufferWidth == realtime_.rawWidth() &&
+                metadata.geometry.rawBufferHeight == realtime_.rawHeight())
+                return;
             width = metadata.geometry.rawBufferWidth;
             height = metadata.geometry.rawBufferHeight;
             kept = rawrcam::video::contextKeptArea(width, height, metadata, false);
@@ -288,9 +300,19 @@ SessionEngine::SessionEngine(std::string filesDir) : filesDir_(std::move(filesDi
                 return heldFrameCount_[i].load(std::memory_order_acquire);
         return 0;
     };
+    callbacks.readerCarries = [this](uint64_t reader, uint64_t lens, int64_t fromNs) {
+        // No mu_, as heldRawFrames.
+        for (int i = 0; i < kRawSlots; ++i) {
+            if (reader == 0 || slotReader_[i].load(std::memory_order_acquire) != reader) continue;
+            if (frameIngressSlot_.load(std::memory_order_acquire) == i) comingLens_.store(lens, std::memory_order_release);
+            slotLens_[i].follow(lens, fromNs);
+        }
+    };
     callbacks.promoteStandbyRawWindow = [this](uint64_t generation) {
         std::lock_guard<std::mutex> lock(mu_);
-        const int next = otherSlotOf(generation);
+        // An in-sensor zoom (or the plain lens after it) takes over the reader that is already the viewfinder's.
+        const bool sameReader = generation != 0 && comingLens_.load(std::memory_order_acquire) == generation;
+        const int next = sameReader ? activeIngressSlot_ : otherSlotOf(generation);
         if (next < 0 || generation != cameraSetupGeneration_ || !realtime_.configured() ||
             realtime_.generation() != generation) {
             LOGE("RAW_READER_STANDBY_PROMOTE_REFUSED generation=%llu slot=%d setup=%llu",
@@ -300,6 +322,7 @@ SessionEngine::SessionEngine(std::string filesDir) : filesDir_(std::move(filesDi
         }
         const int previous = activeIngressSlot_;
         if (cameraReaderGeneration_) rawReaderUsage_.readerDestroyed(cameraReaderGeneration_);
+        if (!sameReader) {
         // The reader left behind keeps the old lens: its frames are dropped from here.
         otherSlotGeneration_[previous] = cameraReaderGeneration_;
         otherSlotShown_[previous] = cameraReaderGeneration_ != 0;
@@ -307,9 +330,13 @@ SessionEngine::SessionEngine(std::string filesDir) : filesDir_(std::move(filesDi
         otherSlotShown_[next] = false;
         activeIngressSlot_ = next;
         frameIngressSlot_.store(next, std::memory_order_release);
+        }
         // The ingress queue's depth fits the reader now shown (a bigger lens has fewer images to spare).
-        if (slotIngressImages_[next] != 0) ingressQueue_.setMaxImages(slotIngressImages_[next]);
+        if (slotIngressImages_[next] != 0) {
+            ingressQueue_.setMaxImages(slotIngressImages_[next]);
+        }
         ingressQueue_.setActiveGeneration(generation);
+        comingLens_.store(0, std::memory_order_release);
         cameraReaderGeneration_ = generation;
         constexpr uint64_t kGpuUsage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_DATA_BUFFER |
                                        AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
@@ -319,7 +346,7 @@ SessionEngine::SessionEngine(std::string filesDir) : filesDir_(std::move(filesDi
                                                         rawFrameIngress().requestedUsage() & kGpuUsage),
             steadyMillis());
         LOGI("RAW_READER_STANDBY_PROMOTED generation=%llu left=%llu slot=%d", static_cast<unsigned long long>(generation),
-             static_cast<unsigned long long>(otherSlotGeneration_[previous]), activeIngressSlot_);
+             static_cast<unsigned long long>(sameReader ? 0 : otherSlotGeneration_[previous]), activeIngressSlot_);
         return true;
     };
     callbacks.destroyCaptureWindow = [this](uint64_t generation) {
@@ -779,7 +806,9 @@ void SessionEngine::enqueueRawFrame(imaging::AcquiredRawFrame frame) { ingressQu
 // Rawr 17U fork, mikebilly (Dec 15): a held reader's frames (the next lens warming up, or the lens left behind) go
 // straight back to the camera; the viewfinder's go on as before.
 void SessionEngine::onRawIngressFrame(int slot, imaging::AcquiredRawFrame frame) {
-    if (frameIngressSlot_.load(std::memory_order_acquire) != slot) {
+    frame.generation = slotLens_[slot].of(frame.generation, int64_t(frame.timestampNs));
+    if (frameIngressSlot_.load(std::memory_order_acquire) != slot ||
+        (frame.generation != 0 && comingLens_.load(std::memory_order_acquire) == frame.generation)) {
         // The controller watches a lens's RAW arrive here before it swaps the lens in.
         if (heldFrameGeneration_[slot].load(std::memory_order_relaxed) != frame.generation) {
             heldFrameCount_[slot].store(0, std::memory_order_relaxed);
@@ -814,6 +843,8 @@ ANativeWindow* SessionEngine::createStandbyRawWindowLocked(uint64_t generation, 
     const std::size_t maxImages =
         imaging::realtimeRawReaderMaxImages(0, std::uint64_t(width) * height * 2u);
     try {
+        slotLens_[slot].reset();
+        slotReader_[slot].store(generation, std::memory_order_release);
         ANativeWindow* window =
             rawIngressSlots_[slot].create(generation, width, height, format, usage, uint32_t(maxImages));
         otherSlotGeneration_[slot] = generation;
