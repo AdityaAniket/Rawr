@@ -47,6 +47,13 @@ float videoHighlightsEv() noexcept {
     if (__system_property_get("debug.rawr.video_highlights_ev", value) <= 0) return 0.3f;
     return std::clamp(float(std::atoi(value)) * 0.01f, 0.0f, 1.0f);
 }
+// Rawr 17U fork: RAWR 17U LUMA's open-sun lift in Video (luma17u::videoOpenSunLiftEv). debug.rawr.video_open_sun: hundredths
+// of an EV at most (0 = off, a photo's 80 by default).
+float videoOpenSunMostEv() noexcept {
+    char value[PROP_VALUE_MAX] = {};
+    if (__system_property_get("debug.rawr.video_open_sun", value) <= 0) return rawrcam::color::luma17u::k17uBrightLiftEv;
+    return std::clamp(float(std::atoi(value)) * 0.01f, 0.0f, 1.5f);
+}
 }  // namespace
 
 SessionFrameCallbacks::SessionFrameCallbacks(SessionEngine* engine) : engine_(engine) {}
@@ -412,6 +419,11 @@ void SessionFrameCallbacks::updateRawrAe(const image_scopes::SceneExposureStatsD
         meterPolicy.targetKey *= std::exp2(videoLiftEv);
         meterPolicy.linearMeanTarget *= std::exp2(videoLiftEv);
     }
+    // RAWR 17U LUMA in Video, not in LOG (CaptureSettingsSync.kt).
+    const bool videoLuma =
+        context.video && context.config.tuned17u && context.config.metering == 0 && !context.spotActive && !loficActive;
+    if (videoLuma)
+        meterPolicy.brightLiftEv = rawrcam::color::luma17u::videoOpenSunLiftEv(videoOpenSunMostEv(), sceneHighlightsCut_);
     const float videoBackEv =
         context.video && sceneHighlightsCut_ > 0.0f
             ? videoHighlightsEv() * std::min(1.0f, sceneHighlightsCut_ / ae::kViewHighlightsMost) : 0.0f;
@@ -424,8 +436,7 @@ void SessionFrameCallbacks::updateRawrAe(const image_scopes::SceneExposureStatsD
         setDayBlue(daylight17u ? look.blue : 0.0f, daylight17u,
                    sceneToneNs_ && timestampNs > sceneToneNs_ ? double(timestampNs - sceneToneNs_) * 1e-9 : 1.0);
         if (context.video) {
-            const bool holds = context.config.tuned17u && context.config.metering == 0 && !context.spotActive && !loficActive;
-            const float share = holds ? videoHighlightsShare() : 0.0f;
+            const float share = videoLuma ? videoHighlightsShare() : 0.0f;
             setVideoSceneTone(share > 0.0f ? share * rawrcam::color::luma17u::videoHighlightsCut(
                                                          f, settings.night, step->headroomEv, sceneBaseRange)
                                            : 0.0f, timestampNs);

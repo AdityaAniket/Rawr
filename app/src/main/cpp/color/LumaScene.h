@@ -128,5 +128,11 @@ inline float videoHighlightsCut(const ae::FrameObservation& f, ae::NightLook nig
     return ae::viewHighlightsCut(m->brightTenthEv, baseRange) * ae::backlitSceneWeight(m->sceneEv100, m->highlightNeedEv, p) *
            (1.0f - k17uCloudyShare * m->cloudy);
 }
+// Video in open sun (Dec 30, 16:47, a beach under a clear sky: a photo came out 0.7 EV over the key, the recording 0.3, with
+// its brightest 1% at 189 of 255): the photo's open-sun lift (MeterPolicy::brightLiftEv), only as far as the highlights have
+// room. A bright view being held down (highlightsCut, slider units) takes it off: that one must not come up.
+inline float videoOpenSunLiftEv(float mostEv, float highlightsCut) noexcept {
+    return std::max(0.0f, mostEv) * (1.0f - std::clamp(highlightsCut / ae::kViewHighlightsMost, 0.0f, 1.0f));
+}
 
 }  // namespace rawrcam::color::luma17u

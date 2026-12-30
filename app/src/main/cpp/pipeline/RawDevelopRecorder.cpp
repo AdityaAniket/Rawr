@@ -651,11 +651,24 @@ RawDevelopRecordResult RawDevelopRecorder::record(const RawDevelopRecordInput& i
     const auto frameAim = rawrcam::camera::shownZoom(in.metadata.cameraContext.get(),
                                                      rawrcam::camera::ZoomReader::Viewfinder, in.videoCropOutWidth != 0);
     if (in.sceneExposureEnabled && in.diagnosticMode == 0u) {
+        auto meterWindow = rawrcam::camera::zoomMeterWindow(frameAim);
+        // Rawr 17U fork (Dec 30): before REC at 60 fps the meter also counted the 512 black rows below the picture, so the
+        // viewfinder was 0.3 to 0.7 EV lighter than the recording, which does not have them, and went darker at REC.
+        if (in.videoCropOutWidth != 0 && in.videoHighFps && in.metadata.cameraContext) {
+            const auto area = rawrcam::video::keptMeterArea(
+                in.rawWidth, in.rawHeight,
+                rawrcam::video::contextKeptArea(in.rawWidth, in.rawHeight, *in.metadata.cameraContext, true));
+            if (area[2] > area[0] && area[3] > area[1]) {
+                auto aim = frameAim;
+                aim.zoom = std::min(aim.zoom, 8.0f);
+                meterWindow = aim.zoom > 1.03f ? rawrcam::camera::zoomedArea(area, aim) : area;
+            }
+        }
         recordSceneExposure(slot.command, in.slotIndex, slot.linear.view, in.previewWidth, in.previewHeight,
                             in.sensorToLinearSrgb, in.whiteBalance, in.sceneSpot, in.sceneWeighting, in.sceneFocus,
                             in.sceneSample, in.meterScale,
                             // Steve (Dec 27): zoomed in, what the screen shows is metered, as a recording does.
-                            rawrcam::camera::zoomMeterWindow(frameAim));
+                            meterWindow);
     }
 
     if (onDcpProfile_) onDcpProfile_(in.metadata.cameraContext ? in.metadata.cameraContext->dcpProfile : nullptr);

@@ -843,6 +843,10 @@ int main() {
         assert(pool > 40.0f && pool <= 50.0f && near(cut(0.3, 3.6, 1.0 / 5657.0, 5.8f, -4.5), pool, 2.0));
         assert(cut(0.3, 3.6, 1.0 / 4000.0, 10.0f) == 0.0f && cut(0.3, 3.6, 1.0 / 25.0, 5.8f) == 0.0f);
         assert(cut(0.3, 1.0, 1.0 / 4000.0, 4.0f) == 0.0f);
+        // Open sun in Video: a photo's lift, gone where the view is held down.
+        using rawrcam::color::luma17u::videoOpenSunLiftEv;
+        assert(near(videoOpenSunLiftEv(0.8f, 0.0f), 0.8, 1e-6) && near(videoOpenSunLiftEv(0.8f, 25.0f), 0.4, 1e-6));
+        assert(videoOpenSunLiftEv(0.8f, 60.0f) == 0.0f && videoOpenSunLiftEv(0.0f, 0.0f) == 0.0f);
     }
     // Rawr 17U fork, Metered::brightTenthEv: how far over mid-grey the brightest tenth is shown, with the guard and the
     // lifts counted in and the user's EV not.
