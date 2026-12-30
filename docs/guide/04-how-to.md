@@ -24,14 +24,14 @@ Short recipes for common situations. Each one uses only what parts 2 and 3 descr
 
 ## Focus by hand with peaking
 1. Drag on **AF**: right or up is farther.
-2. In **VIEW**, set **PEAKING** to FOCUS (or ALWAYS): the sharp edges are outlined.
+2. Swipe down from the top third of the picture and set **PEAKING** to FOCUS (or ALWAYS): the sharp edges are outlined.
 3. A double tap on AF returns to autofocus.
 
 ## Expose for one subject (a face against a window)
-1. Swipe down from the top third of the picture and set **MTR** to **Spot**.
+1. Tap **METER** above the picture and pick **SPOT** (in Classic: a swipe down from the top third, **MTR** > Spot).
 2. Tap the face: it is focused and the exposure is set for it.
 3. To meter one spot without moving the focus, long press there instead (any metering mode).
-4. **RESET** in the exposure row puts MTR back to Matrix when you are done.
+4. **RESET** in the exposure row puts the metering back to Matrix when you are done.
 
 ## Catch something that moves (a bird at a feeder, a passing car)
 1. Phone on a tripod or a steady support, framed on where it will happen.
@@ -75,6 +75,11 @@ Short recipes for common situations. Each one uses only what parts 2 and 3 descr
 1. **VIDEO**, then **LOG** on.
 2. Codec **APV** for the highest quality (large files), or **HEVC** for smaller ones.
 3. **Open Gate** records the whole 4:3 sensor, so you can reframe to any shape later.
+
+## Keep every lens on dual gain (or on full resolution)
+1. In Studio or Minimal, swipe down on the lower part of the picture.
+2. Tap **DG ALL** (or **FULLRES ALL**). The lens keys now hold only those variants, and the zoom stays on them.
+3. The round arrow at the end of the row puts every lens back on Normal.
 
 ## Use a DCP colour profile
 1. Tap **DCP**: in Studio and Minimal it is in the Fn row; in Classic it is in the top bar, between WB and VIEW

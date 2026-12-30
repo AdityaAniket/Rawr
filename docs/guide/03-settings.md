@@ -27,7 +27,7 @@ the Xiaomi 17 Ultra.
 - **Multi-lens Camera (test)** *(17 Ultra)*: 0.6x, 1x and 3.2x at once, one DNG from each per press.
 - **Comparison Lenses (test)** *(17 Ultra)*: adds the lenses the Q lenses replaced (1x 50>25, Tele 200>50 and
   200>25), for side-by-side tests. Off by default.
-- **Lens switch** *(17 Ultra, in testing)*: **Seamless** (the default) keeps 0.6x, 1x and Tele (Normal) in one camera, so the
+- **Lens switch** *(17 Ultra, in testing)*: **Seamless** (the default) keeps 0.6x, 1x and Tele in one camera (Normal, DCG, DSG and ISZ), so the
   viewfinder and a recording go on through a switch; **Classic** closes one lens and opens the next (about 0.6 s).
 - **S/I Toggle:** one tap between ISO priority (still scenes) and shutter priority (motion), each with its own
   value (**ISO Priority Value**, **Shutter Priority Value**). Picked from a list: Off, **Top bar** (a button next to
@@ -179,7 +179,7 @@ the camera made it, and on another one the values are worked out from the RAW.
 ### Film Simulation
 
 Renders the picture through a film negative and a print paper instead of the standard tone mapping. The switch
-turns it on; the quickest way to choose a film is the **FILM** sheet on the capture screen (part 2).
+turns it on; the quickest way to choose a film is the **FILM** key on the capture screen (part 2).
 
 - **Preset / Current preset:** the factory film looks and yours. **Save & manage** saves the current look as a
   preset, updates, renames, exports or deletes one, and imports a look file (also from a JPEG or DNG taken with
@@ -266,6 +266,9 @@ Encoder settings apply to the next recording.
   RAW/<clip>_CinemaDNG. **Lossless JPEG** keeps the size and opens in DaVinci Resolve and Adobe apps;
   **Uncompressed** (about 2.5x larger) is for apps that do not read compressed DNGs. Tap a clip to convert it,
   or **Convert another .rraw**.
+- **2x and 8.6x in video** *(17 Ultra)*: **ISZ** (the default) uses the middle of the sensor at its full detail, up to 30 fps; on the
+  2x the focus stays where it is while recording until you tap. **Digital zoom** enlarges the 1x and the tele: less detail in
+  4K, but the focus follows by itself; while recording it needs **Pinch while recording**. RAW video always uses ISZ.
 - **Do not disturb:** turns on Do Not Disturb while recording (banners over the viewfinder can cost a frame or
   two) and restores it after. Needs Do Not Disturb access.
 - **Front camera:** the front camera recorded inside the video at the same time: **PIP** (a box in the top
@@ -317,8 +320,8 @@ The page itself is titled **Display & Control**.
   Studio and Minimal; in the top bar in Classic).
 - **Exposure row on viewfinder:** the ISO, shutter, EV, WB and AF buttons over the picture.
 - **Info bar:** the exposure readout under the top bar.
-- **Eye button shows/hides these:** adds a VF tab to the top sheet (eye button, or a swipe down from the top) to
-  turn them on and off while shooting.
+- **Eye button shows/hides these** (Classic): adds a VF tab to the top sheet (eye button, or a swipe down from the top) to
+  turn them on and off while shooting. In Studio and Minimal they are only here.
 - **Viewfinder Resolution (Photo)** and **(Video):** lower resolution means less GPU load and heat; photos and
   videos are not affected. In video, **Fast** leaves the GPU to the recording.
 - **Keep the bottom layout in landscape:** held sideways, the controls stay under the picture and only their
@@ -337,6 +340,8 @@ The page itself is titled **Display & Control**.
 - **Pinch to zoom:** digital zoom up to 28x on the lens in use, for the viewfinder, JPEG and HEVC / APV video.
   The DNG and RAW video keep the whole frame. **Pinch while recording:** recordings follow the zoom (no gyro
   stabilisation then).
+- **ISZ by itself in video** *(17 Ultra, off by default)*: with Pinch while recording, a zoom that rests at 2x, or at 8.6x on the
+  tele, goes on in the in-sensor zoom. The picture stops for up to 0.2 s at each switch; up to 30 fps, not in the dark.
 - **Full screen:** hides the status bar on the capture screen; a swipe down from the top shows it for a moment.
 - **Gallery app:** the app the gallery button opens photos in. **Automatic** uses the one Android uses.
 - **Tele Zoom Control** and **Tele Zoom Always On:** the look of the tele's optical zoom control (a bar above the
@@ -367,7 +372,7 @@ The page itself is titled **Display & Control**.
 - **Controls over the picture / Backing:** how dark the backing is where the picture runs under the controls
   (16:9 video, 3:2 and 16:9 photos).
 - **Controls over the picture / Buttons:** how solid the Relief keys themselves are over the picture, the option rows
-  that open on it too: 100% as before, 0% only their text, with a shadow. The sheets and trays (TIMER, DRIVE,
+  that open on it too: 100% as before, 0% only their text, with a shadow. The panels and trays (TIMER, DRIVE,
   LOOK, FILM, MEM...) follow it, but keep at least 35% of their backing.
 - Classic: **Controls** (sliders in the viewfinder, or Compact buttons by the shutter), **Material**, **Button
   shape** (SQUARE or PILL) and **Surfaces**.

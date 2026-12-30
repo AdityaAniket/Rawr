@@ -8,7 +8,8 @@
 | The picture is black or frozen | Close Rawr completely (swipe it out of the recent apps) and open it again |
 | A key you use disappeared (Studio, Minimal) | **Fn > EDIT**: it may be hidden (+ brings it back) or in the other row (tap it) |
 | The photo takes a while to appear | Multiframe merges, 50 and 200 MP photos are processed after the shot; the gallery button shows it when done |
-| Coloured dots in long exposures | Hot pixels: frames of 1/8 s or longer are repaired; report it if dots remain |
+| Coloured dots in the dark | Hot pixels: repaired in Rexture from 1/40 s, in single photos and HDR+ from 1/30 s; report it if dots remain |
+| Photos taken quickly one after another are single frames | Each merged photo holds its frames until it is done; at 25 frames, about two fit. Wait a second or two, or lower **FRAMES** |
 | LOFIC does not work | It needs Anton Tretiakov's root module and was tested only on some xiaomi.eu builds |
 
 ## Reporting a problem

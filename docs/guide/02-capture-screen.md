@@ -31,14 +31,25 @@ From top to bottom:
    with the rest of the camera roll, in the app chosen in **Settings > Display & Control > Gallery app**. Fn
    (the round key beside the shutter) opens a second row of options over the bottom of the picture, for example
    FILE, DCP, P.FRAME, VIEW, SETUP and **EDIT**. Beside Fn, **LOOK** shows the look in use and
-   opens its sheet.
+   opens its panel.
 6. **The modes:** PHOTO, VIDEO, NIGHT, LONG and PANO (see 2.5).
 
-Whatever a key opens (a value's ruler, a list, the LOOK sheet, VIEW) appears over the bottom of the picture,
-one at a time. A key with several values (TIMER, DRIVE, the chips of the NIGHT, LONG and DRIVE rows, MTR, SHUT and
+Whatever a key opens (a value's ruler, a list, the options, LOOK or FILM) appears over the bottom of the picture,
+one at a time. A key with several values (TIMER, DRIVE, the chips of the NIGHT, LONG and DRIVE rows, METER and
 the others) opens them all to pick from, as FORMAT does: in Studio and Minimal as a tray of keys over the bottom of
 the picture, in the other screens as a list at the key. Pick one and the tray closes; nothing steps through the
 values one tap at a time.
+
+### Swipes on the picture (Studio and Minimal)
+
+| Swipe | What it opens |
+|---|---|
+| **Down, from the top third** | The **options**: frames, metering, peaking, scopes (see 2.6) |
+| **Down, on the rest of the picture** | The **lens filter**: which variants the lens keys hold (see 2.4) |
+| **Up** | The **quick adjustments** (see 2.7) |
+
+Each is one panel over the bottom of the picture, all its keys in view. A swipe down closes it; the options and the lens
+filter also close by themselves after 8 s without a touch. A long press on a key explains it.
 
 ### Minimal
 
@@ -65,7 +76,7 @@ Backing**, from 0% (fully transparent) to 100% (black), 55% by default.
 | Gesture | What it does |
 |---|---|
 | Tap a key | Moves it between the row above the picture and the Fn row |
-| Hold and drag | Changes its place in its row |
+| Hold and drag | The key follows your finger: along its row, or to the other one |
 | **-** / **+** | Hides it / shows it again (options, exposure values and lenses) |
 | RESET | Puts this mode back as it came |
 | DONE | Finishes |
@@ -126,8 +137,8 @@ A value you have set yourself is shown in the theme's colour; one the camera is 
 
 ### Metering, Spot and RESET
 
-With Rawr AE (the default), **MTR** in the top sheet (a swipe down from the top third of the picture) chooses how
-the camera reads the light: **Matrix** (the whole frame, the centre counts a little more), **Centre**, **Average**,
+With Rawr AE (the default), **METER** in the row above the picture (in Classic, **MTR** in the top sheet: a swipe down from
+the top third of the picture) chooses how the camera reads the light: **Matrix** (the whole frame, the centre counts a little more), **Centre**, **Average**,
 **Highlight** (keeps the brightest areas just below white) and **Spot**.
 
 - **Spot** meters a small circle where you tap to focus: tap the face of someone against a bright window, and
@@ -135,8 +146,8 @@ the camera reads the light: **Matrix** (the whole frame, the centre counts a lit
   starts the spot where the focus is.
 - A **long press** on the picture meters a spot there without moving the focus, in any metering mode.
 - **RESET** in the exposure row puts the lens in use back to Auto (exposure mode, ISO, shutter, EV, white
-  balance and focus) and also MTR to Matrix and SHUT (the slowest auto shutter) to Auto; **UNDO** brings
-  everything back for a few seconds. A double tap on **MTR** or **SHUT** puts just that one back.
+  balance and focus) and also the metering to Matrix and the slowest auto shutter (MAX SHUTTER) to Auto; **UNDO** brings
+  everything back for a few seconds.
 
 Tip: Matrix suits most scenes. Use Spot when the subject is much brighter or darker than its surroundings (a
 stage, a backlit portrait), and Highlight for scenes where the bright parts matter most (sunsets, neon signs).
@@ -167,12 +178,37 @@ Under each key's name is the **variant** in use: the same camera run in another 
   use steps to its next variant instead of opening the list.
 - **Drag sideways on the lens buttons** for the **zoom dial** *(in testing)*: one arc through the lenses, the tele's optics and
   digital zoom, 0.6x to 120x on the 17 Ultra. Drag left to zoom in; let go and it closes.
-- On the 17 Ultra, 0.6x, 1x and 3.2x in **Normal** switch without a stop *(in testing)*. The other variants still close
-  one camera and open the next, about 0.6 s. **Settings > Photo > Capture > Lens switch > Classic** brings that back for
+- On the 17 Ultra, 0.6x, 1x and 3.2x switch without closing the camera *(in testing)*, in Normal, DCG, DSG and ISZ; the picture stops
+  for 0.1 to 0.2 s at most changes. The 50 MP, LOFIC and front lenses still close one camera and open the next, about 0.6 s. **Settings > Photo > Capture > Lens switch > Classic** brings that back for
   all of them.
 - A press of the shutter **while the lens is still switching** waits for the new lens (up to 3 s) and then takes
-  the photo, so it is not lost. That first photo is a single frame, even with MULTI-F on, because the new lens has
-  no frames yet to merge; wait about a second after a switch for a merged photo.
+  the photo, so it is not lost. Where the camera had to close, that first photo is a single frame, even with MULTI-F on.
+  Without closing, a merged photo waits up to 1 s for the new lens's frames, and can have fewer of them than usual.
+- **Held sideways**, more than four lenses stand in two rows; while recording, the lens keys sit by your thumb.
+
+### The lens filter (Studio and Minimal)
+
+A **swipe down on the lower part of the picture** picks which variants the lens keys hold:
+
+| Key | What it does |
+|---|---|
+| **ALL** | The lens in use holds all its variants |
+| **FULLRES** / **DG** | The lens in use holds only its full-resolution / dual-gain ones; the other lenses stay as they are. With FULLRES a second row picks which one |
+| **FULLRES ALL** / **DG ALL** | The same on every lens. With DG ALL the zoom stays on dual gain from one lens to the next |
+| **The round arrow** | Every lens back to Normal |
+
+A tap on the lit key takes it off. Each lens remembers its own filter, also after the app is reopened.
+
+### 2x ISZ and 8.6x ISZ (Xiaomi 17 Ultra, *in testing*)
+
+Two keys of their own in the lens row: the in-sensor zoom of the 1x and of the tele, always, in the dark too. The tele's list
+also has a **6.4x ISZ**, whose optics move up to 8.6x.
+
+- **By itself:** a zoom that rests at 2x, or at 8.6x on the tele, goes on in the in-sensor zoom when there is enough light.
+- **Focus on 2x ISZ:** Rawr finds the sharpest distance itself, in about 3 s, when you go to it or tap. It then holds it until you
+  turn the phone or the scene changes; a photo waits for it. While recording it moves only when you tap.
+- **In video**, **Settings > Video > 2x and 8.6x in video** chooses between ISZ (more detail) and digital zoom (less detail in 4K,
+  the focus follows by itself).
 
 ### The variants (Xiaomi 17 Ultra)
 
@@ -207,15 +243,21 @@ less noise (hold the phone still until the shutter is ready again). The options 
 | **FORMAT** | The photo's shape: Full (the whole sensor), 3:2, 5:4, 1:1, 16:9, 2.39 Scope or XPan. Only the JPEG is cropped; the DNG stays whole |
 | **TIMER** | The self-timer (3, 5 or 10 s) and, in Photo, **AUTO TRIGGER** (see below) |
 | **FLASH** | OFF, AUTO, ON or TORCH. A long press goes straight to TORCH and back |
-| **METER** | How Rawr AE meters: MATRIX, CENTRE, AVG, HIGH or SPOT (the same as MTR under VIEW). Not in NIGHT and LONG |
+| **METER** | How Rawr AE meters: MATRIX, CENTRE, AVG, HIGH or SPOT. Not in NIGHT and LONG |
 | **FILM** | A film simulation over the look (see LOOK) |
 | **MULTI-F** | Multiframe: the merge and its number of frames (Rexture, HDR+ Quality, HDR+ Bracketed) |
 | **DRIVE** | SINGLE, BURST, INTERVAL, BRACKET, DOUBLE or DIPTYCH (see below) |
 | **FILE** (Fn) | DNG, JPEG or both |
 | **P.FRAME** (Fn) | A frame drawn on the finished photo (see below) |
 
-**LOOK** (beside Fn) shows the look in use; a tap opens the looks as cards you swipe through, with their
-settings in tabs.
+**LOOK** (beside Fn) shows the look in use; a tap opens its panel: the looks in a row and, under them, every value of the one
+in use.
+
+- **Drag a value sideways** to change it, **tap** it for its ruler, **double tap** to put it back.
+- **RESET** puts them all back; for 5 seconds it reads **UNDO**.
+- On an AgX look, **ADV** shows the rest of its values.
+
+In Classic it is a sheet with the looks as cards and their settings in tabs.
 
 #### DRIVE (*in testing*)
 
@@ -266,9 +308,10 @@ look and FILE apply as usual.
 
 #### FILM
 
-**FILM** turns the film simulation on and opens the **film sheet**: the stocks as cards in tabs (PRESETS,
-NEGATIVE, CINEMA, SLIDE, **B&W**, PAPER, FILTER, GRAIN, HALATION). A tap uses a card; **hold** a card to see it on
-half of the picture without changing anything.
+**FILM** turns the film simulation on and opens its panel, in the same place as LOOK's: the kinds of film (PRESETS, NEGATIVE,
+CINEMA, SLIDE, **B&W**), the films of the one picked, then PAPER, FILTER, GRAIN and HALATION, and the exposures (FILM EV,
+PUSH, PRINT EV). A tap uses a film; **hold** one to see it on half of the picture without changing anything. **ALL PARAMS**
+shows every film value, **RESET** goes back, **LOOKS** opens the looks. In Classic it is a sheet with tabs.
 
 - Besides the Kodak and Fujifilm stocks, there are stocks from Felix Jablonka's **FLX Film Lab**: Konica Centuria
   100 and 1600 and Impresa 50, Agfa Optima II 100 and Portrait XPS 160, Kodachrome 25, and 19 black-and-white films
@@ -306,10 +349,12 @@ the frame rate, **LOG**, the frame's shape (cinema formats from 1.43:1 to 2.76:1
   stabilisation** and **Lighter stabilisation** are in Settings > Video (part 3).
 - **LOG:** the log profiles for grading. The HDR profiles (HDR HLG and HLG ODRT, HDR PQ and PQ ODRT) are HDR
   pictures, not log: they are greyed out unless the codec is DV (the HLG pair) or HDR10 (the PQ pair).
-- **FILM** (*in testing*): the film simulation in the recording too (SDR, up to 30 fps), with the film sheet as in
+- **FILM** (*in testing*): the film simulation in the recording too (SDR, up to 30 fps), with the film panel as in
   Photo. The key is at the right end of the row above the picture. Halation, the scanner and the print diffusion are photo only.
   With LOG or HDR on, above 30 fps or with a lens DCP the recording leaves the film out, and the key shows LOG,
   30+ or DCP instead of ON.
+- **A lens DCP** colours the recording too. *In testing:* the first take with one after opening Rawr can stop for a moment at
+  the start.
 - **RACK FOCUS:** with manual focus (drag on **AF**), three keys appear on the picture's left edge. Focus on the
   first subject and tap **A**; focus on the second and tap **B** (a long press on A or B clears it). The third key
   glides the focus from one to the other over 1, 2, 4, 6 or 10 s (a long press picks the time), easing in and out,
@@ -325,7 +370,7 @@ the frame rate, **LOG**, the frame's shape (cinema formats from 1.43:1 to 2.76:1
 
 ### Night (*in testing*)
 
-For shots on a tripod or a steady surface. In a row at the bottom of the picture:
+For shots on a tripod or a steady surface. NIGHT keeps a lens of its own; leaving it goes back to the lens Photo was on. In a row at the bottom of the picture:
 
 - **PLAN:** AUTO, LOW LIGHT, ASTRO or **STAR TRAILS** (ASTRO and STAR TRAILS move to the 1x with focus at
   infinity).
@@ -381,15 +426,26 @@ JPEG, saved beside them.
 
 ## 2.6 Monitoring
 
-What helps you judge the picture is in the **VIEW** sheet: swipe down on the top third of the picture, or Fn > VIEW:
+In Studio and Minimal, what helps you judge the picture is in the **options**: swipe down from the top third of the picture, or
+Fn > VIEW. All of it is in view at once:
 
-- **SCOPES:** WAVEFORM (LUMA, RGB or PARADE) and VECTORSCOPE, as a small card over the picture, with lines at 0, 50 and 100% and
-  clipping in red.
-- **MONITOR > PEAKING:** OFF, FOCUS (while you focus by hand) or ALWAYS (also in autofocus, to see what is in focus), and
-  how strong it is (PEAKING LEVEL: LOW, NORMAL or HIGH).
-- **Level meter** and **Light meter** (lux, EV, colour temperature, flicker): **Settings > Display & Control**.
-- A swipe down on the top third of the picture opens the **top sheet**: exposure mode, the frames per lens, and the
-  monitoring and viewfinder panels.
+| Key | What it does |
+|---|---|
+| **FRAMES** | How many photos are merged on this lens: tap or slide on the strip; a double tap goes back to the default |
+| **AUTO EXPOSURE** | Rawr's own auto exposure or the camera's |
+| **MAX SHUTTER** | The slowest shutter auto exposure may use |
+| **OWN MF** / **OWN LOOK** | This lens keeps its own multiframe settings / its own look |
+| **PEAKING**, **PEAK LEVEL** | Outlines what is sharp: OFF, FOCUS (while you focus by hand) or ALWAYS, and how strongly (LOW, NORMAL, HIGH) |
+| **HIGHLIGHTS**, **SHADOWS** | Marks what is clipped in the RAW, and what goes black |
+| **FALSE COLOUR** | Shows the exposure as colours |
+| **WAVEFORM**, **VECTORSCOPE** | The scopes, as a small card over the picture: LUMA, RGB or PARADE, with lines at 0, 50 and 100% and clipping in red |
+| **RESET LENS** | Exposure, white balance and focus of this lens back to automatic |
+
+In Classic the same swipe, or the eye button, opens the **top sheet**, with tabs: exposure mode, the frames per lens, and the
+monitoring and viewfinder panels.
+
+**Level meter** and **Light meter** (lux, EV, colour temperature, flicker), and what shows on the screen (the exposure row, the
+info bar, the lens bar and the size of its buttons) are in **Settings > Display & Control**.
 
 ## 2.7 Quick adjustments: swipe up
 
