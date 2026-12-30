@@ -17,7 +17,9 @@ CameraControlState CameraDeviceSession::physicalInitialControls(const LensRoute&
     const auto& o = own.capabilities;
     // The request goes to camera 0, which checks it against its own ranges: the lens's limits within those.
     if (o.sensitivityMax > 0 && std::max(c.sensitivityMin, o.sensitivityMin) <= std::min(c.sensitivityMax, o.sensitivityMax)) {
-        c.sensitivityMin = std::max(c.sensitivityMin, o.sensitivityMin);
+        // Rawr 17U fork: the lens's own lowest ISO, below camera 0's 50 (17U: tele 20, 0.6x 25). Seen on the phone: the
+        // camera's results give both.
+        if (o.sensitivityMin > 0) c.sensitivityMin = o.sensitivityMin;
         c.sensitivityMax = std::min(c.sensitivityMax, o.sensitivityMax);
         c.advertisedSensitivityMax = std::min(c.advertisedSensitivityMax, o.advertisedSensitivityMax);
     }
