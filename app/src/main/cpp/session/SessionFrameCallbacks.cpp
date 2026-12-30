@@ -34,6 +34,19 @@ float videoLift() noexcept {
     if (__system_property_get("debug.rawr.video_lift", value) <= 0) return 0.3f;
     return std::clamp(float(std::atoi(value)) * 0.01f, -1.0f, 1.0f);
 }
+// Rawr 17U fork: RAWR 17U LUMA's hold on a bright view, in Video (luma17u::videoHighlightsCut). debug.rawr.video_highlights:
+// percent of a photo's (0 = off, 100 by default); debug.rawr.video_highlights_ev: hundredths of an EV given back to the
+// middle tones where all of it applies (0 by default).
+float videoHighlightsShare() noexcept {
+    char value[PROP_VALUE_MAX] = {};
+    if (__system_property_get("debug.rawr.video_highlights", value) <= 0) return 1.0f;
+    return std::clamp(float(std::atoi(value)) * 0.01f, 0.0f, 2.0f);
+}
+float videoHighlightsEv() noexcept {
+    char value[PROP_VALUE_MAX] = {};
+    if (__system_property_get("debug.rawr.video_highlights_ev", value) <= 0) return 0.0f;
+    return std::clamp(float(std::atoi(value)) * 0.01f, 0.0f, 1.0f);
+}
 }  // namespace
 
 SessionFrameCallbacks::SessionFrameCallbacks(SessionEngine* engine) : engine_(engine) {}
@@ -399,7 +412,10 @@ void SessionFrameCallbacks::updateRawrAe(const image_scopes::SceneExposureStatsD
         meterPolicy.targetKey *= std::exp2(videoLiftEv);
         meterPolicy.linearMeanTarget *= std::exp2(videoLiftEv);
     }
-    if (const auto step = rawrAe_->update(f, settings, context.userEv, meterPolicy, filterPolicy);
+    const float videoBackEv =
+        context.video && sceneHighlightsCut_ > 0.0f
+            ? videoHighlightsEv() * std::min(1.0f, sceneHighlightsCut_ / ae::kViewHighlightsMost) : 0.0f;
+    if (const auto step = rawrAe_->update(f, settings, context.userEv + videoBackEv, meterPolicy, filterPolicy);
         step && (generation == 0 || context.generation == 0 || generation == context.generation)) {
         if (const auto mean = rawrcam::camera::histogramMeanEv(stats->weightedBins, clipLuma); mean && generation != 0 && !loficActive)
             shownExposure_ = {generation, timestampNs, *mean - exposure->logExposure(), step->targetLogExposure};
@@ -407,7 +423,15 @@ void SessionFrameCallbacks::updateRawrAe(const image_scopes::SceneExposureStatsD
         const SceneTone look = sceneTone(step->metered, meterPolicy, sceneBaseRange);
         setDayBlue(daylight17u ? look.blue : 0.0f, daylight17u,
                    sceneToneNs_ && timestampNs > sceneToneNs_ ? double(timestampNs - sceneToneNs_) * 1e-9 : 1.0);
-        setSceneTone(daylight17u ? look.shadows : 0.0f, look.rangeCut, look.highlightsCut, look.blacksEv, timestampNs);
+        if (context.video) {
+            const bool holds = context.config.tuned17u && context.config.metering == 0 && !context.spotActive && !loficActive;
+            const float share = holds ? videoHighlightsShare() : 0.0f;
+            setVideoSceneTone(share > 0.0f ? share * rawrcam::color::luma17u::videoHighlightsCut(
+                                                         f, settings.night, step->headroomEv, sceneBaseRange)
+                                           : 0.0f, timestampNs);
+        } else {
+            setSceneTone(daylight17u ? look.shadows : 0.0f, look.rangeCut, look.highlightsCut, look.blacksEv, timestampNs);
+        }
         // Rawr 17U fork: about every 2 s, what the meter saw, to read a photo's exposure from the log.
         if ((rawrAeLogCounter_++ % 60u) == 0u)
             __android_log_print(ANDROID_LOG_INFO, "RawrAe",
@@ -505,7 +529,23 @@ void SessionFrameCallbacks::setSceneTone(float shadows, float rangeCut, float hi
         sceneBlacks_ += (std::max(0.0f, blacksEv) - sceneBlacks_) * a;
     }
     sceneToneNs_ = timestampNs;
+    develop::rendered::videoHighlightsCut.store(0.0f, std::memory_order_relaxed);
     engine_->look_.setSceneTone(sceneShadows_, sceneRangeCut_, sceneHighlightsCut_, sceneBlacks_);
+}
+
+void SessionFrameCallbacks::setVideoSceneTone(float highlightsCut, std::uint64_t timestampNs) {
+    sceneShadows_ = sceneRangeCut_ = sceneBlacks_ = 0.0f;
+    if (sceneToneNs_ == 0) {
+        sceneHighlightsCut_ = highlightsCut;
+    } else if (timestampNs > sceneToneNs_) {
+        const double dt = std::min(double(timestampNs - sceneToneNs_) * 1e-9, 0.2);
+        sceneHighlightsCut_ += (highlightsCut - sceneHighlightsCut_) *
+                               float(1.0 - std::exp(-dt / double(rawrcam::color::luma17u::k17uVideoTauSec)));
+    }
+    if (highlightsCut <= 0.0f && sceneHighlightsCut_ < 0.5f) sceneHighlightsCut_ = 0.0f;  // the filter rests again
+    sceneToneNs_ = timestampNs;
+    develop::rendered::videoHighlightsCut.store(sceneHighlightsCut_, std::memory_order_relaxed);
+    engine_->look_.setSceneTone(0.0f, 0.0f, sceneHighlightsCut_, 0.0f);
 }
 
 SessionFrameCallbacks::Daylight17u SessionFrameCallbacks::daylight17u() const {

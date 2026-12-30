@@ -157,6 +157,7 @@ class SessionFrameCallbacks final : public pipeline::FrameLifecyclePort,
     float sceneShadows_ = 0.0f, sceneRangeCut_ = 0.0f, sceneHighlightsCut_ = 0.0f, sceneBlacks_ = 0.0f;
     std::uint64_t sceneToneNs_ = 0;
     void setSceneTone(float shadows, float rangeCut, float highlightsCut, float blacksEv, std::uint64_t timestampNs);
+    void setVideoSceneTone(float highlightsCut, std::uint64_t timestampNs);  // Video: only the highlights, slower
     std::vector<std::pair<std::uint64_t, std::unique_ptr<rawrcam::color::rawr_ae::Controller>>> rawrAeStash_;
     // Makes `generation`'s controller current (guarded by rawrAeMutex_); returns false when it starts fresh.
     bool selectRawrAeLocked(std::uint64_t generation);

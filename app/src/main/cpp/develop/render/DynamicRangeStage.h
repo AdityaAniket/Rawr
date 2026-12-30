@@ -64,6 +64,8 @@ struct DynamicRangeRecord {
 // Rawr 17U fork: the scene's base range (LlfStats::baseRange, stops) as the viewfinder last measured it, for the exposure
 // meter's look adjustments; 0 = not known (Local tone off, no frame yet).
 inline std::atomic<float> viewfinderBaseRange{0.0f};
+// Rawr 17U fork: what the scene takes off the look's Local tone Highlights in Video (slider units); 0 in Photo.
+inline std::atomic<float> videoHighlightsCut{0.0f};
 // Rawr 17U fork: the viewfinder's last statistics, for a recording's first frames: each slot applies its previous frame's
 // plan, so the first three came out without Local tone. Invalid while Local tone is off.
 class ViewfinderToneStats final {

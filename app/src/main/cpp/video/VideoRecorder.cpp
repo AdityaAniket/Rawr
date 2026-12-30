@@ -561,7 +561,11 @@ void VideoRecorder::recordDynamicRange(VkCommandBuffer command, uint32_t frameSl
                                        rawr::local_tone::ImageRef first, rawr::local_tone::ImageRef second,
                                        const std::array<float, 3>& luma) {
     const auto look = resources_.requestedLook();
-    const auto dr = look ? tonemap_integration::decodeDynamicRange(*look) : tonemap_integration::LookDynamicRange{};
+    auto dr = look ? tonemap_integration::decodeDynamicRange(*look) : tonemap_integration::LookDynamicRange{};
+    // Rawr 17U fork: a bright view held down as in a photo, as the viewfinder shows it (PreviewLookController::dynamicRange).
+    if (dr.target > 0.0f || dr.shadows != 0.0f)
+        dr.highlights = tonemap_integration::withSceneHighlightsCut(
+            dr.highlights, develop::rendered::videoHighlightsCut.load(std::memory_order_relaxed));
     if (!look || !dr.active()) {
         if (resources_.dynamicRange_) resources_.dynamicRange_->skip(frameSlot);
         return;
@@ -574,7 +578,9 @@ void VideoRecorder::recordDynamicRange(VkCommandBuffer command, uint32_t frameSl
     targets.first = first;
     if (second.image != VK_NULL_HANDLE && second.image != first.image) targets.second = second;
     targets.seed = develop::rendered::viewfinderToneStats.load();
-    resources_.dynamicRange_->recordRealtime(command, frameSlot, targets, luma, dr);
+    const auto done = resources_.dynamicRange_->recordRealtime(command, frameSlot, targets, luma, dr);
+    // Rawr 17U fork: the viewfinder's own pass rests while recording: the scene's range from here (the exposure meter's).
+    if (done.stats.valid) develop::rendered::viewfinderBaseRange.store(done.stats.baseRange, std::memory_order_relaxed);
 }
 void VideoRecorder::record(VkCommandBuffer command, uint32_t frameSlot, uint32_t imageIndex, uint32_t rawWidth,
                            uint32_t rawHeight, const VideoDemosaic::Frame& rawFrame,

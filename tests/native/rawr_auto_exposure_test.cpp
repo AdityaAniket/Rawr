@@ -816,6 +816,34 @@ int main() {
         night.sceneEv100 = -3.0f, night.cloudy = 1.0f, night.dimLiftEv = 0.44f, night.dimScale = 0.6f;
         assert(near(luma::sceneTone(night, p, 6.0f).shadows, 11.0, 0.2));
     }
+    // Rawr 17U fork, videoHighlightsCut: a pool seen from the shade is held down in Video as in a photo of it (Dec 30: 47),
+    // a room and an even beach are left alone, and it does not depend on how the recording is exposed.
+    {
+        const auto cut = [](double share, double overKeyEv, double seconds, float range, double keyEv = -4.0) {
+            std::vector<std::uint32_t> bins(rawrcam::color::kSceneKeyBins, 0u);
+            const auto bin = [](double ev) {
+                using namespace rawrcam::color;
+                return std::size_t((ev - kSceneKeyMinEv) / double(kSceneKeyMaxEv - kSceneKeyMinEv) * double(kSceneKeyBins));
+            };
+            bins[bin(keyEv)] = std::uint32_t(10000 * (1.0 - share));
+            bins[bin(keyEv + overKeyEv)] = std::uint32_t(10000 * share);
+            FrameObservation f;
+            f.weightedBins = bins.data();
+            f.clipLumaEv = 0.0f;
+            f.shutterNs = 1e9 * seconds;
+            f.iso = 50.0;
+            f.aperture = 1.67f;
+            f.logExposure = std::log2(f.shutterNs * f.iso);
+            return rawrcam::color::luma17u::videoHighlightsCut(f, NightLook::Off, 1.0f, range);
+        };
+        const float pool = cut(0.3, 3.6, 1.0 / 4000.0, 5.8f);
+        std::printf("  Video, highlights held: pool %.0f, half an EV darker %.0f, wide range %.0f, room %.0f, even %.0f\n", double(pool),
+                    double(cut(0.3, 3.6, 1.0 / 5657.0, 5.8f, -4.5)), double(cut(0.3, 3.6, 1.0 / 4000.0, 10.0f)),
+                    double(cut(0.3, 3.6, 1.0 / 25.0, 5.8f)), double(cut(0.3, 1.0, 1.0 / 4000.0, 4.0f)));
+        assert(pool > 40.0f && pool <= 50.0f && near(cut(0.3, 3.6, 1.0 / 5657.0, 5.8f, -4.5), pool, 2.0));
+        assert(cut(0.3, 3.6, 1.0 / 4000.0, 10.0f) == 0.0f && cut(0.3, 3.6, 1.0 / 25.0, 5.8f) == 0.0f);
+        assert(cut(0.3, 1.0, 1.0 / 4000.0, 4.0f) == 0.0f);
+    }
     // Rawr 17U fork, Metered::brightTenthEv: how far over mid-grey the brightest tenth is shown, with the guard and the
     // lifts counted in and the user's EV not.
     {

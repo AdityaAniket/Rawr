@@ -116,4 +116,17 @@ inline SceneTone sceneTone(const ae::Metered& m, const ae::MeterPolicy& p, float
     return out;
 }
 
+// Video (Dec 30, Paulo: a pool nearly white in the video and blue in the photo, the middle tones the same): the cut a photo
+// of the scene gets for a bright view, from the photo's own meter. f as metered; headroomEv as the recording runs it.
+constexpr float k17uVideoTauSec = 2.0f;  // photos ease over k17uShadowsTauSec: in a recording the light would be seen breathing
+inline float videoHighlightsCut(const ae::FrameObservation& f, ae::NightLook night, float headroomEv, float baseRange) noexcept {
+    auto p = ae::meterPolicyFor(int(ae::Metering::Matrix));
+    applyPolicy(p, true, baseRange);
+    p.sensorHeadroomEv = std::max(0.0f, headroomEv);
+    const auto m = ae::meter(f, night, 0.0f, p);
+    if (!m) return 0.0f;
+    return ae::viewHighlightsCut(m->brightTenthEv, baseRange) * ae::backlitSceneWeight(m->sceneEv100, m->highlightNeedEv, p) *
+           (1.0f - k17uCloudyShare * m->cloudy);
+}
+
 }  // namespace rawrcam::color::luma17u
