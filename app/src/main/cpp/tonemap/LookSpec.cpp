@@ -233,17 +233,20 @@ void addSceneBlue(LookSpec& spec, float weight) {
     // leaned to green-blue, with the whites the same: colour for the bright tones, and cyan and blue turned away from
     // green. A dark sky must not follow: more saturation, darker blues and vibrance for all tones made it navy (12:39).
     // Lavender, where only the deepest sky reaches, lifts it instead.
+    // Half of that fit since Dec 30: in full, Paulo found the blue too strong in many photos; chosen side by side on two
+    // beach photos.
     struct Node {
         std::size_t index;
         float hueDeg, saturation, brightness;  // %, as the look's sliders
     };
     constexpr Node kNodes[] = {{4, 8.0f, 5.0f, -5.0f}, {5, 6.0f, 5.0f, 0.0f}, {6, 0.0f, -10.0f, 25.0f}};  // cyan, blue, lavender
     constexpr float kChromaHighlights = 30.0f;  // %
+    constexpr float kShare = 0.5f;
     // Only a look that has the equalizer's values: filling the ones in between with 0 would change their defaults.
     if (!(weight > 0.0f) || spec.controls.size() <= c::kEqWhiteLevel) return;
     const auto add = [&](std::size_t control, float amount, float limit) {
         auto& value = spec.controls[control];
-        value = std::clamp(value + amount * weight, -limit, limit);
+        value = std::clamp(value + amount * weight * kShare, -limit, limit);
     };
     for (const Node& node : kNodes) {
         add(c::kEqHue + node.index, node.hueDeg, 180.0f);

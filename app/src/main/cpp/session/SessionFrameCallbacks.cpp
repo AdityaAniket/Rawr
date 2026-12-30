@@ -36,7 +36,7 @@ float videoLift() noexcept {
 }
 // Rawr 17U fork: RAWR 17U LUMA's hold on a bright view, in Video (luma17u::videoHighlightsCut). debug.rawr.video_highlights:
 // percent of a photo's (0 = off, 100 by default); debug.rawr.video_highlights_ev: hundredths of an EV given back to the
-// middle tones where all of it applies (0 by default).
+// middle tones where all of it applies (30 by default).
 float videoHighlightsShare() noexcept {
     char value[PROP_VALUE_MAX] = {};
     if (__system_property_get("debug.rawr.video_highlights", value) <= 0) return 1.0f;
@@ -44,7 +44,7 @@ float videoHighlightsShare() noexcept {
 }
 float videoHighlightsEv() noexcept {
     char value[PROP_VALUE_MAX] = {};
-    if (__system_property_get("debug.rawr.video_highlights_ev", value) <= 0) return 0.0f;
+    if (__system_property_get("debug.rawr.video_highlights_ev", value) <= 0) return 0.3f;
     return std::clamp(float(std::atoi(value)) * 0.01f, 0.0f, 1.0f);
 }
 }  // namespace
