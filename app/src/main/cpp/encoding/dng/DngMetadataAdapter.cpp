@@ -438,6 +438,12 @@ std::optional<TinyDngWriteParams> makeTinyDngWriteParams(const rawrcam::imaging:
             noiseMeasured = true;
         }
     }
+    if (!noiseMeasured && captureContext.mergedNoiseModel) {
+        for (size_t i = 0; i < 6; ++i)
+            raw.noise_profile[i] = (*captureContext.mergedNoiseModel)[i % 2] * (i % 2 == 0 ? storedScale : storedScale * storedScale);
+        raw.noise_profile_count = 6;
+        noiseMeasured = true;
+    }
     if (!noiseMeasured && frame.metadata.sensorNoiseProfile.size() >= 8) {
         const auto& n = frame.metadata.sensorNoiseProfile;
         std::array<std::array<double, 2>, 4> physical{};

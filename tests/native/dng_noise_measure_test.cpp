@@ -18,7 +18,7 @@ namespace {
 constexpr std::uint32_t kW = 1536, kH = 1024;
 constexpr double kBlack = 4096.0, kWhite = 65535.0;
 
-std::vector<std::uint8_t> makeImage(const double s[3], const double o[3], bool textured, unsigned seed) {
+std::vector<std::uint8_t> makeImage(const double s[3], const double o[3], bool textured, unsigned seed, double brightness = 1.0) {
     std::mt19937 rng(seed);
     std::normal_distribution<double> gauss(0.0, 1.0);
     std::vector<std::uint8_t> data(std::size_t(kW) * kH * 2);
@@ -32,6 +32,7 @@ std::vector<std::uint8_t> makeImage(const double s[3], const double o[3], bool t
             const bool tex = textured && (y / 128u) % 3u == 2u;
             if (tex) level *= 1.0 + 0.5 * std::sin(0.9 * double(x)) * std::cos(0.7 * double(y));
             if (level > 0.62 && y < 64u) level = 1.2;  // clipped patch
+            level *= brightness;
             const double sd = std::sqrt(s[c] * std::min(level, 1.0) + o[c]);
             double v = level + sd * gauss(rng);
             const double code = std::min(65535.0, std::max(0.0, std::round(kBlack + v * (kWhite - kBlack))));
@@ -54,13 +55,14 @@ CfaNoiseInput inputFor(const std::vector<std::uint8_t>& data, std::uint32_t w, s
     return in;
 }
 
-int check(const char* name, const std::array<double, 6>& got, const double s[3], const double o[3]) {
+int check(const char* name, const std::array<double, 6>& got, const double s[3], const double o[3],
+          std::array<double, 3> levels = {0.02, 0.2, 0.6}) {
     int failures = 0;
     for (int c = 0; c < 3; ++c) {
-        for (const double x : {0.02, 0.2, 0.6}) {
+        for (const double x : levels) {
             const double want = s[c] * x + o[c], have = got[size_t(2 * c)] * x + got[size_t(2 * c + 1)];
             const double rel = have / want - 1.0;
-            std::printf("%s colour %d x=%.2f true %.3e measured %.3e (%+.1f%%)\n", name, c, x, want, have, 100.0 * rel);
+            std::printf("%s colour %d x=%.4f true %.3e measured %.3e (%+.1f%%)\n", name, c, x, want, have, 100.0 * rel);
             if (std::fabs(rel) > 0.25) {
                 std::printf("  FAIL\n");
                 ++failures;
@@ -95,6 +97,18 @@ int main() {
             ++failures;
         } else {
             failures += check("highiso", *result, s2, o2);
+        }
+    }
+    // A night scene, all of it below the level the normal fit starts at.
+    {
+        const double s3[3] = {3e-5, 6e-5, 4e-5}, o3[3] = {1e-8, 2e-8, 1e-8};
+        const auto data = makeImage(s3, o3, true, 13u, 0.005);
+        const auto result = measureCfaNoiseProfile(inputFor(data, kW, kH));
+        if (!result) {
+            std::printf("FAIL: night scene not measured\n");
+            ++failures;
+        } else {
+            failures += check("night", *result, s3, o3, {0.001, 0.002, 0.003});
         }
     }
     // Too small to measure.

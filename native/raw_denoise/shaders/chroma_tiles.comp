@@ -42,7 +42,7 @@ void main() {
         acc += g;
         z += g <= 0.0 ? 1u : 0u;
         float f = abs(g - b);
-        int bin = f < 6.1e-5 ? 0 : clamp(int((log2(f) + 14.0) * 16.0), 0, 255);
+        int bin = f < 3.9e-6 ? 0 : clamp(int((log2(f) + 18.0) * 16.0), 0, 255);  // 2^-18 .. 2^-2: a clean merge of a night scene is below 2^-14
         atomicAdd(hist[bin], 1u);
     }
     partial[li] = acc;
@@ -62,7 +62,7 @@ void main() {
     const uint half_ = uint(T * T / 2);
     uint prev = li > 0u ? hist[li - 1u] : 0u;
     if (hist[li] >= half_ && prev < half_) {
-        float med = li == 0u ? 0.0 : exp2((float(li) + 0.5) / 16.0 - 14.0);
+        float med = li == 0u ? 0.0 : exp2((float(li) + 0.5) / 16.0 - 18.0);
         ivec2 tid = ivec2(gl_WorkGroupID.xy);
         tileOut[tid.y * gl_NumWorkGroups.x + tid.x] = vec4(partial[0] / float(T * T), 1.4826 * med, float(zpart[0]) / float(T * T), 0.0);
     }

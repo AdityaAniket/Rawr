@@ -62,6 +62,8 @@ struct DngCaptureContext {
     // reference frame's sensor profile, which describes one frame (and on some devices not even that). The
     // scale above and the sensor profile remain the fallback when the mosaic cannot be measured.
     bool measureNoiseProfile = false;
+    // Merged DNGs: {S, O} for every colour where the mosaic cannot be measured, before that fallback: the burst's own fit.
+    std::optional<std::array<double, 2>> mergedNoiseModel;
     bool reconstructedGeometry = false;       // merged CFA is a synthesized output grid, not sensor-pixel geometry
     // The app's own lens-shading decision for this capture (develop setting
     // lensShadingCorrectionEnabled). It no longer gates the DNG: the stored CFA

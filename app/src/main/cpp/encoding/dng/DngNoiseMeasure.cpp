@@ -14,6 +14,8 @@ constexpr int kFitTerms = 6;                    // 1, y, x, y^2, x^2, xy
 constexpr int kDof = kBlockPixels - kFitTerms;
 constexpr int kBins = 12;
 constexpr double kMinLevel = 0.004;             // below this the black clip / quantisation bias the variance
+constexpr double kMinDarkLevel = 0.0004;        // for an image with nothing above it: its blocks must stand clear of black
+constexpr double kClearOfBlack = 4.0;           // standard deviations
 constexpr double kMaxLevel = 0.9;
 constexpr double kClipLevel = 0.98;             // blocks touching clipped highlights carry no noise information
 constexpr std::size_t kMinBlocksPerBin = 40;
@@ -83,13 +85,15 @@ bool fitLine(const std::vector<Point>& pts, const std::vector<bool>& use, double
 }
 
 // {S, O} of one colour from its blocks, or false.
-bool fitColour(const std::vector<BlockStat>& blocks, double& s, double& o) {
+bool fitColour(const std::vector<BlockStat>& blocks, bool dark, double& s, double& o) {
+    const double minLevel = dark ? kMinDarkLevel : kMinLevel;
     std::vector<std::vector<float>> vars(kBins);
     std::vector<double> meanSum(kBins, 0.0);
-    const double logSpan = std::log(kMaxLevel / kMinLevel);
+    const double logSpan = std::log(kMaxLevel / minLevel);
     for (const auto& b : blocks) {
-        if (!(b.mean >= kMinLevel && b.mean < kMaxLevel)) continue;
-        const int bin = std::min(kBins - 1, int(std::log(b.mean / kMinLevel) / logSpan * kBins));
+        if (!(b.mean >= minLevel && b.mean < kMaxLevel)) continue;
+        if (dark && b.mean < kClearOfBlack * std::sqrt(b.variance)) continue;
+        const int bin = std::min(kBins - 1, int(std::log(b.mean / minLevel) / logSpan * kBins));
         vars[size_t(bin)].push_back(b.variance);
         meanSum[size_t(bin)] += b.mean;
     }
@@ -168,8 +172,11 @@ std::optional<std::array<double, 6>> measureCfaNoiseProfile(const CfaNoiseInput&
     }
     double s[3] = {}, o[3] = {};
     bool ok[3];
-    for (int c = 0; c < 3; ++c) ok[c] = fitColour(blocks[size_t(c)], s[c], o[c]);
-    if (!ok[1]) return std::nullopt;
+    const auto fit = [&](bool dark) {
+        for (int c = 0; c < 3; ++c) ok[c] = fitColour(blocks[size_t(c)], dark, s[c], o[c]);
+        return ok[1];
+    };
+    if (!fit(false) && !fit(true)) return std::nullopt;   // a night scene can lie below kMinLevel as a whole
     for (int c = 0; c < 3; c += 2) {
         if (!ok[c]) {
             s[c] = s[1];

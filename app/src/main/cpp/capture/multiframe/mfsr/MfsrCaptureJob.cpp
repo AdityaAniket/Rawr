@@ -702,6 +702,14 @@ void MfsrCaptureJob::runStages(Published& published) {
         const auto& n = mergeResult->estimatedNoise;
         return .25f * (n.slopeBySite[0] + n.slopeBySite[1] + n.slopeBySite[2] + n.slopeBySite[3]) / frames;
     };
+    const auto mergedNoiseOffset = [&]() -> float {
+        if (!mergeResult || !mergeResult->noiseEstimated) return 0.0f;
+        const float frames = mergeResult->effectiveFrames > 0.0f
+                                 ? std::max(mergeResult->effectiveFrames, 1.0f)
+                                 : float(std::max<std::uint32_t>(mergeResult->frameCount, 1u));
+        const auto& n = mergeResult->estimatedNoise;
+        return .25f * (n.offsetBySite[0] + n.offsetBySite[1] + n.offsetBySite[2] + n.offsetBySite[3]) / frames;
+    };
     // The most noise the chroma denoise may assume for a develop of the merge times `scale` (0: no limit).
     const auto chromaNoiseCeiling = [&](float scale) {
         const float ceiling = raw_denoise::kMergedNoiseCeilingFactor * mergedNoiseSlope() * scale;
@@ -1228,8 +1236,14 @@ void MfsrCaptureJob::runStages(Published& published) {
                 // The merged DNG's NoiseProfile is measured from its own mosaic (every algorithm: the reference frame's
                 // sensor profile describes one frame, and on some devices not even that). Where the mosaic cannot be
                 // measured, HDR+ Quality (an exposure-weighted mean on the raw grid) falls back to the reference profile
-                // scaled by its closed-form noise; Rexture (per-pixel weights) has none and keeps the reference profile.
+                // scaled by its closed-form noise; Rexture (per-pixel weights) has none and takes the burst's fit over the
+                // frames.
                 mergedDng.measureNoiseProfile = true;
+                if (tuning.mergeAlgorithm == kMergeAlgorithmRexture && mergedNoiseSlope() > 0.0f) {
+                    const float scale = projection.valueScale;
+                    mergedDng.mergedNoiseModel = {{mergedNoiseSlope() * scale,
+                                                   std::max(mergedNoiseOffset() * scale * scale, 1e-10f)}};
+                }
                 if (tuning.mergeAlgorithm != kMergeAlgorithmRexture && job->metadata.size() == job->frames.size()) {
                     mergedDng.noiseVarianceScale = mergedNoiseVarianceScale(
                         job->metadata, job->referenceIndex, tuning.mergeAlgorithm == kMergeAlgorithmHdrPlusBracketed);
