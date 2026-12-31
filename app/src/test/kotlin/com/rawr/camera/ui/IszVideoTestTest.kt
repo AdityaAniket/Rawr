@@ -128,7 +128,7 @@ class IszVideoTestTest {
         } finally { com.rawr.camera.model.FixedIsz.on = false }
         assertEquals(listOf("1x Normal 1x ISZ", "1x ISZ null"), starts)
         assertEquals(listOf("Tele ISZ", "1x ISZ", "1x Normal"), seen)
-        assertEquals(true, DigitalZoomSettings.videoIszButtons.value)
+        assertEquals(false, DigitalZoomSettings.videoIszButtons.value)
         assertEquals(emptyList(), photos)
         assertAsBefore()
     }

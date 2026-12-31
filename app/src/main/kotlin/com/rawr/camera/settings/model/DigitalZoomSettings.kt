@@ -32,8 +32,8 @@ object DigitalZoomSettings {
     val videoIsz: StateFlow<Boolean> = videoIszFlow.asStateFlow()
 
     // What the 2x and 8.6x buttons are in video (Paulo, Dec 29): the in-sensor zoom, or the 1x and the tele with digital zoom
-    // (model/VideoZoomButtons.kt).
-    private val videoIszButtonsFlow = MutableStateFlow(true)
+    // (model/VideoZoomButtons.kt). Digital zoom by default since Dec 31 (Paulo): the focus follows by itself.
+    private val videoIszButtonsFlow = MutableStateFlow(false)
     val videoIszButtons: StateFlow<Boolean> = videoIszButtonsFlow.asStateFlow()
 
     private val zoomsFlow = MutableStateFlow<Map<String, Float>>(emptyMap())
@@ -47,7 +47,7 @@ object DigitalZoomSettings {
         enabledFlow.value = p.getBoolean("pinch", true)
         whileRecordingFlow.value = p.getBoolean("pinch_recording", false)
         videoIszFlow.value = p.getBoolean("video_isz", false)
-        videoIszButtonsFlow.value = p.getBoolean("video_isz_buttons", true)
+        videoIszButtonsFlow.value = p.getBoolean("video_isz_buttons", false)
     }
 
     fun setWhileRecording(on: Boolean) {

@@ -27,7 +27,7 @@ class VideoZoomButtonsTest {
     @After fun off() {
         FixedIsz.on = false
         ring(LeitzRing.Use.Zoom)
-        DigitalZoomSettings.setVideoIszButtons(true)
+        DigitalZoomSettings.setVideoIszButtons(false)
         DigitalZoomSettings.setWhileRecording(false)
         DigitalZoomSettings.zooms.value.keys.forEach { DigitalZoomSettings.set(it, 1f) }
     }
