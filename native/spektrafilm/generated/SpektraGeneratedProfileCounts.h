@@ -8,7 +8,7 @@
 
 namespace spektrafilm {
 
-constexpr uint32_t kSpektraFilmCount = 45u;
+constexpr uint32_t kSpektraFilmCount = 46u;
 constexpr uint32_t kSpektraPaperCount = 11u;
 constexpr int32_t kSpektraDefaultFilmIndex = 2;
 constexpr int32_t kSpektraDefaultPaperIndex = 4;

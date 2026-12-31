@@ -629,7 +629,9 @@ object FilmStocks {
         "Tri-X 400", "Tri-X 400 +2", "T-Max 100", "T-Max P3200", "Double-X 5222",
         "HP5 Plus 400", "FP4 Plus 125", "Pan F Plus 50", "Delta 100", "Delta 400", "Delta 3200", "Ortho Plus 80",
         "Acros 100 II", "Neopan 1600", "APX 25", "APX 100", "APX 400",
-        "Polaroid 553", "Polapan Pro 100"
+        "Polaroid 553", "Polapan Pro 100",
+        // Rawr 17U fork: Vision3 500T without its anti-halation layer, with the halo that leaves (HalationRing.h).
+        "CineStill 800T"
     )
     val papers: List<String> = listOf(
         "Endura Premier", "Ultra Endura", "Ektacolor Edge", "Supra Endura",
@@ -637,7 +639,11 @@ object FilmStocks {
         // Rawr 17U fork: black-and-white papers and print film from FLX Film Lab.
         "Multigrade RC", "Multigrade FB", "2302 Print"
     )
-    val spectralMethods: List<String> = listOf("Hanatos 2025", "Mallett 2019", "Hanatos 2026")
+    val spectralMethods: List<String> = listOf(
+        "Hanatos 2025", "Mallett 2019", "Hanatos 2026",
+        // Rawr 17U fork: reflectance tables by Andrea Volpato and by Paulo Cunha Martins (FilmSpectralTable.h).
+        "Arctic 2026", "Athanor 2027"
+    )
     // Reversal (positive) stocks: Ektachrome 100, Kodachrome 64, Velvia 100,
     // Provia 100F. Must match profile `type` fields (checked in review).
     val positiveFilmIndices: Set<Int> = setOf(16, 17, 18, 19, 25, 43, 44)
@@ -648,6 +654,8 @@ object FilmStocks {
     const val BW_DEFAULT_PAPER = 8
     const val PRINT_2302_PAPER = 10
     const val COLOR_DEFAULT_PAPER = 4
+    /** The film whose halo is its character: choosing it turns the halation on, leaving it turns it off again. */
+    const val CINESTILL_800T = 45
     val processes: List<String> = listOf("Print simulation", "Scan negative")
     val pushPullModes: List<String> = listOf("Standard", "Experimental")
     val filmFormats: List<String> = listOf(

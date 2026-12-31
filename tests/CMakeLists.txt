@@ -94,6 +94,8 @@ rawr_test(stabilizer_test
   "${RAWR_ROOT}/tests/native/stabilizer_test.cpp")
 rawr_test(zoom_detail_test
   "${RAWR_ROOT}/tests/native/zoom_detail_test.cpp" "${APP}/capture/multiframe/ZoomDetail.cpp")
+rawr_test(film_halation_ring_test "${RAWR_ROOT}/tests/native/film_halation_ring_test.cpp")
+target_compile_definitions(film_halation_ring_test PRIVATE RAWR_SOURCE_ROOT="${RAWR_ROOT}")
 rawr_test(scene_meter_color_test
   "${RAWR_ROOT}/tests/native/scene_meter_color_test.cpp")
 rawr_test(camera_focus_controls_test

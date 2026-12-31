@@ -96,7 +96,7 @@ internal enum class FilmSheetTab(val label: String, val quickGroup: String?) {
 private typealias Tab = FilmSheetTab
 
 // Positions in FilmStocks.films (the native profile order).
-private val NegativeFilms = listOf(2, 1, 3, 4, 5, 0, 6, 7, 13, 14, 15, 20, 21, 22, 23, 24)
+private val NegativeFilms = listOf(2, 1, 3, 4, 5, 0, 6, 7, 13, 14, 15, 20, 21, 22, 23, 24, FilmStocks.CINESTILL_800T)
 private val CinemaFilms = listOf(8, 9, 10, 11, 12)
 private val SlideFilms = listOf(16, 17, 25, 18, 19)
 // Rawr 17U fork: black-and-white films from FLX Film Lab, by maker.
@@ -107,6 +107,7 @@ private fun filmBrand(i: Int): String = when (i) {
     20, 21, 22 -> "KONICA"
     23, 24, 40, 41, 42 -> "AGFA"
     43, 44 -> "POLAROID"
+    FilmStocks.CINESTILL_800T -> "CINESTILL"
     in 31..37 -> "ILFORD"
     else -> "KODAK"
 }

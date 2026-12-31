@@ -935,6 +935,27 @@ class SettingsModelTest {
         }
     }
 
+    @Test fun cineStillBringsItsHalationAndTakesItAway() {
+        val film = FilmStocks.CINESTILL_800T
+        assertEquals("CineStill 800T", FilmStocks.films[film])
+        assertEquals(film, FilmStocks.films.lastIndex)
+        fun FilmSimLook.stock(index: Int) = withDiscrete(SetFilmSimDiscreteValue(FilmSimDiscreteField.Film, index))
+        val plain = FilmSimLook(film = 2, paper = 4)
+        val cine = plain.stock(film)
+        assertTrue(cine.halationEnabled)
+        assertEquals(0, cine.process)
+        assertEquals(plain, cine.stock(2))
+        // Other changes of stock leave the halation as it was, and so does choosing the same one again.
+        assertTrue(plain.copy(halationEnabled = true).stock(12).halationEnabled)
+        assertFalse(cine.copy(halationEnabled = false).stock(film).halationEnabled)
+    }
+
+    @Test fun spectralModelsKeepTheirPlacesAndTheDefault() {
+        assertEquals(listOf("Hanatos 2025", "Mallett 2019", "Hanatos 2026", "Arctic 2026", "Athanor 2027"),
+            FilmStocks.spectralMethods)
+        assertEquals("Hanatos 2026", FilmStocks.spectralMethods[FilmSimLook().rgbToRawMethod])
+    }
+
     @Test fun positiveStocksSelectDirectScanAndLeaveManualProcessOverride() {
         val controller = PersistentSettingsController()
         for (film in FilmStocks.positiveFilmIndices) {

@@ -26,6 +26,7 @@ struct StaticTables {
     std::vector<float> packedFilmCurveExposure;  // exposureCount*2
     std::vector<float> mallettRawMatrix;         // 9
     std::vector<float> hanatosRawResponse;       // W*H*8
+    std::vector<float> inputToReferenceXyz;      // 26*9: the white the response is read from (rgbToRawMethod)
     std::vector<float> packedFilmSpectralDensity;  // wave*4
     std::vector<float> filmDensityMaximum;         // 3
     // Paper.
@@ -51,8 +52,13 @@ struct StaticTables {
 bool buildStaticTables(int32_t filmIndex, int32_t paperIndex, int32_t rgbToRawMethod,
                        const CameraFilters& camera,
                        const float* hanatosSpectra, size_t hanatosFloats,
+                       const uint16_t* reflectance, size_t reflectanceHalves,
                        const float* gamut, size_t gamutFloats,
                        StaticTables& out, const char** reason) noexcept;
+
+// Rawr 17U fork: methods 3 (Arctic 2026) and 4 (Athanor 2027) read a table of reflectances instead (W*H*wavelengths
+// halves, spektrafilm's reflectance format): each spectrum lit by the film's own light and read by its layers.
+inline bool isReflectanceMethod(int32_t rgbToRawMethod) noexcept { return rgbToRawMethod >= 3; }
 
 // Camera band-pass on linear sensitivity (upstream applyCameraBandPass).
 // Returns the input unchanged when both filters are off.
@@ -98,6 +104,7 @@ FilmSpectral rebuildFilmSpectral(const spektrafilm::ProfileCurveSet& filmCurves,
                                  int32_t rgbToRawMethod,
                                  const CameraFilters& camera,
                                  const std::vector<float>& hanatosSpectra,
+                                 const uint16_t* reflectance, size_t reflectanceHalves,
                                  const spektrafilm::HanatosSpectraLutInfo& hanatos,
                                  const char** reason);
 

@@ -26,10 +26,11 @@ Yuksel 2019.
 Vendored under `shaders/` from revision `86476af` (byte-identical unless noted):
 
 - Unmodified: `SpektraCopy.comp`, `SpektraFormatConvert.comp`,
-  `SpektraFilmExposure.comp`, `SpektraCurveDevelop.comp`, `SpektraHalation.comp`,
+  `SpektraFilmExposure.comp`, `SpektraCurveDevelop.comp`,
   `SpektraDir.comp`, `SpektraScannerPost.comp`
 - Modified by Rawr: `SpektraDiffusion.comp`, `SpektraPrintScan.comp`,
-  `SpektraGrain.comp`
+  `SpektraGrain.comp`, `SpektraHalation.comp` (Rawr 17U fork: the ring halo of CineStill 800T, after LlEeOo-Z's
+  FilmWeave, GPL-3.0-or-later; see `include/spektrafilm/HalationRing.h`)
 
 Vendored headers under `include/spektrafilm/`:
 

@@ -81,7 +81,8 @@ struct FilmLook {
     // look (measured cost is ~equal across methods on mobile; pick by eye).
     // Preview and still must use the same value (WYSIWYG): 0=Hanatos2025,
     // 1=Mallett2019, 2=Hanatos2026 (default). Create-time fixed like
-    // film/paper.
+    // film/paper. Rawr 17U fork: 3=Arctic 2026, 4=Athanor 2027 (they need
+    // SpektraFilmCreateInfo::reflectanceSpectra).
     int32_t rgbToRawMethod = 2;
     // Workflow: 0=PrintSimulation (print the negative; correct for negative
     // stocks), 1=ScanNegative (present the developed film directly; correct
@@ -440,6 +441,9 @@ struct SpektraFilmCreateInfo {
     // Raw float blobs (assets/*.f32, build-time generated).
     const float* hanatosSpectra = nullptr;  // W*H*wavelengthCount floats
     size_t hanatosSpectraFloats = 0;
+    // Rawr 17U fork: the reflectance table of methods 3 and 4 (W*H*wavelengthCount halves); unused by the others.
+    const uint16_t* reflectanceSpectra = nullptr;
+    size_t reflectanceSpectraHalves = 0;
     const float* gamutCompression = nullptr;  // 26*18 floats
     size_t gamutCompressionFloats = 0;
 };
@@ -524,6 +528,15 @@ struct SpektraFilmRecordInfo {
     bool hasBoostInfo = false;
     float boostInfo[4] = {0.0f, 0.0f, 1.0f, 0.0f};
 };
+
+// Rawr 17U fork: a film with no anti-halation layer (CineStill 800T): its halo is a ring (HalationRing.h) instead of
+// the other films' soft bounces, and tiles keep more room for it above 12 MP.
+[[nodiscard]] bool filmHasRingHalation(int32_t film) noexcept;
+// Room, in pixels, that the halation takes around a tile of a photo this long.
+[[nodiscard]] uint32_t halationTileOverlap(int32_t film, uint32_t longEdgePx) noexcept;
+// A lamp the sensor clipped was far brighter than its pixels say, and this halo lives on that light: with the
+// highlight boost at 0 such a film uses its own.
+void applyFilmHalationDefaults(FilmLook& look) noexcept;
 
 class SpektraFilm {
    public:

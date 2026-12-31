@@ -881,6 +881,7 @@ static std::optional<spektrafilm_native::FilmLook> decodeFilmLook(JNIEnv* env, j
     look.cameraDiffusionFamily = e[24];
     look.printDiffusionEnabled = e[25] != 0;
     look.printDiffusionFamily = e[26];
+    spektrafilm_native::applyFilmHalationDefaults(look);  // Rawr 17U fork: CineStill 800T
     return look;
 }
 static void freezeCaptureIntent(JNIEnv* env, rawrcam::encoding::dng::DngCaptureContext& context, jfloatArray toneValues,

@@ -351,8 +351,15 @@ internal fun FilmSimLook.withDiscrete(action: SetFilmSimDiscreteValue): FilmSimL
     // the process selector). Centralized here so Settings, capture and
     // renderer paths can never disagree.
     if (action.field != FilmSimDiscreteField.Film) return applied
+    // Rawr 17U fork: CineStill 800T brings its halo along, and takes it away (every other stock starts without one).
+    val halation = when {
+        v == film -> applied.halationEnabled
+        v == FilmStocks.CINESTILL_800T -> true
+        film == FilmStocks.CINESTILL_800T -> false
+        else -> applied.halationEnabled
+    }
     return if (v in FilmStocks.positiveFilmIndices) {
-        applied.copy(process = 1, scanNegativeInvert = false)
+        applied.copy(process = 1, scanNegativeInvert = false, halationEnabled = halation)
     } else {
         // Rawr 17U fork: a black-and-white negative prints on a black-and-white paper (Multigrade RC unless one
         // is already chosen; 2302 only by hand, it prints dark here), a colour negative on a colour paper; PAPER
@@ -363,7 +370,7 @@ internal fun FilmSimLook.withDiscrete(action: SetFilmSimDiscreteValue): FilmSimL
             !bw && applied.paper in FilmStocks.bwPaperIndices -> FilmStocks.COLOR_DEFAULT_PAPER
             else -> applied.paper
         }
-        applied.copy(process = 0, paper = paper)
+        applied.copy(process = 0, paper = paper, halationEnabled = halation)
     }
 }
 

@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "develop/render/FilmSpectralTable.h"
 #include "diagnostics/logging/FrameAuditWriter.h"
 #include "diagnostics/logging/NativeLog.h"
 #include "diagnostics/timing/GpuTimingTracker.h"
@@ -463,6 +464,9 @@ PreviewLookController::PreparedFilm PreviewLookController::prepareFilm(const spe
     filmCreate.hdrOutputSpirvBytes = film_output_half_spv_size;
     filmCreate.hanatosSpectra = reinterpret_cast<const float*>(AAsset_getBuffer(hanatos.get()));
     filmCreate.hanatosSpectraFloats = (size_t)AAsset_getLength64(hanatos.get()) / sizeof(float);
+    const auto reflectance = rawrcam::develop::rendered::loadFilmReflectance(assetManager_, look.rgbToRawMethod);
+    filmCreate.reflectanceSpectra = reflectance.data();
+    filmCreate.reflectanceSpectraHalves = reflectance.size();
     filmCreate.gamutCompression = reinterpret_cast<const float*>(AAsset_getBuffer(gamut.get()));
     filmCreate.gamutCompressionFloats = (size_t)AAsset_getLength64(gamut.get()) / sizeof(float);
     PreparedFilm prepared{std::make_shared<spektrafilm_native::SpektraFilm>(filmCreate), look, filmCreate.maxWidth,

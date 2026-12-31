@@ -35,6 +35,7 @@
 
 #include "color/FilmExposure.h"
 #include "develop/render/FilmScratchEstimate.h"
+#include "develop/render/FilmSpectralTable.h"
 #include "tonemap/ImportedLutProfileStore.h"
 #include "vulkan/HostMemory.h"
 
@@ -419,8 +420,9 @@ bool RenderResources::ensureFilm(const RenderedStillContext& rendered) {
         // The tile arena reserves overlap for baked effect enables, even when
         // an individual strength is zero on this record.
         const uint32_t overlap =
-            256u * (uint32_t(gates.halation) + uint32_t(gates.cameraDiffusion) + uint32_t(gates.dir) +
-                    uint32_t(gates.printDiffusion) + uint32_t(gates.scanner)) +
+            (gates.halation ? spektrafilm_native::halationTileOverlap(look.film, std::max(fullW, fullH)) : 0u) +
+            256u * (uint32_t(gates.cameraDiffusion) + uint32_t(gates.dir) + uint32_t(gates.printDiffusion) +
+                    uint32_t(gates.scanner)) +
             64u * uint32_t(gates.grainProduction);
         const uint32_t workingW = std::min(fullW, 512u + 2u * overlap);
         const uint32_t workingH = std::min(fullH, 256u + 2u * overlap);
@@ -493,6 +495,13 @@ bool RenderResources::ensureFilm(const RenderedStillContext& rendered) {
     }
     filmAssets_.hanatos = hanatos;
     filmAssets_.gamut = gamut;
+    std::vector<std::uint16_t> reflectance;
+    try {
+        reflectance = loadFilmReflectance(assetManager, look.rgbToRawMethod);
+    } catch (...) {
+        closeFilmAssets();
+        throw;
+    }
     spektrafilm_native::SpektraFilmCreateInfo filmCreate{};
     filmCreate.context.physicalDevice = physicalDevice_;
     filmCreate.context.device = device_;
@@ -536,6 +545,8 @@ bool RenderResources::ensureFilm(const RenderedStillContext& rendered) {
     filmCreate.glowRatioSpirvBytes = film_glow_ratio_spv_size;
     filmCreate.hanatosSpectra = reinterpret_cast<const float*>(AAsset_getBuffer(hanatos));
     filmCreate.hanatosSpectraFloats = (size_t)AAsset_getLength64(hanatos) / sizeof(float);
+    filmCreate.reflectanceSpectra = reflectance.data();
+    filmCreate.reflectanceSpectraHalves = reflectance.size();
     filmCreate.gamutCompression = reinterpret_cast<const float*>(AAsset_getBuffer(gamut));
     filmCreate.gamutCompressionFloats = (size_t)AAsset_getLength64(gamut) / sizeof(float);
     try {

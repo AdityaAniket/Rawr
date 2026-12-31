@@ -119,14 +119,22 @@ Aedan Diez's `spektrafilm-ofx`, which builds on Andrea Volpato's `spektrafilm`:
   from Felix Jablonka's FLX Film Lab (https://github.com/felixjablonka/flx-film-lab, 627f70d),
   built from the manufacturers' data sheets, licensed **CC BY-SA 4.0**, used unmodified.
   Their print filtration was solved by this fork (`native/spektrafilm/tools/flx/README.md`).
+- **CineStill 800T**, the last film in the list, is Andrea Volpato's Vision3 500T profile without its anti-halation layer
+  (`native/spektrafilm/tools/cinestill/add_cinestill_800t.py`): no curves of its own. The model and numbers of its ring
+  halo (`include/spektrafilm/HalationRing.h`, `SpektraHalation.comp`) are LlEeOo-Z's, from FilmWeave
+  (https://github.com/LlEeOo-Z/Spektra-DavinciOFX-Win, 32ffb4a, `engine/src/core/halation_psf.hpp`), **GPL-3.0-or-later**.
+- **Reflectance tables** (Spectral model), both **CC BY-SA 4.0**, unmodified values, stored without the NumPy header:
+  Arctic 2026 (beta 04) by Andrea Volpato (spektrafilm, branch `experimental`, 28bf883e), and Athanor 2027 (v1.0),
+  copyright (c) 2024-2026 Paulo Cunha Martins - Alchemy Color (https://github.com/alchemy-color/athanor). The way they
+  are read follows spektrafilm's `compute_reflectance_tc_lut`.
 - **Spectral upsampling direction**: Johannes Hanika's Hanatos 2025 models and
   the hanatos/vkdt project — https://github.com/hanatos/vkdt
 - **Alternate spectral reconstruction**: Mallett & Yuksel 2019 —
   https://diglib.eg.org/items/bbffa865-e99c-4c1f-bd33-70102dc8af78
 - **Pinned upstream revision: `chaert-s/spektrafilm-ofx` @ `86476af` (2026-07-06).**
-  Seven of the ten vendored shaders are byte-identical to that revision; the
-  other three (`SpektraDiffusion.comp`, `SpektraPrintScan.comp`,
-  `SpektraGrain.comp`) are locally modified. The generated data was reproduced
+  Six of the ten vendored shaders are byte-identical to that revision; the
+  other four (`SpektraDiffusion.comp`, `SpektraPrintScan.comp`,
+  `SpektraGrain.comp`, `SpektraHalation.comp`) are locally modified. The generated data was reproduced
   exactly from that revision's `tools/generate_profile_curves.py` (hashes below).
 
 ### Provenance record (content hashes)
@@ -135,11 +143,14 @@ Aedan Diez's `spektrafilm-ofx`, which builds on Andrea Volpato's `spektrafilm`:
 |---|---|
 | `app/src/main/assets/spektrafilm/SpektraHanatos2025Spectra.f32` | `d615aaedaf269d07b14a351c0c9d54dc7c1df55e9da5f96246e4a737e0fe320f` |
 | `app/src/main/assets/spektrafilm/SpektraOutputGamutCompression.f32` | `d633700344a0e47f6729e14d20418b7048695ea22fecc59dc30f23f66f3956f6` |
-| `native/spektrafilm/generated/SpektraGeneratedProfileCurves.cpp` | `da8dfe775a1a7f94fc39b81fa9e7429f70c71cc1ad4b2a039c257d5b3b9c5e8d` |
-| `native/spektrafilm/generated/SpektraGeneratedProfileCounts.h` | `bcfcf93c80b1d991fea27309e33b29a1de45f7fc3dc6b9da09bc7212577c55ab` |
+| `app/src/main/assets/spektrafilm/SpektraArctic2026.f16` | `2c9de79844adca7aeb83fc631c3b5ae6837ac89410cf6e234111acf4513b3ca7` |
+| `app/src/main/assets/spektrafilm/SpektraAthanor2027.f16` | `e92b9b93093f30ed8073b3534bd2401f7f67daf05eb8127482a23be4d77c84d1` |
+| `native/spektrafilm/generated/SpektraGeneratedProfileCurves.cpp` | `13606dd9f26a37e007ccc50732d03c77476108319bc00d381658adc7a1062719` |
+| `native/spektrafilm/generated/SpektraGeneratedProfileCounts.h` | `7ae3ad6387e48a66e5566bd9a2197303ad1841a1ab9d3eb83f85a5d40dd94120` |
 
 These hashes were reproduced by running `tools/generate_profile_curves.py` at
-commit `86476af` with the FLX Film Lab additions (`native/spektrafilm/tools/flx/README.md`), consuming `Resources/data/profiles/*.json` and
+commit `86476af` with the FLX Film Lab additions (`native/spektrafilm/tools/flx/README.md`) and then
+`native/spektrafilm/tools/cinestill/add_cinestill_800t.py`, consuming `Resources/data/profiles/*.json` and
 `Resources/data/luts/spectral_upsampling/irradiance_xy_tc.npy`. To regenerate:
 check out `86476af`, install `numpy`/`scipy`/`colour-science`, and run the CLI
 declared in the upstream `CMakeLists.txt` (`--output`, `--counts-output`,

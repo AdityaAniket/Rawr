@@ -266,6 +266,96 @@ std::vector<float> makeHanatosRawResponse(
     return response;
 }
 
+// Rawr 17U fork: IEEE half to float (the reflectance tables are stored as halves).
+float halfToFloat(uint16_t h) noexcept {
+    const uint32_t sign = (h & 0x8000u) << 16u;
+    uint32_t exponent = (h >> 10u) & 0x1fu;
+    uint32_t mantissa = h & 0x3ffu;
+    if (exponent == 0u) {
+        const float value = static_cast<float>(mantissa) * 5.9604644775390625e-8f;  // 2^-24
+        return sign ? -value : value;
+    }
+    const uint32_t bits = exponent == 31u ? (sign | 0x7f800000u | (mantissa << 13u))
+                                          : (sign | ((exponent + 112u) << 23u) | (mantissa << 13u));
+    float out;
+    std::memcpy(&out, &bits, sizeof(out));
+    return out;
+}
+
+// The white of the app's input (linear Rec.709 through the D65 matrix the reflectance tables are read with).
+std::array<float, 3> reflectanceWhiteXyz() {
+    constexpr size_t kLinearRec709 = 15u;
+    const float* m = spektrafilm::inputMeterXyzMatrices() + kLinearRec709 * 9u;
+    return {m[0] + m[1] + m[2], m[3] + m[4] + m[5], m[6] + m[7] + m[8]};
+}
+
+// SpektraFilmExposure.comp's cubic read of the response table (mitchellWeight, mirrored edges).
+std::array<float, 3> sampleResponseCubic(const std::vector<float>& response, const HanatosSpectraLutInfo& hanatos,
+                                         float xCoord, float yCoord) {
+    const auto weight = [](float t) {
+        const float x = std::fabs(t);
+        if (x < 1.0f) return (7.0f * x * x * x - 12.0f * x * x + 16.0f / 3.0f) / 6.0f;
+        if (x < 2.0f) return (-7.0f / 3.0f * x * x * x + 12.0f * x * x - 20.0f * x + 32.0f / 3.0f) / 6.0f;
+        return 0.0f;
+    };
+    const auto mirrored = [](int index, int size) {
+        const int period = size * 2 - 2;
+        int m = index % period;
+        if (m < 0) m += period;
+        return m >= size ? period - m : m;
+    };
+    const int width = static_cast<int>(hanatos.width), height = static_cast<int>(hanatos.height);
+    const int xBase = std::clamp(static_cast<int>(std::floor(xCoord)), 0, width - 2);
+    const int yBase = std::clamp(static_cast<int>(std::floor(yCoord)), 0, height - 2);
+    const float xFrac = xCoord - static_cast<float>(xBase), yFrac = yCoord - static_cast<float>(yBase);
+    std::array<float, 3> out{};
+    float sum = 0.0f;
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 4; ++j) {
+            const float w = weight(xFrac + 1.0f - static_cast<float>(i)) * weight(yFrac + 1.0f - static_cast<float>(j));
+            const size_t offset = (static_cast<size_t>(mirrored(xBase - 1 + i, width)) * hanatos.height +
+                                   static_cast<size_t>(mirrored(yBase - 1 + j, height))) * 3u;
+            sum += w;
+            for (size_t c = 0; c < 3u; ++c) out[c] += w * response[offset + c];
+        }
+    }
+    if (sum != 0.0f)
+        for (float& v : out) v /= sum;
+    return out;
+}
+
+// Rawr 17U fork, methods 3 and 4 (after spektrafilm's compute_reflectance_tc_lut, experimental branch): each
+// chromaticity's reflectance, lit by the film's reference light and read by its layers. Every layer is scaled so that
+// an 18.4 % grey exposes it to 1, as with the Hanatos table: greys and brightness stay where they are.
+std::vector<float> makeReflectanceRawResponse(const ProfileCurveSet& filmCurves,
+                                              const std::vector<float>& linearSensitivity, const uint16_t* reflectance,
+                                              const HanatosSpectraLutInfo& hanatos) {
+    const size_t waves = hanatos.wavelengthCount, cells = static_cast<size_t>(hanatos.width) * hanatos.height;
+    std::vector<float> response(cells * 3u, 0.0f), weights(waves * 3u);
+    for (size_t w = 0; w < waves; ++w)
+        for (size_t c = 0; c < 3u; ++c)
+            weights[w * 3u + c] = linearSensitivity[w * 3u + c] * filmCurves.referenceIlluminantSpectrum[w];
+    for (size_t cell = 0; cell < cells; ++cell) {
+        float raw[3] = {0.0f, 0.0f, 0.0f};
+        for (size_t w = 0; w < waves; ++w) {
+            const float r = halfToFloat(reflectance[cell * waves + w]);
+            for (size_t c = 0; c < 3u; ++c) raw[c] += r * weights[w * 3u + c];
+        }
+        for (size_t c = 0; c < 3u; ++c) response[cell * 3u + c] = raw[c];
+    }
+    const std::array<float, 3> white = reflectanceWhiteXyz();
+    const float sum = white[0] + white[1] + white[2], x = white[0] / sum, y = white[1] / sum;
+    const std::array<float, 3> neutral = sampleResponseCubic(
+        response, hanatos, (1.0f - x) * (1.0f - x) * static_cast<float>(hanatos.width - 1u),
+        y / (1.0f - x) * static_cast<float>(hanatos.height - 1u));
+    constexpr float kMidGrey = 0.184f;
+    for (size_t c = 0; c < 3u; ++c) {
+        const float scale = 1.0f / std::max(neutral[c] * sum * kMidGrey, 1.0e-10f);
+        for (size_t cell = 0; cell < cells; ++cell) response[cell * 3u + c] *= scale;
+    }
+    return response;
+}
+
 // --- upstream: reinhardKnee (735) ---
 float reinhardKnee(float value, float threshold, float limit, float power) {
     if (!std::isfinite(value) || value <= threshold) {
@@ -408,14 +498,19 @@ std::array<float, 3> sampleHanatosResponseBilinear(
 // --- upstream: remapHanatosResponseForInputGamutCompression (869) ---
 std::vector<float> remapHanatosResponseForInputGamutCompression(
     const ProfileCurveSet& filmCurves, const std::vector<float>& baseResponse,
-    const HanatosSpectraLutInfo& hanatos) {
+    const HanatosSpectraLutInfo& hanatos, bool reflectance = false) {
     std::vector<float> remapped(baseResponse.size(), 0.0f);
     if (hanatos.width < 2u || hanatos.height < 2u ||
         baseResponse.size() <
             static_cast<size_t>(hanatos.width) * hanatos.height * 3u) {
         return remapped;
     }
-    const std::array<float, 2> whiteXy = filmReferenceIlluminantXy(filmCurves);
+    std::array<float, 2> whiteXy = filmReferenceIlluminantXy(filmCurves);
+    if (reflectance) {  // those tables are read from D65
+        const std::array<float, 3> white = reflectanceWhiteXyz();
+        const float sum = white[0] + white[1] + white[2];
+        whiteXy = {white[0] / sum, white[1] / sum};
+    }
     const std::vector<std::array<float, 2>> locus = spectralLocusXy(filmCurves);
     if (locus.size() < 4u) {
         return baseResponse;
@@ -904,6 +999,7 @@ uint32_t colorAdaptationFlags(const FilmLook& look) noexcept {
 FilmSpectral rebuildFilmSpectral(
     const spektrafilm::ProfileCurveSet& filmCurves, int32_t rgbToRawMethod,
     const CameraFilters& camera, const std::vector<float>& hanatosSpectra,
+    const uint16_t* reflectance, size_t reflectanceHalves,
     const spektrafilm::HanatosSpectraLutInfo& hanatos, const char** reason) {
     FilmSpectral spectral;
     // Upstream requires adaptation data for Hanatos2026 (4040-4044); no
@@ -926,6 +1022,19 @@ FilmSpectral rebuildFilmSpectral(
         spectral.hanatosPair.assign(8u, 0.0f);
         return spectral;
     }
+    if (isReflectanceMethod(rgbToRawMethod)) {
+        if (!reflectance || !filmCurves.referenceIlluminantSpectrum ||
+            reflectanceHalves < static_cast<size_t>(hanatos.width) * hanatos.height * hanatos.wavelengthCount) {
+            if (reason) {
+                *reason = "spektrafilm_native: reflectance table missing";
+            }
+            return spectral;
+        }
+        const std::vector<float> response = makeReflectanceRawResponse(filmCurves, filmLinear, reflectance, hanatos);
+        spectral.hanatosPair = packHanatosPair(
+            response, remapHanatosResponseForInputGamutCompression(filmCurves, response, hanatos, true));
+        return spectral;
+    }
     bool missingBandpass = false;
     const std::vector<float> response = makeHanatosRawResponse(
         filmCurves, filmLinear, hanatosSpectra, hanatos, rgbToRawMethod,
@@ -946,6 +1055,7 @@ FilmSpectral rebuildFilmSpectral(
 bool buildStaticTables(int32_t filmIndex, int32_t paperIndex, int32_t rgbToRawMethod,
                        const CameraFilters& camera,
                        const float* hanatosSpectra, size_t hanatosFloats,
+                       const uint16_t* reflectance, size_t reflectanceHalves,
                        const float* gamut, size_t gamutFloats,
                        StaticTables& out, const char** reason) noexcept {
     try {
@@ -1012,13 +1122,17 @@ bool buildStaticTables(int32_t filmIndex, int32_t paperIndex, int32_t rgbToRawMe
         out.packedFilmCurveExposure =
             makePackedCurveExposure(film->logExposure, film->exposureCount);
         const FilmSpectral filmSpectral = rebuildFilmSpectral(
-            *film, rgbToRawMethod, camera, spectra, hanatos, reason);
+            *film, rgbToRawMethod, camera, spectra, reflectance, reflectanceHalves, hanatos, reason);
         if (rgbToRawMethod != 1 && filmSpectral.hanatosPair.empty()) {
             return false;  // reason set by rebuildFilmSpectral
         }
         out.mallettRawMatrix.assign(filmSpectral.mallett.begin(),
                                     filmSpectral.mallett.end());
         out.hanatosRawResponse = filmSpectral.hanatosPair;
+        const float* inputToXyz = isReflectanceMethod(rgbToRawMethod) ? spektrafilm::inputMeterXyzMatrices()
+                                                                      : film->inputToReferenceXyz;
+        out.inputToReferenceXyz.assign(
+            inputToXyz, inputToXyz + static_cast<size_t>(spektrafilm::kSpektraColorSpaceCount) * 9u);
 
         const std::array<float, 3> filmMax = densityCurveMaximums(*film);
         const std::array<float, 3> paperMax = densityCurveMaximums(*paper);

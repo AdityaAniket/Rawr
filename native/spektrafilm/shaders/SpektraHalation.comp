@@ -13,6 +13,9 @@ const uint kOpRawToLog = 6u;
 const uint kOpBoostMax = 7u;
 const uint kOpBoostReduceMax = 8u;
 const uint kOpBoostApply = 9u;
+// Rawr 17U fork: the ring halo of a film with no anti-halation layer (include/spektrafilm/HalationRing.h).
+const uint kOpRingBlurX = 10u;
+const uint kOpRingBlurYAccumulate = 11u;
 const uint kSigmaScatterCore = 0u;
 const uint kSigmaScatterTail = 1u;
 const uint kSigmaBounce = 2u;
@@ -28,6 +31,9 @@ const uint kFrameHalationStrengthB = 36u;
 const uint kFrameHalationFirstSigmaR = 37u;
 const uint kFrameHalationFirstSigmaG = 38u;
 const uint kFrameHalationFirstSigmaB = 39u;
+// A ring film has no first-bounce sigmas: these two carry how far its blurs may reach, in pixels.
+const uint kFrameRingWideCap = 37u;
+const uint kFrameRingFirstCap = 38u;
 const uint kFrameHalationBoostEv = 75u;
 const uint kFrameHalationBoostRange = 76u;
 const uint kFrameHalationProtectEv = 77u;
@@ -190,6 +196,55 @@ vec4 gaussianSampleY(uvec2 gid, vec3 sigma) {
   return value;
 }
 
+// Rawr 17U fork: HalationRing.h's numbers. The first two Gaussians blur the exposure itself; the two wide ones start
+// from the second one's result (kept in buf3), so they can take wide steps with nothing slipping between them.
+const uint kRingFirstStage = 1u;
+const float kRingBaseUm = 120.0;
+const float kRingWideStep = 0.8;
+const vec3 kRingSigma[4] = vec3[4](
+  vec3(0.184586, 0.178469, 0.170237),
+  vec3(1.121207, 1.000078, 0.546805),
+  vec3(1.651048, 1.581389, 0.808738),
+  vec3(4.677567, 4.677567, 1.340598)
+);
+const vec3 kRingWeight[4] = vec3[4](
+  vec3(0.041510, 0.106789, 0.202791),
+  vec3(-0.500000, -0.500000, 0.156578),
+  vec3(1.034500, 1.384389, -0.500000),
+  vec3(0.423990, 0.008822, 1.140631)
+);
+
+vec4 ringSample(uvec2 gid, bool vertical) {
+  const uint component = min(params.component, 3u);
+  const bool wide = component > kRingFirstStage;
+  const float basePx = kRingBaseUm * max(f(kFrameHalationScale), 0.0) / max(f(kFrameFilmPixelSizeUm), 1.0e-6);
+  const vec3 first = kRingSigma[kRingFirstStage];
+  const vec3 own = kRingSigma[component];
+  const vec3 sigma = max((wide ? sqrt(max(own * own - first * first, vec3(0.0))) : own) * basePx, vec3(1.0e-6));
+  const int step = wide ? max(int(floor(kRingWideStep * basePx)), 1) : 1;
+  const float cap = max(f(wide ? kFrameRingWideCap : kFrameRingFirstCap), 0.0);
+  const float reach = ceil(3.0 * max3(sigma));
+  const int count = int(min(reach, cap)) / step;
+  const vec3 invSigma2 = float(step * step) / (sigma * sigma);
+  // Where the room for it runs out before the halo does, the weights end at zero instead of at a visible edge.
+  const float past = float(count + 1);
+  const vec3 floorWeight = reach > cap ? exp(-0.5 * past * past * invSigma2) : vec3(0.0);
+  const ivec2 at = ivec2(gid);
+  const ivec2 stride = vertical ? ivec2(0, step) : ivec2(step, 0);
+  vec4 value = sampleRaw(at.x, at.y);
+  vec3 weightSum = vec3(1.0) - floorWeight;
+  value.rgb *= weightSum;
+  for (int i = 1; i <= count; ++i) {
+    const vec3 weight = max(exp(-0.5 * float(i * i) * invSigma2) - floorWeight, vec3(0.0));
+    const vec3 samplePair = sampleRaw(at.x - i * stride.x, at.y - i * stride.y).rgb +
+                            sampleRaw(at.x + i * stride.x, at.y + i * stride.y).rgb;
+    value.rgb += samplePair * weight;
+    weightSum += 2.0 * weight;
+  }
+  value.rgb /= max(weightSum, vec3(1.0e-8));
+  return value;
+}
+
 float halationBoostChannel(float value, float rawX0, float maxRaw, float a, float k) {
   if (value <= rawX0) {
     return value;
@@ -294,6 +349,18 @@ void main() {
       ? pow(0.5, float(params.component)) / 1.75
       : scatterTailWeight(params.component);
     storeBuf1Pixel(index, vec4(loadBuf1Pixel(index).rgb + weight * blurred.rgb, blurred.a));
+    return;
+  }
+  if (params.operation == kOpRingBlurX) {
+    storeBuf1Pixel(index, ringSample(gid2, false));
+    return;
+  }
+  if (params.operation == kOpRingBlurYAccumulate) {
+    const vec4 blurred = ringSample(gid2, true);
+    if (params.component == kRingFirstStage) {
+      storeBuf3Pixel(index, blurred);
+    }
+    storeBuf1Pixel(index, vec4(loadBuf1Pixel(index).rgb + kRingWeight[min(params.component, 3u)] * blurred.rgb, blurred.a));
     return;
   }
   if (params.operation == kOpScatterResolve) {

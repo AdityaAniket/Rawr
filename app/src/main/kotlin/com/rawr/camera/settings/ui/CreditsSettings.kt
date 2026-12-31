@@ -58,7 +58,9 @@ private val creditGroups = listOf(
             "Unspektrawesome" to "Lens profile values for the 50 MP modes",
             "Jed Smith" to "OpenDRT, the HDR rendering of the HLG ODRT and PQ ODRT video profiles",
             "Flabbjaxaren (Klipp)" to "Klipp's Kotlin port of OpenDRT, the base of the HDR shader",
-            "Andrea Volpato (spektrafilm)" to "The film model behind FILM",
+            "Andrea Volpato (spektrafilm)" to "The film model behind FILM, and its Arctic 2026 colour table (CC BY-SA 4.0)",
+            "Paulo Cunha Martins (Alchemy Color)" to "The Athanor 2027 colour table for FILM (CC BY-SA 4.0)",
+            "LlEeOo-Z (FilmWeave)" to "The model of CineStill 800T's red halo",
             "Felix Jablonka (FLX Film Lab)" to "The Konica, Agfa, Kodachrome 25 and black-and-white film profiles and papers (CC BY-SA 4.0)"
         )
     ),
