@@ -295,6 +295,12 @@ uint32_t SessionEngine::collectMultiframeBurst(uint32_t maxFrames, uint32_t long
         pressedNote_ = pressedNote;
         pressedDaylight_ = pressedDaylight;
     }
+    // Rawr 17U fork: whether the autofocus was searching at the press (af 1 or 3), for the log only.
+    if (const auto* controller = cameraControls_.controller()) {
+        const auto af = controller->autofocusNow();
+        LOGI("PRESS_AUTOFOCUS af=%d searching=%d sinceMs=%lld", af.state, af.state == 1 || af.state == 3 ? 1 : 0,
+             static_cast<long long>(af.sinceMs));
+    }
     // HDR+ Bracketed: when the shutter/gain limits would leave the long
     // frames too dark to help (they would be skipped), freeze their slots as
     // burst frames instead. Checked outside mu_ like other camera calls.

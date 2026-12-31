@@ -688,15 +688,15 @@ class SettingsModelTest {
         assertEquals(true, persisted?.multiframeRexolution)
     }
 
-    @Test fun zoomDetailIsOnByDefaultAndPersistable() {
+    @Test fun zoomDetailIsOffByDefaultAndPersistable() {
         var persisted: SettingsValues? = null
         val controller = PersistentSettingsController(onValuesChanged = { persisted = it })
-        assertEquals(true, controller.state.value.values.zoomDetail)
-
-        controller.dispatch(SetZoomDetail(false))
-
         assertEquals(false, controller.state.value.values.zoomDetail)
-        assertEquals(false, persisted?.zoomDetail)
+
+        controller.dispatch(SetZoomDetail(true))
+
+        assertEquals(true, controller.state.value.values.zoomDetail)
+        assertEquals(true, persisted?.zoomDetail)
     }
 
     @Test fun multiframeRextureGrainDefaultsToFullAndIsPersistable() {

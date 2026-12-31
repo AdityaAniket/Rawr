@@ -21,7 +21,7 @@
 namespace rawrcam::capture::multiframe {
 
 // Settings > Multiframe > Zoom detail.
-inline std::atomic<bool> gZoomDetailEnabled{true};
+inline std::atomic<bool> gZoomDetailEnabled{false};
 
 inline constexpr float kZoomDetailMinZoom = 1.2f;  // below, the picture is hardly enlarged
 inline constexpr std::size_t kZoomDetailMinFrames = 3;

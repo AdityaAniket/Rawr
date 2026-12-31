@@ -1358,7 +1358,7 @@ class SettingsPreferencesRepository(context: Context, private val defaults: Sett
         val multiframeRextureDetailRestore = booleanPreferencesKey("multiframe_rexture_detail_restore")
         val multiframeRextureGrain = stringPreferencesKey("multiframe_rexture_grain")
         val multiframeRexolution = booleanPreferencesKey("multiframe_rexolution")
-        val zoomDetail = booleanPreferencesKey("multiframe_zoom_detail")
+        val zoomDetail = booleanPreferencesKey("multiframe_zoom_burst_detail")
         val multiframeRextureBracket = booleanPreferencesKey("multiframe_rexture_bracket")
         val multiframeQuadMerge = booleanPreferencesKey("multiframe_quad_merge")
         val camera2NoiseModelEnabled = booleanPreferencesKey("camera2_noise_model_enabled")

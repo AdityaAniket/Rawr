@@ -614,6 +614,18 @@ void MfsrCaptureService::spoolLoop() {
                 LOGI("MULTIFRAME_BASEFRAME mode=bracket-reference selected=%u/%zu zsl=%zu", reference, burst.frames.size(), zslCount);
             }
             const auto requestId = pending->work->requestId;
+            // Rawr 17U fork: where the lens stood in the base frame and across the burst (dioptres), for the log only.
+            {
+                float nearest = -1.0f, farthest = -1.0f;
+                for (const auto& m : burst.metadata) {
+                    if (!m.focusDistanceDiopters) continue;
+                    nearest = nearest < 0.0f ? *m.focusDistanceDiopters : std::max(nearest, *m.focusDistanceDiopters);
+                    farthest = farthest < 0.0f ? *m.focusDistanceDiopters : std::min(farthest, *m.focusDistanceDiopters);
+                }
+                LOGI("PHOTO_FOCUS requestId=%llu base=%.3f farthest=%.3f nearest=%.3f frames=%zu",
+                     static_cast<unsigned long long>(requestId), double(burst.referenceMetadata.focusDistanceDiopters.value_or(-1.0f)),
+                     double(farthest), double(nearest), burst.metadata.size());
+            }
             // Rawr 17U fork (from apos-fandango's rawr-xiaomi14u): LONG reads its frames back from the journal on the
             // CPU: never live.
             const bool live = burst.snapshot && !burst.cpuFrame && !burst.acquiredJournal && !burst.pendingBracket &&

@@ -179,6 +179,8 @@ struct NativeCameraController::Impl final : CameraEventSink {
     std::atomic<bool> iszLooking{false};        // a photo waits for it
     std::atomic<int64_t> iszLookEndedMs{-1};    // and leaves out the frames from before
     std::atomic<bool> iszLookPending{false};
+    std::atomic<int> afStateSeen{-1};           // autofocusNow, for the log only
+    std::atomic<int64_t> afStateAtMs{-1};
     struct LensFocus {
         std::string lens;
         float focalMm = 0.0f;
@@ -2450,6 +2452,10 @@ struct NativeCameraController::Impl final : CameraEventSink {
             if (observed && !focusDistanceMatches(*observed, *actions.expectedStillFocus))
                 diag("CAMERA_STILL_FOCUS_DIFFERENCE tag=" + std::to_string(tag) + " action=keep_frame");
         }
+        if (const int af = control.afState ? int(*control.afState) : -1; af != afStateSeen.load(std::memory_order_relaxed)) {
+            afStateSeen.store(af, std::memory_order_relaxed);
+            afStateAtMs.store(monotonicMs(), std::memory_order_relaxed);
+        }
         if (!actions.optimizedStill) steerAfToFacesLocked();
         if (!actions.optimizedStill && !actions.frame->optimizedStillRequestId) updateIszFocusLocked(*actions.frame);
         const auto& frame = *actions.frame;
@@ -3735,6 +3741,10 @@ std::optional<int64_t> NativeCameraController::msSinceFocusLook() const {
     if (impl_->iszLooking.load(std::memory_order_acquire)) return -1;
     const auto ended = impl_->iszLookEndedMs.load(std::memory_order_relaxed);
     return ended < 0 ? std::nullopt : std::optional<int64_t>(Impl::monotonicMs() - ended);
+}
+NativeCameraController::AutofocusNow NativeCameraController::autofocusNow() const {
+    const auto at = impl_->afStateAtMs.load(std::memory_order_relaxed);
+    return {impl_->afStateSeen.load(std::memory_order_relaxed), at < 0 ? -1 : Impl::monotonicMs() - at};
 }
 void NativeCameraController::setSceneTones(float darkEv, float middleEv, float brightEv) {
     std::lock_guard<std::mutex> lock(impl_->sceneTonesMutex);

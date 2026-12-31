@@ -211,6 +211,12 @@ class NativeCameraController {
     // Since the app last looked for a fixed in-sensor zoom's focus; -1 while it does, nullopt when it never has.
     [[nodiscard]] std::optional<int64_t> msSinceFocusLook() const;
     [[nodiscard]] bool focusLookPending() const;  // it will as soon as the picture stands still
+    // For the log at the press: Android's autofocus state now (-1: none; 1 and 3: searching) and for how long.
+    struct AutofocusNow {
+        int state = -1;
+        int64_t sinceMs = -1;
+    };
+    [[nodiscard]] AutofocusNow autofocusNow() const;
     // White balance. setWhiteBalanceMode returns false when the requested
     // preset/manual mode is not advertised (caller keeps previous UI state;
     // the snapshot confirms accepted values). setWhiteBalanceTempTint clamps
