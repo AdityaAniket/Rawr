@@ -954,6 +954,10 @@ class SettingsModelTest {
         assertEquals(listOf("Hanatos 2025", "Mallett 2019", "Hanatos 2026", "Arctic 2026", "Athanor 2027"),
             FilmStocks.spectralMethods)
         assertEquals("Hanatos 2026", FilmStocks.spectralMethods[FilmSimLook().rgbToRawMethod])
+        // The two reflectance tables are in the APK's assets (192 x 192 chromaticities, 81 wavelengths, half floats).
+        for (table in listOf("SpektraArctic2026", "SpektraAthanor2027")) {
+            assertEquals(192L * 192L * 81L * 2L, java.io.File("src/main/assets/spektrafilm/$table.f16").length(), table)
+        }
     }
 
     @Test fun positiveStocksSelectDirectScanAndLeaveManualProcessOverride() {
