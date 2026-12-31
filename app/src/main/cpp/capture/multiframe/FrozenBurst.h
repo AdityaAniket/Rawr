@@ -7,6 +7,7 @@
 #include <memory>
 #include <vector>
 
+#include "capture/multiframe/FramePins.h"
 #include "capture/multiframe/LadderPlan.h"
 #include "color/FrameColorTransform.h"
 #include "metadata/FrameMetadataSnapshot.h"
@@ -72,6 +73,8 @@ struct FrozenBurst {
     // Live bursts merged while their journal is still being written: the ring pins may only be released once this
     // says the journal no longer reads the frames. Unset: release freely.
     std::function<bool()> pinsMayRelease;
+    // Rawr 17U fork: live bursts, takes the place of pinsMayRelease: each frame goes back once merged and journaled.
+    std::shared_ptr<FramePins> pins;
     std::vector<rawr::zsl_ring::RawImageRef> refs;
     std::vector<rawr::raw_gpu_pipeline::BurstFrame> frames;
     std::vector<rawrcam::metadata::FrameMetadataSnapshot> metadata;

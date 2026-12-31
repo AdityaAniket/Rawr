@@ -1,5 +1,7 @@
 #include "capture/multiframe/MultiframeFrameRing.h"
 
+#include "capture/multiframe/QuickPhotos.h"
+
 #include <algorithm>
 #include <functional>
 #include <iterator>
@@ -15,7 +17,8 @@ constexpr std::uint64_t kStaleNs = 250'000'000u;
 
 MultiframeFrameRing::MultiframeFrameRing(VkPhysicalDevice physical, VkDevice device, std::uint32_t width,
                                          std::uint32_t height, std::size_t capacity, rawr::zsl_ring::StoreShader store)
-    : ring_(std::make_shared<rawr::zsl_ring::RawImageRing>(physical, device, width, height, capacity, store)) {}
+    : ring_(std::make_shared<rawr::zsl_ring::RawImageRing>(physical, device, width, height, capacity, store)),
+      capacity_(capacity) {}
 
 bool MultiframeFrameRing::observeSubmit(VkCommandBuffer command, VkImage rawCopyImage, std::uint64_t timestampNs,
                                         const rawrcam::metadata::FrameMetadataSnapshot& metadata,
@@ -123,7 +126,7 @@ std::optional<FrozenBurst> MultiframeFrameRing::freezeFrame(std::uint64_t frameI
     return out;
 }
 
-std::optional<FrozenBurst> MultiframeFrameRing::freeze(std::size_t maxFrames, std::uint64_t beforeNs) {
+std::optional<FrozenBurst> MultiframeFrameRing::freeze(std::size_t maxFrames, std::uint64_t beforeNs, std::size_t keepFree) {
     if (!ring_) return std::nullopt;
     FrozenBurst out;
     const std::size_t requested = std::clamp<std::size_t>(maxFrames, 2u, 30u);
@@ -155,6 +158,11 @@ std::optional<FrozenBurst> MultiframeFrameRing::freeze(std::size_t maxFrames, st
         it = meta != metadata_.end() && meta->second.optimizedStillRequestId.value_or(0) != 0 ? drop(it) : std::next(it);
     }
     while (out.refs.size() > requested) drop(out.refs.begin());
+    if (keepFree != 0u && !out.refs.empty()) {
+        const auto newestMeta = metadata_.find(out.refs.back().frameId);
+        if (newestMeta != metadata_.end() && newestMeta->second.exposureTimeNs <= kQuickPhotosMaxExposureNs)
+            keepPlacesFree(*ring_, capacity_, *out.snapshot, out.refs, keepFree);
+    }
     if (out.refs.size() < 2u) return std::nullopt;
     // Under sustained pressure use a fresh single frame, not an old pinned burst.
     const std::uint64_t newest = beforeNs != 0u ? beforeNs : latestInputTimestampNs_;

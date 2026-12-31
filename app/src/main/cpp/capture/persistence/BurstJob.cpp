@@ -73,6 +73,10 @@ multiframe::JournalTimings saveBurstFrames(const std::string& path, CaptureJob& 
                                            multiframe::CpuFlowAligner* cpuFlow) {
     const auto started = std::chrono::steady_clock::now();
     double readbackMs = 0.0;
+    // Rawr 17U fork: frame i is off the ring's image (FramePins.h).
+    const auto saved = [&](size_t i) {
+        if (burst.pins) burst.pins->saved(i);
+    };
     if (burst.acquiredJournal) {
         burst.acquiredJournal->commit(path, job);
         const double totalMs =
@@ -118,6 +122,7 @@ multiframe::JournalTimings saveBurstFrames(const std::string& path, CaptureJob& 
         }
         saveOverlapped(path, job, [&](size_t i, std::vector<uint8_t>& pixels) {
             read(i, pixels);
+            saved(i);
             if (cpuFlow) cpuFlow->offer(i, pixels);
         });
         const double totalMs =
@@ -150,6 +155,7 @@ multiframe::JournalTimings saveBurstFrames(const std::string& path, CaptureJob& 
             const auto begin = std::chrono::steady_clock::now();
             const uint8_t* pixels = adapter.readBaseToSlot(burst.frames[i].raw.image, slot);
             readbackMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
+            saved(i);
             return pixels;
         });
     } else {
@@ -157,6 +163,7 @@ multiframe::JournalTimings saveBurstFrames(const std::string& path, CaptureJob& 
             const auto begin = std::chrono::steady_clock::now();
             adapter.readBaseInto(burst.frames[i].raw.image, pixels);
             readbackMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
+            saved(i);
             if (cpuFlow) cpuFlow->offer(i, pixels);
         });
     }

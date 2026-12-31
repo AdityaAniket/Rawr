@@ -1,5 +1,7 @@
 #include "capture/multiframe/mfsr/MfsrCaptureService.h"
 
+#include "capture/multiframe/QuickPhotos.h"
+
 #include <android/log.h>
 #include <sys/resource.h>
 #include <unistd.h>
@@ -629,6 +631,12 @@ void MfsrCaptureService::spoolLoop() {
                 const auto cpuFlow = makeCpuFlowAligner(*liveBurst, pending->work->tuning.mergeAlgorithm, pending->work->tuning.cpuAlignMode);
                 liveBurst->cpuFlow = cpuFlow;
                 liveBurst->readJournalFrame = persistence::journalFrameReader(pending->path);
+                if (quickPhotosKeep() > 0u) {  // Rawr 17U fork: FramePins.h
+                    std::vector<std::uint64_t> ids;
+                    ids.reserve(liveBurst->frames.size());
+                    for (const auto& frame : liveBurst->frames) ids.push_back(frame.raw.ref.frameId);
+                    liveBurst->pins = std::make_shared<FramePins>(*liveBurst->snapshot, std::move(ids));
+                }
                 {
                     std::lock_guard<std::mutex> lock(pending->mutex);
                     pending->live = true;

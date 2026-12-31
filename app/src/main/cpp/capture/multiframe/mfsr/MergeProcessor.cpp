@@ -153,7 +153,9 @@ rawr::raw_gpu_pipeline::BurstRunResult MergeProcessor::run(
     auto result = coordinator.run(
         ladder ? ladder->frames : burst.frames, burst.referenceIndex,
         [&burst, dumpRzslRequested](std::uint32_t index) {
-            if (!dumpRzslRequested && burst.snapshot && index < burst.frames.size() && index != burst.referenceIndex &&
+            if (burst.pins) {  // Rawr 17U fork: FramePins.h
+                if (!dumpRzslRequested && index != burst.referenceIndex) burst.pins->merged(index);
+            } else if (!dumpRzslRequested && burst.snapshot && index < burst.frames.size() && index != burst.referenceIndex &&
                 (!burst.pinsMayRelease || burst.pinsMayRelease())) {
                 burst.snapshot->release(burst.frames[index].raw.ref.frameId);
             }

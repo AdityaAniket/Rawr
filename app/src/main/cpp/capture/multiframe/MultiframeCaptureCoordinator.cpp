@@ -233,7 +233,8 @@ std::shared_ptr<BracketCollector> MultiframeCaptureCoordinator::armLongExposureB
 }
 
 uint32_t MultiframeCaptureCoordinator::prepareExperimentalMultiframeOnShutter(uint32_t maxFrames,
-                                                                               std::uint64_t beforeNs) noexcept {
+                                                                               std::uint64_t beforeNs,
+                                                                               std::size_t keepFree) noexcept {
     auto& trace = rawrcam::diagnostics::RuntimeTraceRecorder::instance();
     if (suspended_ || !experimentalMultiframeEnabled_ || !multiframeFrameRing_ || pendingMultiframeCapture_) {
         trace.record(rawrcam::diagnostics::RuntimeTraceStage::MultiframeTrigger, 0, 0, -1, 0, 0, 1u, 0);
@@ -247,7 +248,7 @@ uint32_t MultiframeCaptureCoordinator::prepareExperimentalMultiframeOnShutter(ui
         return 0u;
     }
     try {
-        auto frozen = multiframeFrameRing_->freeze(maxFrames, beforeNs);
+        auto frozen = multiframeFrameRing_->freeze(maxFrames, beforeNs, keepFree);
         trace.record(rawrcam::diagnostics::RuntimeTraceStage::MultiframeSnapshot, 0, 0, -1, 0, 0,
                      static_cast<uint32_t>(frozen ? frozen->refs.size() : 0),
                      static_cast<int64_t>(multiframeFrameRing_->usedBytes()));
@@ -283,6 +284,9 @@ uint32_t MultiframeCaptureCoordinator::prepareExperimentalMultiframeOnShutter(ui
             }
         }
         const uint32_t frameCount = static_cast<uint32_t>(pending->frames.size());
+        if (keepFree != 0u)
+            LOGI("MULTIFRAME_QUICK_PHOTOS frames=%u places=%zu unheld=%zu", frameCount, ringCapacity_,
+                 multiframeFrameRing_->unheld());
         const std::uint64_t referenceId = pending->refs[pending->referenceIndex].frameId;
         pendingMultiframeCapture_ = std::move(pending);
         trace.record(rawrcam::diagnostics::RuntimeTraceStage::MultiframeTrigger, 0, referenceId, -1, 0, 0, 0u,

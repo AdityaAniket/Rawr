@@ -47,19 +47,23 @@ class MultiframeFrameRing {
     // Freeze up to [2, maxFrames] frames for a shutter capture. Returns nullopt
     // when fewer than 2 ready frames exist or any metadata/color/gpu gap is found.
     // Pins immutable images shared by overlapping bursts; live storage remains bounded.
-    std::optional<FrozenBurst> freeze(std::size_t maxFrames, std::uint64_t beforeNs = 0);
+    // keepFree (Rawr 17U fork, QuickPhotos.h): while other captures hold frames, gives back the oldest frames only this one
+    // holds until that many places are free for the frames to come; at least two of them stay.
+    std::optional<FrozenBurst> freeze(std::size_t maxFrames, std::uint64_t beforeNs = 0, std::size_t keepFree = 0);
     // Pins one ready frame (by ring frame id) as a single-frame burst.
     std::optional<FrozenBurst> freezeFrame(std::uint64_t frameId);
 
     std::size_t frameCount() const;
     bool cpuReadable() const;
     std::uint64_t usedBytes() const;
+    std::size_t unheld() const { return ring_ ? ring_->unheld() : 0u; }
 
    private:
     bool observe(std::uint64_t timestampNs, const rawrcam::metadata::FrameMetadataSnapshot& metadata,
                  const rawrcam::color::FrameColorTransform& color,
                  const std::function<std::optional<rawr::zsl_ring::RawImageRef>(std::uint64_t)>& push);
     std::shared_ptr<rawr::zsl_ring::RawImageRing> ring_;
+    std::size_t capacity_ = 0;  // Rawr 17U fork: its places (QuickPhotos.h)
     std::unordered_map<uint64_t, bool> committed_;
     std::uint64_t nextFrameId_ = 1;
     std::uint64_t latestInputTimestampNs_ = 0;

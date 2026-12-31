@@ -7,6 +7,8 @@
 #include "capture/CaptureRequest.h"
 #include "capture/BurstLimits.h"
 #include "capture/multiframe/BracketExposure.h"
+#include "capture/multiframe/QuickPhotos.h"
+#include "capture/single/AutoTrigger.h"
 #include "capture/persistence/CaptureJob.h"
 #include "develop/render/DenoiseProfile.h"
 #include "local_tone/ExposureFusion.h"
@@ -345,7 +347,10 @@ uint32_t SessionEngine::collectMultiframeBurst(uint32_t maxFrames, uint32_t long
     }
     std::lock_guard<std::mutex> lock(mu_);
     auto& multiframe = capture_.multiframe();
-    const auto frames = multiframe.prepareExperimentalMultiframeOnShutter(limit);
+    // Rawr 17U fork: with earlier photos still being made, leaves places for the next ones (QuickPhotos.h). Not while AUTO
+    // TRIGGER is armed: the frame that fired must stay.
+    const std::size_t keepFree = capture::AutoTrigger::instance().armed() ? 0u : capture::multiframe::quickPhotosKeep();
+    const auto frames = multiframe.prepareExperimentalMultiframeOnShutter(limit, 0u, keepFree);
     return fresh && frames >= 2u ? multiframe.dropPreparedOffExposure(0.25) : frames;
 }
 // Rawr 17U fork: while the app looks for a fixed in-sensor zoom's focus (camera/IszFocusSearch.h) the lens sweeps: the photo waits for

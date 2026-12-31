@@ -44,7 +44,8 @@ class MultiframeCaptureCoordinator final {
     bool multiframeWorkActive() const noexcept { return mfsrService_ && mfsrService_->isWorkerActive(); }
     // A started burst not yet saved still needs the camera (see MfsrCaptureService::spoolingActive).
     bool holdsCameraFrames() const noexcept { return mfsrService_ && mfsrService_->spoolingActive(); }
-    uint32_t prepareExperimentalMultiframeOnShutter(uint32_t maxFrames = 30u, std::uint64_t beforeNs = 0) noexcept;
+    uint32_t prepareExperimentalMultiframeOnShutter(uint32_t maxFrames = 30u, std::uint64_t beforeNs = 0,
+                                                   std::size_t keepFree = 0) noexcept;
     uint64_t startPreparedMultiframeCapture(encoding::dng::DngCaptureContext baseDng,
                                             encoding::dng::DngCaptureContext mergedDng,
                                             rawrcam::capture::JpegCaptureRequest mergedJpeg, bool dumpRzslRequested,

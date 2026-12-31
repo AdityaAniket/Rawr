@@ -5,7 +5,9 @@
 #include <iostream>
 #include <optional>
 
+#include "capture/multiframe/FramePins.h"
 #include "capture/multiframe/MultiframeFrameRing.h"
+#include "capture/multiframe/QuickPhotos.h"
 #include "fake_ring_vulkan.h"
 
 namespace {
@@ -96,6 +98,60 @@ int main() {
         const auto first = camera.ring.freeze(30);
         camera.run(30);
         assert(first && !camera.ring.freeze(30));
+    }
+    // Rawr 17U fork: quick photos in a row (QuickPhotos.h, FramePins.h).
+    using namespace rawrcam::capture::multiframe;
+    {
+        // As before: the second photo takes the last free slots, so 0.3 s later there is nothing recent for the third.
+        Camera camera(33);
+        camera.run(60);
+        const auto first = camera.ring.freeze(25);
+        camera.run(9);
+        const auto second = camera.ring.freeze(25);
+        camera.run(9);
+        assert(first && second && second->frames.size() == 25 && !camera.ring.freeze(25));
+    }
+    {
+        // Places kept free: the first photo alone keeps all its frames, the second gives back its oldest own ones, and the
+        // third finds frames of its own moment.
+        Camera camera(33);
+        camera.run(60);
+        const auto first = camera.ring.freeze(25, 0, kQuickPhotosKeep);
+        assert(first && first->frames.size() == 25 && camera.ring.unheld() == 8);
+        camera.run(9);
+        const auto second = camera.ring.freeze(25, 0, kQuickPhotosKeep);
+        assert(second && second->frames.size() == 20 && camera.ring.unheld() == kQuickPhotosKeep);
+        assert(second->refs.back().timestampNs == camera.now);
+        camera.run(9);
+        const auto third = camera.ring.freeze(25, 0, kQuickPhotosKeep);
+        assert(third && third->frames.size() >= kQuickPhotosOwn && third->refs.back().timestampNs == camera.now);
+        assert(third->refs[third->refs.size() - kQuickPhotosOwn].timestampNs == camera.now - kFrameNs);
+        assert(camera.ring.unheld() == 3);
+    }
+    {
+        // A frame goes back once merged and journaled, in either order and only once; not after the snapshot is closed.
+        Camera camera(33);
+        camera.run(60);
+        {
+            const auto burst = camera.ring.freeze(25);
+            assert(burst);
+            std::vector<std::uint64_t> ids;
+            for (const auto& ref : burst->refs) ids.push_back(ref.frameId);
+            FramePins pins(*burst->snapshot, ids);
+            pins.merged(0);
+            assert(camera.ring.unheld() == 8);
+            pins.saved(0);
+            assert(camera.ring.unheld() == 9);
+            pins.saved(1);
+            pins.merged(1);
+            pins.merged(1);
+            assert(camera.ring.unheld() == 10);
+            pins.close();
+            pins.merged(2);
+            pins.saved(2);
+            assert(camera.ring.unheld() == 10);
+        }
+        assert(camera.ring.unheld() == 33);
     }
     std::cout << "MULTIFRAME_FRAME_RING_TEST_PASS\n";
 }

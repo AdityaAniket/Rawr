@@ -81,6 +81,9 @@ class RawImageRing final : public std::enable_shared_from_this<RawImageRing> {
     // Snapshots share immutable pinned images; capacity never grows on recordPush.
     std::unique_ptr<Snapshot> snapshot(std::size_t maxFrames = 0);
     void clear() noexcept;
+    // Rawr 17U fork, for quick photos in a row: places no capture holds, and whether more than one holds this frame.
+    std::size_t unheld() const;
+    bool shared(RawFrameId frameId) const;
 
    private:
     struct Entry;

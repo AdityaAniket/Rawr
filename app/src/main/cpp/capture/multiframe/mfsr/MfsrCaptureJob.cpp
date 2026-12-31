@@ -1185,6 +1185,10 @@ void MfsrCaptureJob::runStages(Published& published) {
         // here on early exit paths that skip prepareRgb).
         bool referenceReleased = false;
         auto releaseReference = [&]() {
+            if (job->pins) {  // Rawr 17U fork: FramePins.h
+                if (!dumpRzslRequested) job->pins->merged(job->referenceIndex);
+                return;
+            }
             if (!dumpRzslRequested && !referenceReleased && job->snapshot &&
                 (!job->pinsMayRelease || job->pinsMayRelease())) {
                 job->snapshot->release(job->frames[job->referenceIndex].raw.ref.frameId);
@@ -1954,6 +1958,7 @@ void MfsrCaptureJob::runStages(Published& published) {
         mergedJpeg.output.outputFd.reset();
         failJpeg("strip_jpeg_not_started");
     }
+    if (job->pins) job->pins->close();
     job->snapshot.reset();
 }
 

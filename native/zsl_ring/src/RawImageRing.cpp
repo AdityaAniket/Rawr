@@ -380,6 +380,15 @@ std::unique_ptr<RawImageRing::Snapshot> RawImageRing::snapshot(std::size_t maxFr
     }
     return std::unique_ptr<Snapshot>(new Snapshot(std::move(p)));
 }
+std::size_t RawImageRing::unheld() const {
+    std::lock_guard<std::mutex> l(mutex_);
+    return std::size_t(std::count_if(entries_.begin(), entries_.end(), [](const Entry& e) { return e.pins == 0u; }));
+}
+bool RawImageRing::shared(RawFrameId id) const {
+    std::lock_guard<std::mutex> l(mutex_);
+    return std::any_of(entries_.begin(), entries_.end(),
+                       [id](const Entry& e) { return e.occupied && e.ref.frameId == id && e.pins > 1u; });
+}
 void RawImageRing::clear() noexcept {
     std::lock_guard<std::mutex> l(mutex_);
     destroyAll();
