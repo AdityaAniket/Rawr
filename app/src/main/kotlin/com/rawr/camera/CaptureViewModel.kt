@@ -143,19 +143,6 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         settingsSync.updatePreviewCrop(controller.state.value.captureMode, controller.state.value.videoResolution)
     }
 
-    /**
-     * Rawr 17U fork: Rawr opened by Android as the camera (CameraIntentActivity), in [mode]. Opened from cold in Photo
-     * after a last use in Video, it stayed in Video: the screen starts in Photo, so the switch alone changed nothing,
-     * and the saved mode, read a moment later, brought Video back (Dec 31). So the saved settings get the mode too, with
-     * that mode's own lens. While a recording runs the switch is refused, and then nothing here changes either.
-     */
-    fun openIn(mode: com.rawr.camera.model.CaptureMode) {
-        controller.dispatch(com.rawr.camera.architecture.SetCaptureMode(mode))
-        if (controller.state.value.captureMode != mode) return
-        val lens = modeLensPrefs.getString(mode.name, null)
-        settingsEditor.update { it.openedIn(mode, lens) }
-    }
-
     /** The tweak a look switch or Revert just dropped, kept briefly so it can be brought back. */
     private val discardedLookTweak = MutableStateFlow<Pair<com.rawr.camera.settings.model.LookSettings, String?>?>(null)
     private var discardTimer: kotlinx.coroutines.Job? = null
@@ -330,7 +317,22 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /**
+     * Rawr 17U fork: opened from cold by Android as the camera (CameraIntentActivity), in [mode]. The screen starts in Photo
+     * with no lenses yet, so the switch in MainActivity.onResume alone could change neither: Photo stayed on a saved
+     * Video, and Video opened on Photo's lens (Dec 31). So the saved settings get the asked mode and its own lens, before
+     * anything here reads them. With the 2x and 8.6x of video as digital zoom, the lens they are a zoom of.
+     */
+    private fun openIn(mode: com.rawr.camera.model.CaptureMode) {
+        com.rawr.camera.settings.model.DigitalZoomSettings.load(getApplication())
+        val saved = modeLensPrefs.getString(mode.name, null)
+        val lens = if (com.rawr.camera.model.VideoZoomButtons.digital(controller.state.value.copy(captureMode = mode)))
+            com.rawr.camera.model.VideoZoomButtons.lensUnder(saved) else saved
+        settingsEditor.update { it.openedIn(mode, lens) }
+    }
+
     init {
+        CameraIntentRequest.mode?.let(::openIn)
         // Posted, not inline: a tab sets NIGHT off and the capture mode one after the other.
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.Main) {
             kotlinx.coroutines.flow.combine(

@@ -41,6 +41,15 @@ class VideoZoomButtonsTest {
         assertEquals("8.6x Digital", VideoZoomButtons.label("Tele ISZ", true))
     }
 
+    /** Video opened from cold on the lens it was left on (CaptureViewModel.openIn): the zoom itself does not come back. */
+    @Test fun theLensUnderEachButton() {
+        assertEquals("1x Normal", VideoZoomButtons.lensUnder("1x ISZ"))
+        assertEquals("Tele Normal", VideoZoomButtons.lensUnder("Tele ISZ"))
+        assertEquals("Tele Normal", VideoZoomButtons.lensUnder(FixedIsz.MOVING))
+        assertEquals("Front", VideoZoomButtons.lensUnder("Front"))
+        assertNull(VideoZoomButtons.lensUnder(null))
+    }
+
     @Test fun theButtonIsLitAtItsZoomAndTheLensOwnGoesBack() {
         assertNull(VideoZoomButtons.shown(state))
         DigitalZoomSettings.set("1x Normal", 2f)

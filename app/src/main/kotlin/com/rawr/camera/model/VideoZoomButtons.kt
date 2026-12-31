@@ -30,13 +30,18 @@ object VideoZoomButtons {
         }?.id
     }
 
+    private fun plain(asked: String?): String? = FixedIsz.parent(asked) ?: "Tele Normal".takeIf { FixedIsz.isMoving(asked) }
+
+    /** The lens the buttons' digital zoom of [lens] is taken from; any other lens as it is. */
+    fun lensUnder(lens: String?): String? = plain(lens) ?: lens
+
     /** What to do for a pick of [asked]: the lens to select (null: none, the one in use stays) and what it needs first. */
     data class Pick(val lens: String?, val zoom: Pair<String, Float>? = null, val teleMm: Int? = null, val refused: Boolean = false)
 
     fun pick(asked: String, state: CaptureUiState, recording: Boolean): Pick {
         if (!digital(state)) return Pick(asked)
         val fixed = recording && !followsWhileRecording()
-        val parent = FixedIsz.parent(asked) ?: "Tele Normal".takeIf { FixedIsz.isMoving(asked) }
+        val parent = plain(asked)
         if (parent != null && state.capabilities.lenses.any { it.id == parent }) {
             if (fixed) return Pick(null, refused = asked != shown(state))
             return Pick(parent.takeIf { it != state.selectedLensId }, parent to ZOOM, TeleOpticalZoom.MAX_MM.takeIf { asked == "Tele ISZ" })

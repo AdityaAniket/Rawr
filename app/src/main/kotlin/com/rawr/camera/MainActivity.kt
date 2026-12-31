@@ -696,7 +696,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         // Rawr 17U fork: opened as Android's camera (CameraIntentActivity): Photo, or Video for the video camera action.
-        CameraIntentRequest.take()?.let(captureViewModel::openIn)
+        CameraIntentRequest.take()?.let { captureViewModel.controller.dispatch(com.rawr.camera.architecture.SetCaptureMode(it)) }
         captureViewModel.foreground.resume(this)
         captureViewModel.setUiPresentationActive(true)
         // Rawr 17U fork: full screen (Settings > Display & Control): no status bar on the capture screen; a swipe

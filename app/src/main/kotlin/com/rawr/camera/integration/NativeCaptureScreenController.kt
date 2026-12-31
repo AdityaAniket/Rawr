@@ -166,10 +166,11 @@ class NativeCaptureScreenController(
                     val current = state.value
                     coordinator.setVideoMode(current.captureMode == CaptureMode.Video, current.videoFps)
                 }
-                // Rawr 17U fork: each mode keeps its own lens (Paulo: 1x DCG in Photo went with him to Video).
-                if (action is SetCaptureMode && before.captureMode != state.value.captureMode) {
+                // Rawr 17U fork: each mode keeps its own lens (Paulo: 1x DCG in Photo went with him to Video). From cold there
+                // is no lens yet: it comes with the saved settings (CaptureViewModel.openIn).
+                if (action is SetCaptureMode && before.captureMode != state.value.captureMode && before.selectedLensId.isNotEmpty()) {
                     val zoomed = com.rawr.camera.model.VideoZoomButtons.shown(before)
-                    if (before.selectedLensId.isNotEmpty()) rememberModeLens(before.captureMode, zoomed ?: before.selectedLensId)
+                    rememberModeLens(before.captureMode, zoomed ?: before.selectedLensId)
                     if (zoomed != null) com.rawr.camera.settings.model.DigitalZoomSettings.set(before.selectedLensId, 1f)
                     val target = modeLens(state.value.captureMode)
                     // Its button keeps the filter set on it (Paulo, Dec 30: DG ALL left the 1x on the way through Video).
