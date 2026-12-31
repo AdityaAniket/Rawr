@@ -420,15 +420,18 @@ bool RenderResources::ensureFilm(const RenderedStillContext& rendered) {
         // The tile arena reserves overlap for baked effect enables, even when
         // an individual strength is zero on this record.
         const uint32_t overlap =
-            (gates.halation ? spektrafilm_native::halationTileOverlap(look.film, std::max(fullW, fullH)) : 0u) +
-            256u * (uint32_t(gates.cameraDiffusion) + uint32_t(gates.dir) + uint32_t(gates.printDiffusion) +
-                    uint32_t(gates.scanner)) +
+            256u * (uint32_t(gates.halation) + uint32_t(gates.cameraDiffusion) + uint32_t(gates.dir) +
+                    uint32_t(gates.printDiffusion) + uint32_t(gates.scanner)) +
             64u * uint32_t(gates.grainProduction);
         const uint32_t workingW = std::min(fullW, 512u + 2u * overlap);
         const uint32_t workingH = std::min(fullH, 256u + 2u * overlap);
-        const std::uint64_t scratch =
+        const std::uint64_t tileScratch =
             rendered.filmTiled ? estimateFilmTileScratchBytes(fullW, fullH, workingW, workingH, gates)
                                : estimateFilmScratchBytes(fullW, fullH, gates);
+        // Rawr 17U fork: and the reduced picture a ring halo keeps of the whole photo (CineStill 800T).
+        const std::uint64_t scratch =
+            tileScratch +
+            (rendered.filmTiled && gates.halation ? spektrafilm_native::ringHalationBytes(look.film, fullW, fullH) : 0u);
         std::uint64_t required = scratch + kFilmBuildHeadroomBytes;
         // Film glow-factor transient (full-res RGBA16F quotient) for
         // film+UltraHDR: account it here so large stills with

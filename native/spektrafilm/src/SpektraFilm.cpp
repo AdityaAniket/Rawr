@@ -45,8 +45,8 @@ bool filmHasRingHalation(int32_t film) noexcept {
     return curves && curves->stock && std::strcmp(curves->stock, "cinestill_800t") == 0;
 }
 
-uint32_t halationTileOverlap(int32_t film, uint32_t longEdgePx) noexcept {
-    return filmHasRingHalation(film) ? ring::overlap(longEdgePx) : 256u;
+uint64_t ringHalationBytes(int32_t film, uint32_t width, uint32_t height) noexcept {
+    return filmHasRingHalation(film) ? ring::cellBytes(width, height) : 0u;
 }
 
 void applyFilmHalationDefaults(FilmLook& look) noexcept {
@@ -525,22 +525,6 @@ uint32_t blurReach256(float sigma) noexcept {
     return std::min(static_cast<uint32_t>(std::ceil(3.0f * sigma)), 256u) + 1u;
 }
 
-// Rawr 17U fork: how far the ring halation reaches, after the emulsion scatter's own reach.
-ring::Geometry ringGeometry(const FilmLook& look, float pixelSizeUm, uint32_t longEdgePx) noexcept {
-    const bool scatter = look.scatterAmount > 0.0f && look.scatterScale > 0.0f;
-    const uint32_t scatterReach =
-        scatter ? blurReach256(9.7f * 2.7684f * look.scatterScale / std::max(pixelSizeUm, 1.0e-6f)) : 0u;
-    return ring::geometry(pixelSizeUm, look.halationScale, longEdgePx, scatterReach);
-}
-
-// Its two reaches, in the frame constants a ring film has no use for (the first-bounce sigmas).
-void ringFrameFloats(const FilmLook& look, uint32_t longEdgePx, float* frameFloats) noexcept {
-    if (!filmHasRingHalation(look.film)) return;
-    const ring::Geometry g = ringGeometry(look, frameFloats[29], longEdgePx);
-    frameFloats[37] = static_cast<float>(g.wideCap);
-    frameFloats[38] = static_cast<float>(g.reach[ring::kFirstStage]);
-}
-
 // Working-tile rect [x0,x1)x[y0,y1) for per-pass compute regions.
 struct TileRect {
     uint32_t x0, y0, x1, y1;
@@ -621,7 +605,7 @@ GrainReach productionGrainReach(const float* ff, const uint32_t* fi,
 // +256 per active spatial effect, +64 for production/synthesis grain.
 // RCM output disables the scanner term. ProcessNegative skips film-path
 // effects (grain/halation/camera diffusion/DIR) per upstream gating.
-uint32_t estimateTileOverlapForLook(const FilmLook& look, uint32_t longEdgePx) noexcept {
+uint32_t estimateTileOverlapForLook(const FilmLook& look) noexcept {
     const bool processNegative = look.process == 2;
     const bool rcm = look.outputRole == 2;
     uint32_t overlap = 0;
@@ -635,7 +619,7 @@ uint32_t estimateTileOverlapForLook(const FilmLook& look, uint32_t longEdgePx) n
          (look.halationAmount > 0.0f && look.halationScale > 0.0f &&
           (look.halationStrengthR > 0.0f || look.halationStrengthG > 0.0f ||
            look.halationStrengthB > 0.0f)))) {
-        overlap += halationTileOverlap(look.film, longEdgePx);
+        overlap += 256u;
     }
     // DIR only spreads when its base blur runs (the tail blur requires it,
     // see record()'s dirTailPath); without spread DIR is per-pixel and
@@ -668,10 +652,10 @@ uint32_t estimateTileOverlapForLook(const FilmLook& look, uint32_t longEdgePx) n
 // caller must rebuild when dirCouplersAmount crosses 0 (stills scratchMatch
 // does); the term is then exact. Print/scanner terms ignore baked
 // process/role (superset: avoids recreate when toggling those per record).
-uint32_t tileArenaOverlapForBaked(const FilmLook& baked, uint32_t longEdgePx) noexcept {
+uint32_t tileArenaOverlapForBaked(const FilmLook& baked) noexcept {
     uint32_t overlap = 0u;
     if (baked.halationEnabled) {
-        overlap += halationTileOverlap(baked.film, longEdgePx);
+        overlap += 256u;
     }
     if (baked.cameraDiffusionEnabled) {
         overlap += 256u;
@@ -1332,6 +1316,7 @@ struct SpektraFilm::Impl {
             // FULL-frame chunk maxima (16B stride, tiny), and host-visible
             // 16B readback the ReduceMax writes directly.
             VkBuffer boostedRaw = VK_NULL_HANDLE;
+            VkBuffer ringCells = VK_NULL_HANDLE;  // Rawr 17U fork: the ring halo's reduced picture, of the whole photo
             VkBuffer chunks = VK_NULL_HANDLE;
             VkBuffer boostReadback = VK_NULL_HANDLE;
             void* mappedBoostReadback = nullptr;
@@ -1346,6 +1331,7 @@ struct SpektraFilm::Impl {
         VkDescriptorSet tileHalationSets[13] = {};
         VkDescriptorSet tileDiffusionSets[3] = {};
         VkDescriptorSet tilePrintSets[2] = {};
+        VkDescriptorSet tileRingSet = VK_NULL_HANDLE;  // Rawr 17U fork: exposure -> ringCells
         VkDescriptorSet tileBoostMaxSet = VK_NULL_HANDLE;
         VkDescriptorSet tileBoostReduceSet = VK_NULL_HANDLE;
     };
@@ -1366,7 +1352,7 @@ struct SpektraFilm::Impl {
           tileMemorySaving(ci.tiledMemorySaving),
           maxTileW(std::max(ci.maxTileWidth, 64u)),
           maxTileH(std::max(ci.maxTileHeight, 64u)),
-          tileArenaOv(tileArenaOverlapForBaked(ci.look, std::max(ci.maxWidth, ci.maxHeight))),
+          tileArenaOv(tileArenaOverlapForBaked(ci.look)),
           tileArenaW(std::min(ci.maxWidth, maxTileW + 2u * tileArenaOv)),
           tileArenaH(std::min(ci.maxHeight, maxTileH + 2u * tileArenaOv)) {
         const char* reason = nullptr;
@@ -1777,10 +1763,10 @@ struct SpektraFilm::Impl {
 
         std::array<VkDescriptorPoolSize, 3> poolSizes{};
         poolSizes[0].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        // 42 core + 2 IO (input, output) + 2 glow-ratio per slot, plus 44
+        // 42 core + 2 IO (input, output) + 2 glow-ratio per slot, plus 45
         // core for the tile-memory bundle. The IO and glow-ratio sets hold
         // one storage image each; buffer counts stay a loose over-estimate.
-        const uint32_t setsPerSlot = tileMemorySaving ? 90u : 46u;
+        const uint32_t setsPerSlot = tileMemorySaving ? 91u : 46u;
         poolSizes[0].descriptorCount =
             slotCount * (setsPerSlot * (kCoreBindingLast + 1u) + 2u);
         poolSizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
@@ -2049,6 +2035,8 @@ struct SpektraFilm::Impl {
                     t.halationRawD = spatial[3];
                     t.boostedRaw = makeBuffer(tileBytes, pixelUsage,
                                               VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, nullptr);
+                    if (const uint64_t bytes = ringHalationBytes(bakedLook.film, maxWidth, maxHeight))
+                        t.ringCells = makeBuffer(bytes, pixelUsage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, nullptr);
                     // Chunk maxima cover the FULL frame (16B stride for the
                     // op8 reader); the 16B readback is host-visible so the
                     // ReduceMax writes it directly (submit+wait, then map).
@@ -2105,8 +2093,8 @@ struct SpektraFilm::Impl {
             }
             if (tileMemorySaving) {
                 // Tile-memory bundle mirrors the 42 core sets (no IO sets)
-                // plus 2 boost-milestone sets (chunk max + reduce).
-                for (uint32_t i = 0; i < 44u; ++i) {
+                // plus 2 boost-milestone sets (chunk max + reduce) and the ring halo's.
+                for (uint32_t i = 0; i < 45u; ++i) {
                     layouts.push_back(coreLayout);
                 }
             }
@@ -2120,7 +2108,7 @@ struct SpektraFilm::Impl {
         checkVk(vkAllocateDescriptorSets(context.device, &ai, sets.data()),
                 "alloc descriptor sets");
         for (uint32_t s = 0; s < slotCount; ++s) {
-            const uint32_t base = s * (tileMemorySaving ? 90u : 46u);
+            const uint32_t base = s * (tileMemorySaving ? 91u : 46u);
             slots[s].exposureSet = sets[base];
             slots[s].developSet = sets[base + 1u];
             slots[s].finalSet = sets[base + 2u];
@@ -2172,6 +2160,7 @@ struct SpektraFilm::Impl {
                 }
                 slots[s].tileBoostMaxSet = sets[tbase + 42u];
                 slots[s].tileBoostReduceSet = sets[tbase + 43u];
+                slots[s].tileRingSet = sets[tbase + 44u];
             }
         }
     }
@@ -2777,7 +2766,10 @@ struct SpektraFilm::Impl {
             {2, t.halationRawA}, {3, t.halationRawC}}));
         writeBufferSet(slot.tileHalationSets[9], halationSet({
             {0, t.filmRaw}, {1, t.halationRawC},
-            {2, t.halationRawA}, {3, t.halationLogRaw}}));
+            {2, t.ringCells ? t.ringCells : t.halationRawA}, {3, t.halationLogRaw}}));
+        writeBufferSet(slot.tileRingSet, halationSet({
+            {0, t.filmRaw}, {1, t.ringCells},
+            {2, t.ringCells}, {3, t.ringCells}}));
         for (int s = 10; s < 12; ++s) {
             writeBufferSet(slot.tileHalationSets[s], halationSet({
                 {0, VK_NULL_HANDLE}, {1, VK_NULL_HANDLE},
@@ -2999,7 +2991,7 @@ struct SpektraFilm::Impl {
                                 slot.tile.halationRawA, slot.tile.halationRawB,
                                 slot.tile.halationRawC, slot.tile.halationRawD,
                                 slot.tile.halationLogRaw, slot.tile.boostedRaw,
-                                slot.tile.chunks, slot.tile.boostReadback,
+                                slot.tile.ringCells, slot.tile.chunks, slot.tile.boostReadback,
                                 slot.tile.diffusionTemp,
                                 slot.tile.diffusionAccum, slot.tile.diffusionDownSource,
                                 slot.tile.diffusionDownTemp, slot.tile.diffusionDownBlur,
@@ -3156,7 +3148,6 @@ void SpektraFilm::Impl::recordBoostMilestone(const SpektraFilmRecordInfo& ri) {
                             ri.timeSec, frameFloats, frameInts);
     frameInts[1] = static_cast<uint32_t>(ri.look.outputColorSpace);
     frameInts[2] = static_cast<uint32_t>(std::clamp(ri.look.outputRole, 0, 2));
-    ringFrameFloats(ri.look, std::max(w, h), frameFloats);
     std::memcpy(slot.mappedFloats, frameFloats, sizeof(frameFloats));
     std::memcpy(slot.mappedInts, frameInts, sizeof(frameInts));
     VkMemoryBarrier hostBarrier{};
@@ -3332,7 +3323,7 @@ void SpektraFilm::Impl::recordTiledMemory(const SpektraFilmRecordInfo& ri,
     auto& t = slot.tile;
     const bool processNegative = ri.look.process == 2;
     const bool rcmOutput = ri.look.outputRole == 2;
-    const uint32_t ov = estimateTileOverlapForLook(ri.look, std::max(w, h));
+    const uint32_t ov = estimateTileOverlapForLook(ri.look);
     if (ov > tileArenaOv) {
         throw std::invalid_argument(
             "spektrafilm: tile overlap exceeds arena; recreate with effects "
@@ -3485,8 +3476,10 @@ void SpektraFilm::Impl::recordTiledMemory(const SpektraFilmRecordInfo& ri,
     uint32_t halBounceReach[3] = {0u, 0u, 0u};
     uint32_t halScatterReachMax = 0u;
     uint32_t halBounceReachMax = 0u;
-    ring::Geometry ringReach{};
+    // Rawr 17U fork: the ring halo reaches too far for a tile's room: it is drawn once for the whole photo, before the
+    // first tile, and a tile only reads it (halBounceReachMax stays 0).
     const bool ringBounce = halationBounce && filmHasRingHalation(ri.look.film);
+    needTile(ringBounce, t.ringCells, "ring halation");
     {
         const float* ff = slot.mappedFloats;
         const float px = std::max(ff[29], 1.0e-6f);
@@ -3506,10 +3499,7 @@ void SpektraFilm::Impl::recordTiledMemory(const SpektraFilmRecordInfo& ri,
                     std::max(halScatterReachMax, halTailReach[c]);
             }
         }
-        if (ringBounce) {
-            ringReach = ringGeometry(ri.look, px, std::max(w, h));
-            halBounceReachMax = ringReach.reachPx();
-        } else if (halationBounce) {
+        if (halationBounce && !ringBounce) {
             for (uint32_t b = 0; b < 3u; ++b) {
                 halBounceReach[b] = blurReach256(
                     firstMax * halScale * std::sqrt(float(b + 1u)) / px);
@@ -3834,6 +3824,35 @@ void SpektraFilm::Impl::recordTiledMemory(const SpektraFilmRecordInfo& ri,
     tCore(printScanPipeline, slot.tileFinalSet, 3u, 0u, 0u, w, h, 0u, 0u, 0u,
           0u, 1u, 1u);
     // NOTE: op3 ignores active geometry (1x1); stride fields are irrelevant.
+    // Rawr 17U fork: the ring halo of the whole photo, with its first chunk of tiles. Its source is the boosted exposure:
+    // the emulsion scatter (and a camera filter's glow) spread that light far less than the halo does.
+    const uint32_t ringScale =
+        ringBounce ? ring::geometry(pixelSizeUm, ri.look.halationScale, std::max(maxWidth, maxHeight)).scale : 1u;
+    if (ringBounce && ri.tileFirst == 0u) {
+        rebindBuffer(slot.tileRingSet, 0, halationBoost ? t.boostedRaw : t.filmRaw);
+        const auto cellPass = [&](uint32_t op, uint32_t component) {
+            tCore(halationPipeline, slot.tileRingSet, op, ringScale, component, w, h, 0u, 0u, 0u, 0u,
+                  ring::cellCount(w, ringScale), ring::cellCount(h, ringScale));
+        };
+        // Pieces as large as the tile scratch allows, of whole cells.
+        const uint32_t pieceW = std::min(tileArenaW, 1024u) & ~7u;
+        const uint32_t pieceH = std::min(tileArenaH, 1024u) & ~7u;
+        for (uint32_t cy = 0; cy < h; cy += pieceH) {
+            for (uint32_t cx = 0; cx < w; cx += pieceW) {
+                const uint32_t cw = std::min(pieceW, w - cx);
+                const uint32_t ch = std::min(pieceH, h - cy);
+                tAdapt(exposurePipeline, slot.tileExposureSet, 1u, 1u, cw, ch, cx, cy, 0u, 0u, cw, ch);
+                if (halationBoost)
+                    tCore(halationPipeline, slot.tileHalationSets[12], 9u, 0u, 0u, cw, ch, cx, cy, 0u, 0u, cw, ch);
+                tCore(halationPipeline, slot.tileRingSet, 10u, ringScale, 0u, cw, ch, cx, cy, cx / ringScale,
+                      cy / ringScale, ring::cellCount(cw, ringScale), ring::cellCount(ch, ringScale));
+            }
+        }
+        for (uint32_t c = uint32_t(ring::kFirstStage); c < uint32_t(ring::kComponents); ++c) {
+            cellPass(11u, c);
+            cellPass(12u, c);
+        }
+    }
     const bool glowExport = ri.glowGainOutput.view != VK_NULL_HANDLE;
     if (glowExport) {
         if (processNegative || (!halationPass && !cameraDiffusionPath) ||
@@ -3960,31 +3979,7 @@ void SpektraFilm::Impl::recordTiledMemory(const SpektraFilmRecordInfo& ri,
                     halPass(slot.tileHalationSets[5], 4u, 0u, 0u, scatterNeed);
                 }
                 if (ringBounce) {
-                    // Rawr 17U fork: the ring halo, on this tile's reduced picture (set 7: the bounce source into
-                    // the scratch its three planes share). Regions in cells, walking back from the pixels it ends in.
-                    const uint32_t s = ringReach.scale;
-                    const uint32_t rw = ring::cellCount(wx0, ww, s);
-                    const uint32_t rh = ring::cellCount(wy0, wh, s);
-                    const auto cellsOf = [s](uint32_t a0, uint32_t a1, uint32_t origin, uint32_t count) {
-                        const uint32_t first = (a0 + origin) / s - origin / s;
-                        const uint32_t past = (a1 - 1u + origin) / s - origin / s + 2u;
-                        return std::pair{first > 0u ? first - 1u : 0u, std::min(past, count)};
-                    };
-                    const auto [cx0, cx1] = cellsOf(devNeed.x0, devNeed.x1, wx0, rw);
-                    const auto [cy0, cy1] = cellsOf(devNeed.y0, devNeed.y1, wy0, rh);
-                    const Rect sumNeed{cx0, cy0, cx1, cy1};
-                    const auto growCells = [&](Rect r, uint32_t gx, uint32_t gy) { return growRect(r, gx, gy, rw, rh); };
-                    const uint32_t first = uint32_t(ring::kFirstStage);
-                    const uint32_t wide = std::max(ringReach.reach[2], ringReach.reach[3]);
-                    const Rect firstNeed = growCells(sumNeed, wide, wide);
-                    const VkDescriptorSet cellsSet = slot.tileHalationSets[7];
-                    halPass(cellsSet, 10u, s, 0u, growCells(firstNeed, ringReach.reach[first], ringReach.reach[first]));
-                    for (uint32_t c = first; c < uint32_t(ring::kComponents); ++c) {
-                        const Rect need = c == first ? firstNeed : sumNeed;
-                        halPass(cellsSet, 11u, s, c, growCells(need, 0u, ringReach.reach[c]));
-                        halPass(cellsSet, 12u, s, c, need);
-                    }
-                    halPass(slot.tileHalationSets[9], 13u, s, 0u, devNeed);
+                    halPass(slot.tileHalationSets[9], 13u, ringScale, 0u, devNeed);
                 } else if (halationBounce) {
                     halPass(slot.tileHalationSets[6], 0u, 0u, 0u, devNeed);
                     for (uint32_t b = 0; b < 3; ++b) {
@@ -4507,7 +4502,6 @@ void SpektraFilm::record(const SpektraFilmRecordInfo& ri) {
         frameFloats[47] = glare[1];
         frameFloats[48] = glare[2];
     }
-    ringFrameFloats(ri.look, std::max(w, h), frameFloats);
     std::memcpy(slot.mappedFloats, frameFloats, sizeof(frameFloats));
     std::memcpy(slot.mappedInts, frameInts, sizeof(frameInts));
     // Host-visible writes need a HOST_WRITE availability barrier even though
@@ -5292,9 +5286,10 @@ void SpektraFilm::record(const SpektraFilmRecordInfo& ri) {
             if (filmHasRingHalation(ri.look.film)) {
                 // Rawr 17U fork: the ring halo, on a reduced picture (set 7: the bounce source into the scratch its
                 // three planes share).
-                const uint32_t s = ringGeometry(ri.look, pixelSizeUm, std::max(w, h)).scale;
-                const uint32_t rw = ring::cellCount(0u, w, s);
-                const uint32_t rh = ring::cellCount(0u, h, s);
+                const uint32_t s =
+                    ring::geometry(pixelSizeUm, ri.look.halationScale, std::max(impl.maxWidth, impl.maxHeight)).scale;
+                const uint32_t rw = ring::cellCount(w, s);
+                const uint32_t rh = ring::cellCount(h, s);
                 dispatchHalationCells(slot.halationSets[7], kHalOpRingReduce, s, 0u, rw, rh);
                 for (uint32_t c = uint32_t(ring::kFirstStage); c < uint32_t(ring::kComponents); ++c) {
                     dispatchHalationCells(slot.halationSets[7], kHalOpRingBlurX, s, c, rw, rh);

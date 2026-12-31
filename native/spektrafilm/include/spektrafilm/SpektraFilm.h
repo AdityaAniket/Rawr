@@ -530,10 +530,10 @@ struct SpektraFilmRecordInfo {
 };
 
 // Rawr 17U fork: a film with no anti-halation layer (CineStill 800T): its halo is a ring (HalationRing.h) instead of
-// the other films' soft bounces, and tiles keep more room for it above 12 MP.
+// the other films' soft bounces.
 [[nodiscard]] bool filmHasRingHalation(int32_t film) noexcept;
-// Room, in pixels, that the halation takes around a tile of a photo this long.
-[[nodiscard]] uint32_t halationTileOverlap(int32_t film, uint32_t longEdgePx) noexcept;
+// What a tiled engine of this size keeps for that halo's reduced picture, in bytes (0 for the other films).
+[[nodiscard]] uint64_t ringHalationBytes(int32_t film, uint32_t width, uint32_t height) noexcept;
 // A lamp the sensor clipped was far brighter than its pixels say, and this halo lives on that light: with the
 // highlight boost at 0 such a film uses its own.
 void applyFilmHalationDefaults(FilmLook& look) noexcept;
