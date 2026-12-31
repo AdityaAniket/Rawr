@@ -207,8 +207,8 @@ also has a **6.4x ISZ**, whose optics move up to 8.6x.
 - **By itself:** a zoom that rests at 2x, or at 8.6x on the tele, goes on in the in-sensor zoom when there is enough light.
 - **Focus on 2x ISZ:** Rawr finds the sharpest distance itself, in about 3 s, when you go to it or tap. It then holds it until you
   turn the phone or the scene changes; a photo waits for it. While recording it moves only when you tap.
-- **In video**, **Settings > Video > 2x and 8.6x in video** chooses between ISZ (more detail) and digital zoom (less detail in 4K,
-  the focus follows by itself).
+- **In video**, **Settings > Video > 2x and 8.6x in video** chooses between digital zoom (the default:
+  less detail in 4K, the focus follows by itself) and ISZ (more detail).
 
 ### The variants (Xiaomi 17 Ultra)
 
@@ -236,7 +236,8 @@ any of their chips explains it, a double tap puts it back to its first value.
 ### Photo
 
 A press of the shutter takes the photo; with **MULTI-F** on, several frames are taken and merged into one, for
-less noise (hold the phone still until the shutter is ready again). The options above the picture:
+less noise (hold the phone still until the shutter is ready again). In a quick series the later photos have fewer frames, as they
+share the room with the ones still being made. The options above the picture:
 
 | Key | What it sets |
 |---|---|

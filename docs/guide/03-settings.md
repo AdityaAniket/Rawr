@@ -58,6 +58,11 @@ the Xiaomi 17 Ultra.
 - **Rexturation:** recovers fine detail the merge softens, with slightly more grain. **Rexturation Grain:**
   **Even** keeps a fine, even grain (faint texture a little softer); **Full** is the full strength, more texture
   and more grain.
+- **Rexolution** (experimental, from Ed, off by default): with Rexture on a 12 MP lens, goes over the burst once more and saves a
+  24 MP JPEG and merged DNG with more real detail. The photo takes about 2.5 s longer and the files are about twice the size.
+  Hold the phone in your hand: the small movements are what it works with. Best for scenes that stand still: moving water can
+  show a fine mesh when zoomed in a lot. Not used on high-resolution lenses or with Quad Merge; with too little free memory the
+  photo is saved at its normal size, and a message says so.
 - **Bracket** (experimental, from Ed): with Rexture, takes up to nine shorter and longer exposures after the shutter, for
   highlights the normal frames lose (up to 4 stops above white) and cleaner shadows. Needs Rawr AE, on lenses that
   merge viewfinder frames. It replaces Long Frames. The file name ends in _BKT and the number of extra frames.
@@ -153,7 +158,8 @@ about half of that. Shadows are lifted, more in open sun, while the blacks stay 
 blues and clouds by day get a little more colour; on the main camera, up to 0.75 EV more is kept in the RAW for a bright
 sky (with Multiframe). At night and in dim rooms (with Multiframe) photos get up to 0.8 EV more (0.6 EV when lamps or a
 bright sky leave no room, and about half in the dark, so night stays night), and lamps and lit walls are held down. It
-needs Rawr AE with Matrix metering; in video, with a spot and on the LOFIC lens it is the same as RAWR NTRL. A photo's
+needs Rawr AE with Matrix metering; with a spot and on the LOFIC lens it is the same as RAWR NTRL. In video (*in testing*, not in
+LOG) it holds a bright view down and, in open sun, gives up to 0.8 EV more when the highlights have room. A photo's
 details say what it did. In the Renderer (**Render > Profile**) it goes on any Rawr DNG: a photo taken with it opens as
 the camera made it, and on another one the values are worked out from the RAW.
 
@@ -266,9 +272,9 @@ Encoder settings apply to the next recording.
   RAW/<clip>_CinemaDNG. **Lossless JPEG** keeps the size and opens in DaVinci Resolve and Adobe apps;
   **Uncompressed** (about 2.5x larger) is for apps that do not read compressed DNGs. Tap a clip to convert it,
   or **Convert another .rraw**.
-- **2x and 8.6x in video** *(17 Ultra)*: **ISZ** (the default) uses the middle of the sensor at its full detail, up to 30 fps; on the
-  2x the focus stays where it is while recording until you tap. **Digital zoom** enlarges the 1x and the tele: less detail in
-  4K, but the focus follows by itself; while recording it needs **Pinch while recording**. RAW video always uses ISZ.
+- **2x and 8.6x in video** *(17 Ultra)*: **Digital zoom** (the default) enlarges the 1x and the tele: less detail in 4K, but the
+  focus follows by itself; while recording it needs **Pinch while recording**. **ISZ** uses the middle of the sensor at its full
+  detail, up to 30 fps; on the 2x the focus stays where it is while recording until you tap. RAW video always uses ISZ.
 - **Do not disturb:** turns on Do Not Disturb while recording (banners over the viewfinder can cost a frame or
   two) and restores it after. Needs Do Not Disturb access.
 - **Front camera:** the front camera recorded inside the video at the same time: **PIP** (a box in the top

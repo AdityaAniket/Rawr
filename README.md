@@ -6,7 +6,7 @@
 
 > **Rawr 17U - unofficial modified version of Rawr.**
 > Based on Rawr 0.5.2 by adityawarmanfw (GPL-3.0-only, see `NOTICE` and `LICENSE`), synced with its main
-> branch up to #261, plus #267, without #249, #252 and #253 for now (its capture elements UI, #188 and #193, is the Original layout):
+> branch up to #270, without #262 and #266 for now (its capture elements UI, #188 and #193, is the Original layout):
 > [github.com/adityawarmanfw/rawr](https://github.com/adityawarmanfw/rawr)
 >
 > Modified by Paulo Gonçalves ([@utalpt](https://github.com/utalpt)), November 2026. Not affiliated with
@@ -60,7 +60,7 @@
 
 Everything the fork adds, kept here also once Ed has taken it into Rawr: those items say *(Already in
 Rawr: Ed's #N)*, with the pull request it came in. Entry by entry, with how each was checked:
-[CHANGELOG.md](CHANGELOG.md). Synced with Ed's main up to #261, plus #267 (30 Dec 2026), without #249, #252 and #253 for now (his capture elements UI, #188 and #193, is the Original layout; his #209-#213 took in this fork's own changes, and his #225 is MEM in his screen, built on this fork's). Where each feature lives in the code,
+[CHANGELOG.md](CHANGELOG.md). Synced with Ed's main up to #270 (31 Dec 2026), without #262 and #266 for now (his capture elements UI, #188 and #193, is the Original layout; his #209-#213 took in this fork's own changes, and his #225 is MEM in his screen, built on this fork's). Where each feature lives in the code,
 its commits and whether it is generic or 17U-only: [Porting notes](#porting-notes-for-ed-and-other-forks).
 
 **Photo: 50 and 200 MP**
@@ -97,6 +97,11 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   on. *(Already in Rawr: Ed's #258.)*
 - **A merged photo right after a lens change** (17 Ultra) waits, 1 s at most, for the new lens's frames and exposure,
   so none of the last lens's go into it.
+- **Photos in quick succession** (on Ed's #261): each frame is let go as soon as it has been used, and a new photo leaves
+  room for the next, so the third and later photos of a quick series are merged too instead of single frames. On the 17U,
+  six presses 0.3 s apart: 25, 20, 22, 11, 4 and 2 frames.
+- **Photos with Local tone on Adreno GPUs before the 800 series** (Galaxy S24 Ultra, Xiaomi 14 Ultra): a likely fix for white
+  areas full of black holes; not tried on such a phone. *(Already in Rawr: Ed's #265.)*
 - **Highlights:** clipped lamps in a warm room come out white, not blue *(Already in Rawr: Ed's #247)*, and the
   viewfinder in Photo uses Photo's highlight settings, not Video's *(Already in Rawr: Ed's #248)*.
 - **Photo aspect ratios:** 3:2 (35 mm), 5:4, 1:1, 16:9, 2.39:1 Scope and XPan 65:24, from the picker in
@@ -289,8 +294,8 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   dark too, and a 6.4x to 8.6x ISZ in the tele's group. The camera's own autofocus stops too far away on 2x ISZ, so
   Rawr finds the sharpest distance itself and holds it, in about 3 s, and the photo waits for it (from Steve: the way
   to measure sharpness on the RAW, and the idea of the app moving the lens; from this fork: the search and the hold).
-  While recording it moves only when you tap. Settings > Video > **2x and 8.6x in video** picks ISZ (more detail) or
-  Digital zoom (the focus follows by itself).
+  While recording it moves only when you tap. Settings > Video > **2x and 8.6x in video** picks Digital
+  zoom (the default; the focus follows by itself) or ISZ (more detail).
 - **Lens filter** (Studio and Minimal; dual gain on every lens after Steve's DG key): a swipe down on the lower
   part of the picture picks which variants the lens buttons hold: ALL, FULLRES or DG for the lens in use, FULLRES ALL
   or DG ALL for every lens, and a key that puts every lens back on Normal. Each lens remembers its own.
@@ -335,10 +340,11 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   phones that have it), with speed and direction settings (reversed by default). The ring's reading comes from the fork author's Tele
   Zoom (utalpt/x17u-telezoom). Asked for by Psychofedex.
 - **RAWR 17U LUMA** (in testing; 17 Ultra only, in LOOKS with Ed's Rextone on, with Rawr AE and Matrix metering): RAWR
-  NTRL that follows the light, for photos. Brighter by day where the highlights have room and against the sun or bright
+  NTRL that follows the light. In photos: brighter by day where the highlights have room and against the sun or bright
   clouds, a little brighter at night and in dim rooms; shadows lifted with the blacks kept down, sky and lamps held
-  down, blues and clouds by day closer to what the eye sees. About half of it under a cloudy sky. In the Renderer it
-  goes on any Rawr DNG, also one taken with another look.
+  down, blues and clouds by day closer to what the eye sees. About half of it under a cloudy sky. In video: a bright view
+  held down, and in open sun up to 0.8 EV more where the highlights have room. In the Renderer it goes on any Rawr DNG,
+  also one taken with another look.
 - **Sunlight on the 17 Ultra's 1x and Tele:** Auto white balance held within what sunlight can be (a picture full of sea
   turned pink), and a flat lens shading map from the camera replaced by a normal one (dark corners by day).
 - **METER key** in the row above the picture, **ISO and shutter in standard steps** (1/3 or 1/2 stop, or Fine; Settings >
@@ -596,6 +602,9 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   at 60 fps.
 - **60 fps sensor modes:** the blank rows they pad are left out of the viewfinder, metering and recording
   (`image.cropEdgesHighFps`), on the rear lenses and the front camera. *(Already in Rawr: Ed's #150.)*
+- **The light in video** (on Ed's #249, with Rawr AE): +0.3 EV in the viewfinder and the file, so recordings do not come out
+  darker than before his fix; at 60 fps the viewfinder's meter leaves out the black rows of the sensor mode, so the light
+  does not change at REC.
 - **Steady start:** when the camera skips frames in the first half second, the file begins at the first
   steady frame, sound and picture together, and its time starts at the first picture.
 - **Open Gate** at 60 fps records 3408x2560 (4:3), the same box as the viewfinder; 4096x3072 at 30 fps.
@@ -775,6 +784,8 @@ Credits are in the commits and in the code comments.
 | METER Spot | `ui/SpotMeter.kt`, `settings/model/SettingsModels.kt` | b1d9b4a6 (apos-fandango b061d563) | Generic |
 | Pick lists | `ui/Choices.kt`, NightPanel / top bars / elements | 3f3e7e8f | Generic |
 | Five mode tabs, chip help and reset | `ui/CaptureControls.kt` (ModeSelectorStrip), `ui/NightPanel.kt` (chipHelp, chipReset, RangeRuler) | 31a85366, 1cb8b3c3, e1875718 | Generic |
+| Photos in quick succession | `capture/multiframe/QuickPhotos.h`, `FramePins.h`, `MultiframeFrameRing.cpp`, `BurstJob.cpp` | 97c1a5cba | Generic |
+| The light in video, LUMA in video | `session/SessionFrameCallbacks.cpp`, `color/LumaScene.h`, `video/ContextKeptArea.h` | ba50c0451, 10a903554 | +0.3 EV generic; LUMA 17U |
 | Hot pixels (from 1/30 s; warm pixels in merges; Rexture uses Ed's #257) | `merge_rexture/shaders/rx_hot_detect.comp`, `rx_hot_conceal.comp`, `AndroidBurstCoordinator.cpp` (concealHotPixels; HDR+, HDR+ Bracketed), `MergeProcessor.cpp`, `develop/HotPixelMemory.cpp`, `develop/HotPixelConceal.cpp` (findIsolatedHotPixels), `capture/single/SingleFrameCaptureDevelop.cpp` | 734923a5, 1612bf1c, fd226784, 14f81de2, cdbb1376, e94a5c5a, 858a54f4 | Generic (bursts and single photos) |
 | Flash and torch | `CameraRequestControls.cpp`, `NativeCameraController.cpp`, `FlashSettings.kt`, `FlashTopBarButton` in `CaptureTopBar.kt` | 9a15b6cd (apos-fandango 88a36648 and later) | Generic where the camera has a flash unit |
 | Focus peaking ALWAYS, PEAK LVL | `integration/OverlayTriggerManager.kt`, `RawDevelopRecorder.cpp` (focusDetailScale), `ui/ViewfinderQuickRail.kt` | a224913b (apos-fandango 13ca6b92), aabfb47e | Generic |
