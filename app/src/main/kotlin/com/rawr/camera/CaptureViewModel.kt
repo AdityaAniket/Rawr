@@ -42,6 +42,7 @@ import com.rawr.camera.settings.architecture.SetFilmSimNumericValue
 import com.rawr.camera.settings.architecture.withFilmLook
 import com.rawr.camera.settings.architecture.capturePreferences
 import com.rawr.camera.settings.architecture.editActiveProfileTone
+import com.rawr.camera.settings.architecture.openedIn
 import com.rawr.camera.settings.architecture.withAgxDefault
 import com.rawr.camera.settings.architecture.withAgxValue
 import com.rawr.camera.settings.architecture.withCapturePreferenceChanges
@@ -140,6 +141,19 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         ) }
         controller.dispatch(next.capturePreferences(DeviceLensDefaults.lenses))
         settingsSync.updatePreviewCrop(controller.state.value.captureMode, controller.state.value.videoResolution)
+    }
+
+    /**
+     * Rawr 17U fork: Rawr opened by Android as the camera (CameraIntentActivity), in [mode]. Opened from cold in Photo
+     * after a last use in Video, it stayed in Video: the screen starts in Photo, so the switch alone changed nothing,
+     * and the saved mode, read a moment later, brought Video back (Dec 31). So the saved settings get the mode too, with
+     * that mode's own lens. While a recording runs the switch is refused, and then nothing here changes either.
+     */
+    fun openIn(mode: com.rawr.camera.model.CaptureMode) {
+        controller.dispatch(com.rawr.camera.architecture.SetCaptureMode(mode))
+        if (controller.state.value.captureMode != mode) return
+        val lens = modeLensPrefs.getString(mode.name, null)
+        settingsEditor.update { it.openedIn(mode, lens) }
     }
 
     /** The tweak a look switch or Revert just dropped, kept briefly so it can be brought back. */

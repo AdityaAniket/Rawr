@@ -93,6 +93,13 @@ internal fun SettingsValues.withCapturePreferenceChanges(
     selfTimer = if (before.selfTimer != after.selfTimer) after.selfTimer else selfTimer
 ).let { if (before.filmSimEnabled != after.filmSimEnabled) it.withFilmOn(after.filmSimEnabled) else it }
 
+/** Rawr 17U fork: opened in [mode] by Android; when the saved mode is the other one, its [lens] comes with it. */
+internal fun SettingsValues.openedIn(mode: com.rawr.camera.model.CaptureMode, lens: String?): SettingsValues {
+    if (captureModeForId(captureModeId) == mode) return this
+    val opened = copy(captureModeId = mode.persistedId())
+    return if (lens.isNullOrBlank()) opened else opened.withLensSelected(lens)
+}
+
 internal fun SettingsValues.capturePreferences(lenses: List<LensProfile> = emptyList()) = com.rawr.camera.architecture.RestoreCapturePreferences(
     jpegEnabled = jpegEnabled,
     dngEnabled = dngEnabled,

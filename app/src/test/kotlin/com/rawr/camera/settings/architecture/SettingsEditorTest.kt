@@ -1,10 +1,12 @@
 package com.rawr.camera.settings.architecture
 
+import com.rawr.camera.model.CaptureMode
 import com.rawr.camera.settings.model.*
 import kotlin.test.*
 import kotlinx.coroutines.async
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runCurrent
@@ -24,6 +26,28 @@ class SettingsEditorTest {
         assertEquals(24, editor.state.value.videoFps)
         assertEquals(SelfTimer.FiveSeconds, editor.state.value.selfTimer)
         assertEquals(listOf(editor.state.value), saved)
+    }
+
+    /** Rawr 17U fork: from cold, Android's photo action after a last use in Video (it stayed in Video, Dec 31). */
+    @Test fun openedInPhotoBeforeLoadWinsOverTheSavedVideo() = runTest {
+        val loaded = CompletableDeferred<SettingsValues>()
+        val editor = SettingsEditor(defaults, flow { emit(loaded.await()) }, {}, backgroundScope)
+        val first = async { editor.values.first() }
+        editor.update { it.openedIn(CaptureMode.Photo, "Tele Normal") }
+        loaded.complete(defaults.copy(captureModeId = "video", lastLensId = "1x Normal", videoFps = 24))
+        runCurrent()
+        val opened = first.await()
+        assertEquals(CaptureMode.Photo, opened.capturePreferences().captureMode)
+        assertEquals("Tele Normal", opened.lastLensId)
+        assertEquals(24, opened.videoFps)
+    }
+
+    @Test fun openedInTheSavedModeKeepsEverything() {
+        val photo = defaults.copy(captureModeId = "photo", lastLensId = "1x Normal")
+        assertSame(photo, photo.openedIn(CaptureMode.Photo, "Tele Normal"))
+        val video = photo.openedIn(CaptureMode.Video, null)
+        assertEquals("video", video.captureModeId)
+        assertEquals("1x Normal", video.lastLensId)
     }
 
     @Test fun slowPersistenceNeverRestoresAnOlderOptimisticSnapshot() = runTest {
