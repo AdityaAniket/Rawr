@@ -1,6 +1,7 @@
 // Rawr 17U fork: the ring halo of CineStill 800T (native/spektrafilm/include/spektrafilm/HalationRing.h): the way
-// SpektraHalation.comp draws it (wide steps from the first stage's result) against the four Gaussians themselves,
-// its shape around a point light, and the room it asks for around a tile.
+// SpektraHalation.comp draws it (on a reduced picture, the wide ones from the first stage's result in wide steps)
+// against the four Gaussians themselves, its shape around a point light, and the room it asks for around a tile.
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -14,7 +15,7 @@
 namespace ring = spektrafilm_native::ring;
 using Line = std::vector<double>;
 
-// One blur pass as the shader does it (ringSample), along one axis.
+// One blur pass as the shader does it (ringBlur), along one axis.
 static Line pass(const Line& in, double sigma, int step, double cap) {
     const double reach = std::ceil(3.0 * sigma);
     const int count = static_cast<int>(std::min(reach, cap)) / step, n = static_cast<int>(in.size());
@@ -33,6 +34,33 @@ static Line pass(const Line& in, double sigma, int step, double cap) {
     return out;
 }
 
+// The halo of one layer, along one axis, as the shader's passes 10 to 13 draw it.
+static Line halo(const Line& in, const ring::Geometry& g, int c) {
+    const int n = static_cast<int>(in.size()), s = static_cast<int>(g.scale);
+    const int cells = static_cast<int>(ring::cellCount(0u, static_cast<unsigned>(n), g.scale));
+    assert(3 * cells * cells <= n * n);  // its three planes share one full-size buffer
+    Line reduced(cells, 0.0), first, sum(cells, 0.0), out(in.size());
+    for (int i = 0; i < cells; ++i) {
+        const int from = i * s, to = std::min(from + s, n);
+        for (int x = from; x < to; ++x) reduced[i] += in[x] / (to - from);
+    }
+    for (int k = 0; k < ring::kComponents; ++k) {
+        const bool wide = k > ring::kFirstStage;
+        const double sigma = std::max(double(ring::stageSigma(k, c, g.basePx, g.scale)), 1e-6);
+        const Line blurred = k == 0 ? reduced
+                                    : pass(wide ? first : reduced, sigma, wide ? ring::wideStep(g.basePx, g.scale) : 1,
+                                           wide ? g.wideCap : g.reach[1]);
+        if (k == ring::kFirstStage) first = blurred;
+        for (int i = 0; i < cells; ++i) sum[i] += ring::kWeight[k][c] * blurred[i];
+    }
+    for (int x = 0; x < n; ++x) {
+        const double at = (x + 0.5) / s - 0.5, low = std::floor(at), part = at - low;
+        const auto cell = [&](int i) { return sum[std::clamp(i, 0, cells - 1)]; };
+        out[x] = cell(int(low)) * (1.0 - part) + cell(int(low) + 1) * part;
+    }
+    return out;
+}
+
 int main() {
     for (int c = 0; c < 3; ++c) {
         double sum = 0.0;
@@ -41,35 +69,30 @@ int main() {
         for (int k = ring::kFirstStage + 1; k < ring::kComponents; ++k)
             assert(ring::kSigmaOverBase[k][c] > ring::kSigmaOverBase[ring::kFirstStage][c]);
     }
-    // 12 MP (8.8 um a pixel), 24 MP and 50 MP: a point's profile through the shader's steps, and the Gaussians' own.
-    for (const auto& [pixelUm, longEdge] : {std::pair{8.8f, 4096u}, std::pair{6.2f, 5792u}, std::pair{4.4f, 8192u}}) {
-        const ring::Geometry g = ring::geometry(pixelUm, 1.0f, longEdge, 10u);
-        assert(g.reach[1] + std::max(g.reach[2], g.reach[3]) + 2u + 10u + 8u <= ring::overlap(longEdge) + 2u);
+    // The viewfinder (34 um a pixel), 12 MP, 24 MP and 50 MP: a small light in the dark, through the shader's passes and
+    // through the Gaussians themselves, compared in the exposure the film ends up with.
+    for (const auto& [pixelUm, longEdge] :
+         {std::pair{34.2f, 1024u}, std::pair{8.8f, 4096u}, std::pair{6.2f, 5792u}, std::pair{4.4f, 8192u}}) {
+        const ring::Geometry g = ring::geometry(pixelUm, 1.0f, longEdge, 12u);
+        assert(g.scale == (longEdge > 6000u ? 8u : longEdge > 2048u ? 4u : 2u));
+        assert(g.reachPx() + 12u + 8u <= ring::overlap(longEdge));
+        const int lamp = std::max(static_cast<int>(g.basePx * 0.5f), 2);
         for (int c = 0; c < 3; ++c) {
-            Line point(2001, 0.0);
-            point[1000] = 1.0;
-            const int step = std::max(static_cast<int>(std::floor(ring::kWideStepOverBase * g.basePx)), 1);
-            Line first, sum(point.size(), 0.0), exact(point.size(), 0.0);
-            for (int k = 0; k < ring::kComponents; ++k) {
-                const bool wide = k > ring::kFirstStage;
-                const double sigma = double(ring::stageSigma(k, c)) * g.basePx;
-                const Line blurred = pass(wide ? first : point, sigma, wide ? step : 1, wide ? g.wideCap : g.reach[1]);
-                if (k == ring::kFirstStage) first = blurred;
-                const double own = double(ring::kSigmaOverBase[k][c]) * g.basePx;
-                for (int x = 0; x < 2001; ++x) {
-                    const double d = x - 1000.0;
-                    sum[x] += ring::kWeight[k][c] * blurred[x];
-                    exact[x] += ring::kWeight[k][c] * std::exp(-0.5 * d * d / (own * own)) / (own * std::sqrt(2.0 * M_PI));
+            Line light(2003, 0.01);
+            for (int x = 0; x < lamp; ++x) light[1001 + x] = 4.0;
+            const Line drawn = halo(light, g, c);
+            double worst = 0.0;
+            for (int x = 0; x < 2003; ++x) {
+                double exact = 0.01;
+                for (int k = 0; k < ring::kComponents; ++k) {
+                    const double r = std::sqrt(2.0) * ring::kSigmaOverBase[k][c] * g.basePx;
+                    exact += ring::kWeight[k][c] * 3.99 * 0.5 *
+                             (std::erf((x - 1001 + 0.5) / r) - std::erf((x - 1001 - lamp + 0.5) / r));
                 }
+                const double a = ring::kStrength[c];
+                worst = std::max(worst, std::fabs(std::log2((light[x] + a * drawn[x]) / (light[x] + a * exact))));
             }
-            double peak = 0.0, worst = 0.0, total = 0.0;
-            for (int x = 0; x < 2001; ++x) {
-                peak = std::max(peak, exact[x]);
-                worst = std::max(worst, std::fabs(sum[x] - exact[x]));
-                total += sum[x];
-            }
-            assert(std::fabs(total - 1.0) < 0.01);
-            assert(worst < 0.03 * peak);
+            assert(worst < 0.2);
         }
     }
     // Around a point light red shows a rim: brighter at about two base thicknesses than at one.
@@ -94,6 +117,6 @@ int main() {
             assert(shader.find(row) != std::string::npos);
         }
     assert(shader.find("kRingBaseUm = 120.0;") != std::string::npos && ring::kBaseThicknessUm == 120.0f);
-    assert(shader.find("kRingWideStep = 0.8;") != std::string::npos && ring::kWideStepOverBase == 0.8f);
+    assert(shader.find("kRingWideStep = 0.9;") != std::string::npos && ring::kWideStepOverBase == 0.9f);
     std::puts("film_halation_ring_test: ok");
 }
