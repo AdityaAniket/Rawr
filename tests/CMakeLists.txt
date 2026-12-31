@@ -427,6 +427,9 @@ rawr_test(rexture_super_res_grid_test "${RAWR_ROOT}/tests/native/rexture_super_r
 target_include_directories(rexture_super_res_grid_test PRIVATE "${RAWR_ROOT}/native/multiframe/pipeline/include")
 target_link_libraries(rexture_super_res_grid_test PRIVATE Vulkan::Vulkan)
 
+rawr_test(rexolution_memory_plan_test "${RAWR_ROOT}/tests/native/rexolution_memory_plan_test.cpp")
+target_include_directories(rexolution_memory_plan_test PRIVATE "${RAWR_ROOT}/app/src/main/cpp")
+
 rawr_test(raw_reader_drain_test
   "${RAWR_ROOT}/tests/native/raw_reader_drain_test.cpp"
   "${APP}/imaging/RawFrameIngress.cpp")

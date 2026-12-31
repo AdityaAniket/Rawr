@@ -553,6 +553,11 @@ class StillCaptureCoordinator(
                 runCatching { outputs.recordFailure(requestId, parts.getOrNull(3).orEmpty()) }
             }
             val filmFallbackMemory = parts.getOrNull(4) == "1"
+            // The merge had too little memory for Rexolution.
+            if (parts.getOrNull(4) == "2") android.os.Handler(android.os.Looper.getMainLooper()).post {
+                android.widget.Toast.makeText(application,
+                    "Not enough memory for Rexolution — saved at normal size", android.widget.Toast.LENGTH_LONG).show()
+            }
             val state = requestStates[requestId] ?: return@let
             if (filmFallbackMemory && state.jpegRequested) {
                 state.fallback = true

@@ -173,6 +173,8 @@ class AndroidBurstCoordinator final {
     // release it. Same reuse rules as initialize().
     // Merge algorithm id (MergeAlgorithm) the next warmAll / burst will lay its arena out for.
     std::uint32_t nextAlgorithmId() const noexcept { return static_cast<std::uint32_t>(lastAlgorithm_); }
+    // Bytes of the merge arena held right now (warmed, or kept from the last burst); 0 when there is none.
+    std::uint64_t heldArenaBytes() noexcept;
     void warmAll(VkPhysicalDevice physical, VkDevice device, std::uint32_t queueFamily, std::uint32_t width,
                  std::uint32_t height);
     // A live preview shares the GPU. Yield between the Rexture final image, grain and restoration passes.

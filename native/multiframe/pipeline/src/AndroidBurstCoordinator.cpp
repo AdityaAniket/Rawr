@@ -125,6 +125,11 @@ void AndroidBurstCoordinator::warmAll(VkPhysicalDevice physical, VkDevice device
     layoutsInitialized_ = false;
 }
 
+std::uint64_t AndroidBurstCoordinator::heldArenaBytes() noexcept {
+    std::lock_guard<std::mutex> lock(initMutex_);
+    return arenaReady_ ? arena_.physicalImageBytes() + arena_.physicalBufferBytes() : 0u;
+}
+
 void AndroidBurstCoordinator::resetInfraLocked() noexcept {
     superRes_.reset();
     destroyHostBuffers();

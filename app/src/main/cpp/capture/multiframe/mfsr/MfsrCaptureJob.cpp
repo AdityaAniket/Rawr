@@ -37,6 +37,7 @@
 #include "capture/multiframe/MultiframeQueueHelpers.h"
 #include "capture/multiframe/RawBurstUpload.h"
 #include "capture/multiframe/RefinedDngGeometry.h"
+#include "capture/multiframe/RexolutionMemoryPlan.h"
 #include "capture/multiframe/RzslCaptureWriter.h"
 #include "capture/multiframe/StripMerge.h"
 #include "capture/multiframe/mfsr/MergeProcessor.h"
@@ -237,6 +238,8 @@ void MfsrCaptureJob::runStages(Published& published) {
         const unsigned noiseNeighbour = job->referenceIndex >= companions ? 1u : 0u;
         return std::min<std::size_t>(job->frames.size(), 1u + companions + noiseNeighbour);
     };
+    // Read before MemAvailable: an arena warmed in between is then counted twice, never missed.
+    const std::uint64_t heldArena = ctx.burstCoordinator.heldArenaBytes();
     std::uint64_t memAvailable = readMemAvailableBytes();
     std::uint64_t stripPixels = kStripMergePixels;
     const char* stripReason = "whole";
@@ -295,22 +298,24 @@ void MfsrCaptureJob::runStages(Published& published) {
     bool nativeRgb = nativeRgbSetting;
     // Rexolution: a 24 MP JPEG and merged DNG from 12.5 MP frames. It keeps every frame until the merge is done, so it is
     // planned only where the memory for that is there; the shot is an ordinary merge otherwise.
-    bool superResPlanned = false;
+    bool superResPlanned = false, superResShortOfMemory = false;
     if (work->tuning.superRes != 0 && job && work->tuning.mergeAlgorithm == kMergeAlgorithmRexture && !stripMode &&
         (jpegRequested || mergedDng.outputFd.valid()) && !work->tuning.quadMerge &&
         rawr::raw_gpu_pipeline::RextureSuperRes::supports(ctx.rawWidth, ctx.rawHeight)) {
-        constexpr std::uint64_t kReserveBytes = 1536ull * 1024u * 1024u;  // the system, the viewfinder and the outputs
         const std::uint64_t frames = job->loadFrame ? std::uint64_t(ctx.rawWidth) * ctx.rawHeight * sizeof(std::uint16_t) *
                                                           job->frames.size()
                                                     : 0u;
-        const std::uint64_t needed =
-            estimateMergeArenaBytes(ctx.rawWidth, ctx.rawHeight, work->tuning.mergeAlgorithm) + frames + kReserveBytes +
-            rawr::raw_gpu_pipeline::RextureSuperRes::estimateBytes(ctx.rawWidth, ctx.rawHeight,
-                                                                   static_cast<std::uint32_t>(job->frames.size()),
-                                                                   rawr::raw_gpu_pipeline::RextureSuperRes::wholeFrame(ctx.rawWidth, ctx.rawHeight));
-        superResPlanned = memAvailable == 0 || memAvailable >= needed;
-        LOGI("MULTIFRAME_REXOLUTION_PLAN run=%d neededMB=%.0f availMB=%.0f", superResPlanned ? 1 : 0,
-             double(needed) / (1024.0 * 1024.0), double(memAvailable) / (1024.0 * 1024.0));
+        const auto plan = planRexolutionMemory(
+            estimateMergeArenaBytes(ctx.rawWidth, ctx.rawHeight, work->tuning.mergeAlgorithm), heldArena, frames,
+            rawr::raw_gpu_pipeline::RextureSuperRes::estimateBytes(
+                ctx.rawWidth, ctx.rawHeight, static_cast<std::uint32_t>(job->frames.size()),
+                rawr::raw_gpu_pipeline::RextureSuperRes::wholeFrame(ctx.rawWidth, ctx.rawHeight)),
+            memAvailable);
+        superResPlanned = plan.run;
+        superResShortOfMemory = !plan.run;
+        LOGI("MULTIFRAME_REXOLUTION_PLAN run=%d neededMB=%.0f availMB=%.0f heldArenaMB=%.0f", superResPlanned ? 1 : 0,
+             double(plan.needed) / (1024.0 * 1024.0), double(memAvailable) / (1024.0 * 1024.0),
+             double(heldArena) / (1024.0 * 1024.0));
     }
     const bool dumpRzslRequested = work->dumpRzslRequested;
     {
@@ -489,7 +494,7 @@ void MfsrCaptureJob::runStages(Published& published) {
     auto publishJpeg = [&](const JpegWriteCompletion& done) {
         std::ostringstream out;
         out << done.requestId << '\t' << (done.success ? 1 : 0) << '\t' << done.displayName << '\t' << done.error
-            << '\t' << (done.filmFallbackMemory ? 1 : 0);
+            << '\t' << (done.filmFallbackMemory ? 1 : done.success && superResShortOfMemory ? 2 : 0);
         ctx.jpegBox.push(out.str());
         published.jpeg = true;
     };
