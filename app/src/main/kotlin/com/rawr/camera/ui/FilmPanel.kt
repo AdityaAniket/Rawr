@@ -38,11 +38,14 @@ import com.rawr.camera.settings.model.FilmSimLook
 import com.rawr.camera.settings.model.FilmStocks
 
 private val FilmKinds = listOf(FilmSheetTab.Presets, FilmSheetTab.Negative, FilmSheetTab.Cinema, FilmSheetTab.Slide, FilmSheetTab.Bw)
-private val FilmEffects = listOf(FilmSheetTab.Paper, FilmSheetTab.Filter, FilmSheetTab.Grain, FilmSheetTab.Halation)
+private val FilmEffects = listOf(FilmSheetTab.Paper, FilmSheetTab.Model, FilmSheetTab.Filter, FilmSheetTab.Grain, FilmSheetTab.Halation)
 
 /** What an effect's key shows: the card in use, or its amount where that is none of the cards'. */
 internal fun filmEffectValue(tab: FilmSheetTab, quick: FilmSimQuickState, cards: List<FilmCard> = cardsFor(tab, quick)): String {
-    cards.firstOrNull { it.selected }?.let { return it.name.uppercase() }
+    cards.firstOrNull { it.selected }?.let {
+        // A model's name to its key's width: HANATOS 26.
+        return if (tab == FilmSheetTab.Model) it.name.uppercase().replace(" 20", " ") else it.name.uppercase()
+    }
     val amount = when (tab) {
         FilmSheetTab.Grain -> quick.params["GrainAmount"]
         FilmSheetTab.Halation -> quick.params["HalationAmount"]

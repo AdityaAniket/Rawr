@@ -2605,5 +2605,6 @@
  "Zoom Detail": "Szczegóły zoomu",
  "JPEG only. From 1.2x digital zoom, adds fine detail the burst's frames saw between the pixels, instead of only enlarging. Needs 3 frames or more; takes a little longer. Not used with Rexolution or Quad Merge.": "Tylko JPEG. Od 1.2x zoomu cyfrowego dodaje drobne szczegóły, które klatki serii zobaczyły między pikselami, zamiast tylko powiększać. Potrzebuje co najmniej 3 klatek; trwa trochę dłużej. Nie działa z Rexolution ani z Łączenie quad.",
  "Zoomed focal length in EXIF": "Ogniskowa z zoomem w EXIF",
- "A zoomed JPEG's 35 mm equivalent counts the digital zoom, as the zoom ruler does. The DNG keeps the lens's own.": "Ekwiwalent 35 mm zdjęcia JPEG z zoomem uwzględnia zoom cyfrowy, tak jak linijka zoomu. DNG zachowuje ogniskową obiektywu."
+ "A zoomed JPEG's 35 mm equivalent counts the digital zoom, as the zoom ruler does. The DNG keeps the lens's own.": "Ekwiwalent 35 mm zdjęcia JPEG z zoomem uwzględnia zoom cyfrowy, tak jak linijka zoomu. DNG zachowuje ogniskową obiektywu.",
+ "Spectral model: how the colours of the scene become light on the film. Hanatos 2026 is the usual one; the others shift the colours slightly. Tap to use, hold to see it on the viewfinder.": "Model spektralny: jak kolory sceny stają się światłem na filmie. Hanatos 2026 jest zwykłym wyborem; pozostałe lekko zmieniają kolory. Dotknij, aby użyć, przytrzymaj, aby zobaczyć w wizjerze."
 }

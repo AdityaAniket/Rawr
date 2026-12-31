@@ -255,6 +255,18 @@ class DockPanelsTest {
         assertEquals(2f, values.filmSimLook.grainAmount)
         compose.onNodeWithTag("film_effect_back").performClick()
         compose.waitForIdle()
+        // The spectral model beside the paper: its name on the key, the five of them in the row, the look's other values kept.
+        assertEquals("HANATOS 26", filmEffectValue(FilmSheetTab.Model, quickOf(values)))
+        assertEquals(5, cardsFor(FilmSheetTab.Model, quickOf(values)).size)
+        compose.onNodeWithTag("film_effect_Model").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("film_card:model3").performTouchInput { down(center); up() }
+        compose.waitForIdle()
+        assertEquals(3, values.filmSimLook.rgbToRawMethod)
+        assertEquals(2f, values.filmSimLook.grainAmount)
+        assertEquals("ARCTIC 26", filmEffectValue(FilmSheetTab.Model, quickOf(values)))
+        compose.onNodeWithTag("film_effect_back").performClick()
+        compose.waitForIdle()
         compose.onNodeWithTag("film_effect_Halation").assertIsDisplayed()
         compose.onNodeWithTag("film_sheet_all_params").performClick()
         compose.waitForIdle()

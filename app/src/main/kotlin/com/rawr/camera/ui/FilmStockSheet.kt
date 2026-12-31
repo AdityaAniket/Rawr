@@ -89,8 +89,8 @@ internal class FilmCard(
 /** The sheet's tabs; [quickGroup] names the PARAMS quick-card group shown above the sheet for the tab. */
 internal enum class FilmSheetTab(val label: String, val quickGroup: String?) {
     Presets("PRESETS", null), Negative("NEGATIVE", "EXPOSURE"), Cinema("CINEMA", "EXPOSURE"),
-    Slide("SLIDE", "EXPOSURE"), Bw("B&W", "EXPOSURE"), Paper("PAPER", "EXPOSURE"), Filter("FILTER", "DIFFUSION"),
-    Grain("GRAIN", "GRAIN"), Halation("HALATION", "HALATION")
+    Slide("SLIDE", "EXPOSURE"), Bw("B&W", "EXPOSURE"), Paper("PAPER", "EXPOSURE"), Model("MODEL", "EXPOSURE"),
+    Filter("FILTER", "DIFFUSION"), Grain("GRAIN", "GRAIN"), Halation("HALATION", "HALATION")
 }
 
 private typealias Tab = FilmSheetTab
@@ -101,6 +101,9 @@ private val CinemaFilms = listOf(8, 9, 10, 11, 12)
 private val SlideFilms = listOf(16, 17, 25, 18, 19)
 // Rawr 17U fork: black-and-white films from FLX Film Lab, by maker.
 private val BwFilms = listOf(26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44)
+
+// Rawr 17U fork: FilmStocks.spectralMethods, the newer ones first.
+private val SpectralModels = listOf(2, 3, 4, 0, 1)
 
 private fun filmBrand(i: Int): String = when (i) {
     13, 14, 15, 18, 19, 38, 39 -> "FUJIFILM"
@@ -207,6 +210,7 @@ internal fun filmTabHelp(tab: FilmSheetTab): String = when (tab) {
     FilmSheetTab.Slide -> "Slide film: reversal stocks, scanned directly with no print, so PAPER goes away while one is in use."
     FilmSheetTab.Bw -> "Black-and-white film, printed on a black-and-white paper (Multigrade RC), chosen on its own. Polaroid 553 and Polapan Pro 100 are instant prints, with no paper. Tap to use, hold to see it on the viewfinder."
     FilmSheetTab.Paper -> "Print paper: the paper the negative is printed on; it sets the print's contrast and colour. 2383 and 2393 are cinema print films; Multigrade RC and FB are black-and-white papers, 2302 a black-and-white print film."
+    FilmSheetTab.Model -> "Spectral model: how the colours of the scene become light on the film. Hanatos 2026 is the usual one; the others shift the colours slightly. Tap to use, hold to see it on the viewfinder."
     FilmSheetTab.Filter -> "Filter: a diffusion filter in front of the lens, a glow around the highlights. Pick the filter, then its strength from 1/8 to 2, as on the glass."
     FilmSheetTab.Grain -> "Grain: the film's grain over the picture. Light, medium or strong; amount and size in the settings above."
     FilmSheetTab.Halation -> "Halation: the red glow of light bouncing back through the film base around bright lights. Best seen on lamps, the sun or reflections; a flat scene shows little."
@@ -246,6 +250,14 @@ internal fun cardsFor(tab: FilmSheetTab, quick: FilmSimQuickState): List<FilmCar
         Tab.Bw -> films(BwFilms)
         Tab.Paper -> FilmStocks.papers.mapIndexed { i, name ->
             FilmCard("paper$i", paperBrand(i), name, stockEdit(FilmSimDiscreteField.Paper, i), i == paper)
+        }
+        // Rawr 17U fork (Paulo, Dec 31: it was only in ALL PARAMS).
+        Tab.Model -> {
+            val model = quick.discretes["SpectralMethod"]?.selectedIndex ?: -1
+            SpectralModels.map { i ->
+                FilmCard("model$i", "MODEL", FilmStocks.spectralMethods.getOrElse(i) { "?" },
+                    stockEdit(FilmSimDiscreteField.SpectralMethod, i), i == model)
+            }
         }
         Tab.Filter -> {
             val on = quick.flags["CameraDiffusionEnabled"]?.enabled == true
