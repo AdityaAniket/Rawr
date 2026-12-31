@@ -43,6 +43,7 @@ rawrcam_module(imaging
     imaging/Raw16CpuSnapshot.cpp
     imaging/RawPixelSource.cpp
     imaging/FocusDetail.cpp
+    imaging/BlurCheck.cpp
     imaging/LoficGrab.cpp
 )
 

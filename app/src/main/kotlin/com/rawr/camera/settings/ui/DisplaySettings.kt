@@ -152,6 +152,19 @@ internal fun DisplayControlsSettings(state: SettingsUiState, dispatch: SettingsD
                 testTag = SettingsTestTags.row("DisplayControls", "tap_focus_hold")
             ) { com.rawr.camera.settings.model.TapFocusSettings.update(it) }
             SettingDivider()
+            // Rawr 17U fork: the 1x's focus safety net (FocusRescueSettings).
+            if (com.rawr.camera.model.DeviceSupport.isXiaomi17Ultra) {
+                androidx.compose.runtime.LaunchedEffect(Unit) { com.rawr.camera.settings.model.FocusRescueSettings.load(controlsContext) }
+                val focusRescue by com.rawr.camera.settings.model.FocusRescueSettings.enabled.collectAsState()
+                SettingsSwitchRow(
+                    title = "Refocus a blurred picture",
+                    checked = focusRescue,
+                    supportingText = forkOnly("1x, photo: when autofocus leaves the whole picture blurred, the app looks for the focus itself. A photo pressed meanwhile waits for it"),
+                    enabled = !original,
+                    testTag = SettingsTestTags.row("DisplayControls", "focus_rescue")
+                ) { com.rawr.camera.settings.model.FocusRescueSettings.set(it) }
+                SettingDivider()
+            }
             // Rawr 17U fork: digital zoom, GCam style (DigitalZoomSettings).
             androidx.compose.runtime.LaunchedEffect(Unit) { com.rawr.camera.settings.model.DigitalZoomSettings.load(controlsContext) }
             val pinchZoom by com.rawr.camera.settings.model.DigitalZoomSettings.enabled.collectAsState()

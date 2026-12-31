@@ -69,7 +69,7 @@ Product differences(const std::vector<float>& a, const std::vector<float>& b, in
 
 }  // namespace
 
-bool measureFocusDetail(const RawView& raw, const std::array<float, 4>& rect, FocusDetail& out) {
+bool measureFocusDetail(const RawView& raw, const std::array<float, 4>& rect, FocusDetail& out, bool tiles) {
     if (!raw.data || raw.width < 64 || raw.height < 64 || raw.strideBytes < raw.width * 2) return false;
     if (raw.block != 1 && raw.block != 2) return false;
     // A colour cell is 2 blocks wide. With 2x2 blocks it is 4 pixels, and a green's mean over its block has the noise and
@@ -122,7 +122,7 @@ bool measureFocusDetail(const RawView& raw, const std::array<float, 4>& rect, Fo
     constexpr int n = FocusDetail::kSide;
     // Wide differences need room: tiles smaller than 48 pixels borrow from their neighbours.
     const int room = 24 / block, growX = std::max(0, (room - w / n + 1) / 2), growY = std::max(0, (room - h / n + 1) / 2);
-    for (int j = 0; j < n; ++j)
+    for (int j = 0; tiles && j < n; ++j)
         for (int i = 0; i < n; ++i)
             out.tiles[size_t(j * n + i)] = level(std::max(0, i * w / n - growX), std::max(0, j * h / n - growY),
                                                  std::min(w, (i + 1) * w / n + growX), std::min(h, (j + 1) * h / n + growY));

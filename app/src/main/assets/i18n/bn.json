@@ -2976,5 +2976,7 @@
  "JPEG only. From 1.2x digital zoom, adds fine detail the burst's frames saw between the pixels, instead of only enlarging. Needs 3 frames or more; takes a little longer. Not used with Rexolution or Quad Merge.": "শুধু JPEG। ১.২x ডিজিটাল জুম থেকে, শুধু বড় না করে বার্স্টের ফ্রেমগুলো পিক্সেলের মাঝে যে সূক্ষ্ম ডিটেইল দেখেছে তা যোগ করে। অন্তত ৩টি ফ্রেম লাগে; একটু বেশি সময় নেয়। Rexolution বা কোয়াড মার্জ-এর সঙ্গে ব্যবহার হয় না।",
  "Zoomed focal length in EXIF": "EXIF-এ জুমসহ ফোকাল লেন্থ",
  "A zoomed JPEG's 35 mm equivalent counts the digital zoom, as the zoom ruler does. The DNG keeps the lens's own.": "জুম করা JPEG-র ৩৫ মিমি সমতুল্যে ডিজিটাল জুম ধরা হয়, জুম রুলারের মতো। DNG-তে লেন্সের নিজেরটাই থাকে।",
- "Spectral model: how the colours of the scene become light on the film. Hanatos 2026 is the usual one; the others shift the colours slightly. Tap to use, hold to see it on the viewfinder.": "স্পেকট্রাল মডেল: দৃশ্যের রঙ কীভাবে ফিল্মে আলোতে পরিণত হয়। সাধারণত Hanatos 2026 ব্যবহৃত হয়; অন্যগুলো রঙ সামান্য বদলায়। ব্যবহার করতে ট্যাপ করুন, ভিউফাইন্ডারে দেখতে ধরে রাখুন।"
+ "Spectral model: how the colours of the scene become light on the film. Hanatos 2026 is the usual one; the others shift the colours slightly. Tap to use, hold to see it on the viewfinder.": "স্পেকট্রাল মডেল: দৃশ্যের রঙ কীভাবে ফিল্মে আলোতে পরিণত হয়। সাধারণত Hanatos 2026 ব্যবহৃত হয়; অন্যগুলো রঙ সামান্য বদলায়। ব্যবহার করতে ট্যাপ করুন, ভিউফাইন্ডারে দেখতে ধরে রাখুন।",
+ "Refocus a blurred picture": "ঝাপসা ছবি আবার ফোকাস করুন",
+ "1x, photo: when autofocus leaves the whole picture blurred, the app looks for the focus itself. A photo pressed meanwhile waits for it": "1x, ফটো: অটোফোকাস পুরো ছবি ঝাপসা রাখলে অ্যাপ নিজেই ফোকাস খোঁজে। এর মধ্যে তোলা ছবি তার জন্য অপেক্ষা করে"
 }

@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "camera/FocusRescue.h"
 #include "camera/TapFocusHold.h"
 #include "camera/CameraProbe.h"
 #include "camera/CameraMetadataTags.h"
@@ -377,6 +378,10 @@ extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreview
                                                                                                           jobject, jlong h,
                                                                                                           jboolean on) {
     rawrcam::session::setNightProbeActive(handle(h), on == JNI_TRUE);
+}
+extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setFocusRescue(JNIEnv*, jobject,
+                                                                                                      jboolean on) {
+    rawrcam::camera::focusRescueOn().store(on == JNI_TRUE, std::memory_order_relaxed);
 }
 // From Steve's Galaxy build: Settings > Multiframe > Zoom Detail, and Display & Control > Zoomed focal length in EXIF.
 extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setZoomDetail(JNIEnv*, jobject,

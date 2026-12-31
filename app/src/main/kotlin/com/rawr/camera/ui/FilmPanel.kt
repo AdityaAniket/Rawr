@@ -43,8 +43,13 @@ private val FilmEffects = listOf(FilmSheetTab.Paper, FilmSheetTab.Model, FilmShe
 /** What an effect's key shows: the card in use, or its amount where that is none of the cards'. */
 internal fun filmEffectValue(tab: FilmSheetTab, quick: FilmSimQuickState, cards: List<FilmCard> = cardsFor(tab, quick)): String {
     cards.firstOrNull { it.selected }?.let {
-        // A model's name to its key's width: HANATOS 26.
-        return if (tab == FilmSheetTab.Model) it.name.uppercase().replace(" 20", " ") else it.name.uppercase()
+        // A model's name to its key's width: HANATOS, and only the older Hanatos with its year.
+        val name = it.name.uppercase()
+        return when {
+            tab != FilmSheetTab.Model -> name
+            name == "HANATOS 2025" -> "HANATOS 25"
+            else -> name.substringBefore(" 20")
+        }
     }
     val amount = when (tab) {
         FilmSheetTab.Grain -> quick.params["GrainAmount"]

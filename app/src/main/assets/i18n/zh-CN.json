@@ -2938,5 +2938,7 @@
  "JPEG only. From 1.2x digital zoom, adds fine detail the burst's frames saw between the pixels, instead of only enlarging. Needs 3 frames or more; takes a little longer. Not used with Rexolution or Quad Merge.": "仅限 JPEG。数字变焦 1.2x 起，加入连拍各帧在像素之间捕捉到的精细细节，而不只是放大。需要至少 3 帧；耗时略长。不与 Rexolution 或 Quad 合成同时使用。",
  "Zoomed focal length in EXIF": "EXIF 中使用变焦后的焦距",
  "A zoomed JPEG's 35 mm equivalent counts the digital zoom, as the zoom ruler does. The DNG keeps the lens's own.": "变焦 JPEG 的 35 mm 等效焦距会计入数字变焦，与变焦标尺一致。DNG 保留镜头自身的焦距。",
- "Spectral model: how the colours of the scene become light on the film. Hanatos 2026 is the usual one; the others shift the colours slightly. Tap to use, hold to see it on the viewfinder.": "光谱模型：场景的色彩如何转化为胶片上的光。通常使用 Hanatos 2026；其他模型会使色彩略有偏移。点按使用，长按在取景器上预览。"
+ "Spectral model: how the colours of the scene become light on the film. Hanatos 2026 is the usual one; the others shift the colours slightly. Tap to use, hold to see it on the viewfinder.": "光谱模型：场景的色彩如何转化为胶片上的光。通常使用 Hanatos 2026；其他模型会使色彩略有偏移。点按使用，长按在取景器上预览。",
+ "Refocus a blurred picture": "画面模糊时重新对焦",
+ "1x, photo: when autofocus leaves the whole picture blurred, the app looks for the focus itself. A photo pressed meanwhile waits for it": "1x，拍照：当自动对焦使整个画面模糊时，应用会自行寻找焦点。期间按下快门的照片会等待对焦完成"
 }

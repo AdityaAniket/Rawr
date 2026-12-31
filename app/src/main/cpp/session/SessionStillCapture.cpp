@@ -300,6 +300,7 @@ uint32_t SessionEngine::collectMultiframeBurst(uint32_t maxFrames, uint32_t long
         const auto af = controller->autofocusNow();
         LOGI("PRESS_AUTOFOCUS af=%d searching=%d sinceMs=%lld", af.state, af.state == 1 || af.state == 3 ? 1 : 0,
              static_cast<long long>(af.sinceMs));
+        LOGI("PRESS_FOCUS_CHECK %s", controller->focusNote().c_str());
     }
     // HDR+ Bracketed: when the shutter/gain limits would leave the long
     // frames too dark to help (they would be skipped), freeze their slots as

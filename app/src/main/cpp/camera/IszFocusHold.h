@@ -35,6 +35,7 @@ class IszFocusHold {
         bool wanted = false;       // the 2x in-sensor zoom, continuous autofocus
         bool recording = false;
         std::optional<float> carried;  // recording: the last lens's focus, when it holds for this one (the same optics)
+        bool due = true;           // false: nothing to look for (the 1x's safety net, FocusRescue.h, while the picture is sharp)
         bool tapped = false;       // a tap is being focused
         bool scanned = false;      // and the camera's own scan for it has ended
         uint64_t epoch = 0;        // the focus controls' own: a tap, a clear or a mode change starts over
@@ -52,6 +53,15 @@ class IszFocusHold {
         tones_.reset();
         changedMs_ = -1;
         referenceFromMs_ = nowMs + kReferenceMs;
+    }
+    // The look found nothing better: the lens goes back to the camera.
+    void letGo(int64_t nowMs) {
+        held_.reset();
+        tones_.reset();
+        seen_.clear();
+        changedMs_ = -1;
+        startedMs_ = nowMs;
+        reason_ = "nothing_better";
     }
     // The same hold under the focus controls' new epoch (a tap's time is over; its focus stays).
     void adopt(uint64_t epoch) { epoch_ = epoch; }
@@ -119,6 +129,7 @@ class IszFocusHold {
                 if (high - low > kStillEv) return Change::None;
             }
         }
+        if (!f.due) return Change::None;
         settle(*f.diopters, f.nowMs);
         return Change::Look;
     }

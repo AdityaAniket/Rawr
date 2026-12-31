@@ -32,7 +32,8 @@ object ForkBackup {
     private val anyPhone = listOf(
         "rawr_dock_layout", "rawr_mem_slots", "photo_frame", "rawr_video_codec", "rawr_front_pip", "rawr_grip",
         "rawr_camera_controls", "rawr_video_shutter", "rawr_theme", "rawr_tap_focus", "rawr_night",
-        "rawr_landscape_layout", "rawr_flash", "rawr_burst", "rawr_gallery"
+        "rawr_landscape_layout", "rawr_flash", "rawr_burst", "rawr_gallery",
+        "rawr_focus_rescue", "rawr_focal_exif"
     )
 
     /** Choices tied to this model's lenses and hardware: taken only from a backup of the same model. */

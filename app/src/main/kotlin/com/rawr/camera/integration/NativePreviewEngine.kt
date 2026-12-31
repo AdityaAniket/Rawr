@@ -35,6 +35,7 @@ class NativePreviewEngine {
     external fun setPhotoAspect(num: Int, den: Int)
     /** Rawr 17U fork: how long a tap's focus holds in continuous AF (ms; 0 = until the next tap). Thread-safe. */
     external fun setTapFocusHold(holdMs: Int)
+    external fun setFocusRescue(on: Boolean)
     /** Rawr 17U fork: digital zoom for the viewfinder and the next shutters (1 = none). Thread-safe. */
     external fun setDigitalZoom(zoom: Float)
     /** Bracket preview (from apos-fandango's rawr-xiaomi14u): the held frame's EV from the meter; NaN = off. */

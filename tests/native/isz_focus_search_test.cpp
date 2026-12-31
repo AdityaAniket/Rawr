@@ -168,6 +168,16 @@ int main() {
     lounger.treesAt = 0.004f;
     const auto tele = look(lounger, 0.007f, 1);
     CHECK(tele.found && blur(lounger, tele.lens) < 2.0f && tele.frames < 75);
+    // The 1x itself, half as sensitive in its binned pixels, for its safety net (FocusRescue.h): from a lens left at 35 cm to what is
+    // metres away, and the other way round.
+    lensInUse = {14.2f, 6.67f, 1};
+    lounger.treesAt = 0.03f;
+    for (const float at : {0.05f, 0.2f, 0.5f, 3.0f})
+        for (const float camera : {2.9f, 0.05f}) {
+            lounger.subjectAt = at;
+            const auto r = look(lounger, camera, 2);
+            CHECK(r.found && std::min(blur(lounger, r.lens), std::abs(r.lens - lounger.treesAt) * 14.2f) < 3.0f && r.frames < 70);
+        }
     // A bare wall: back to where the camera stood.
     lensInUse = kMainIsz;
     const Scene wall(2.0f, 0.1f, true);

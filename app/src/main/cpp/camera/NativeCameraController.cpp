@@ -1,12 +1,15 @@
 #include "geometry/StabilizerTuning.h"
+#include "camera/FocusRescue.h"
 #include "camera/IszFocusHold.h"
 #include "camera/IszFocusSearch.h"
 #include "encoding/LensMetadata.h"
+#include "imaging/BlurCheck.h"
 #include "imaging/FocusDetail.h"
 #include "camera/NativeCameraController.h"
 #include "camera/JavaCameraDriver.h"
 #include "capture/BurstLimits.h"
 #include "capture/multiframe/MergeExposure.h"
+#include "capture/single/AutoTrigger.h"
 
 #include <android/log.h>
 #include <camera/NdkCameraManager.h>
@@ -164,6 +167,7 @@ struct NativeCameraController::Impl final : CameraEventSink {
     int focusHoldFramesLeft = 0;
     // Rawr 17U fork: IszFocusHold.h.
     IszFocusHold iszFocus;
+    std::string iszFocusLens;
     std::mutex sceneTonesMutex;  // never taken with another lock wanted
     std::optional<SceneTones> sceneTones;
     // The look (IszFocusSearch.h): the lens frame by frame, met with the RAW's detail by sensor timestamp.
@@ -174,11 +178,21 @@ struct NativeCameraController::Impl final : CameraEventSink {
         bool fed = false;
         std::vector<std::pair<int64_t, float>> lens;  // timestamp, diopters
         std::vector<imaging::FocusGauge::Reading> pictures;
+        float pixels = 0.0f;  // of blur per diopter
     };
     std::optional<IszLook> iszLook;
     std::atomic<bool> iszLooking{false};        // a photo waits for it
     std::atomic<int64_t> iszLookEndedMs{-1};    // and leaves out the frames from before
     std::atomic<bool> iszLookPending{false};
+    // The 1x's safety net (FocusRescue.h), on the same look and hold.
+    FocusRescue rescue;
+    imaging::BlurReading blurSeen;
+    std::string focusFault;                     // debug.rawr.focus_fault as last seen
+    std::string blurLens;                       // the lens whose frames are watched; empty: none
+    std::atomic<int64_t> photoWaitsMs{-1};      // a press last asked for the focus (focusLookPending)
+    int rescues = 0;
+    std::mutex focusNoteMutex;                  // never taken with another lock wanted
+    std::string focusNote = "watching=0";       // for the log at the press
     std::atomic<int> afStateSeen{-1};           // autofocusNow, for the log only
     std::atomic<int64_t> afStateAtMs{-1};
     struct LensFocus {
@@ -191,12 +205,16 @@ struct NativeCameraController::Impl final : CameraEventSink {
     // The 2x button's lens: there the camera's own focus ends far behind (always, Dec 29's trials, whichever way its session is opened;
     // Xiaomi's own camera focuses right in the same sensor mode). On the 8.6x's it ends right: the camera focuses there.
     static bool focusedByApp(const std::string& id) { return id == "1x ISZ"; }
-    // Blur on the RAW per diopter of focus error: f^2 / N * dD (Steve's FocusConsistency.h), in the unbinned pixels of these lenses.
-    static float iszBlurPixels(const metadata::FrameMetadataSnapshot& m) {
+    // The main camera's plain lenses (1x Normal, 1x DCG), whose autofocus the net watches.
+    static bool focusWatched(const std::string& id) {
+        return id.rfind("1x ", 0) == 0 && !focusedByApp(id) && id.find("LOFIC") == std::string::npos;
+    }
+    // Blur on the RAW per diopter of focus error: f^2 / N * dD (Steve's FocusConsistency.h), in the RAW's pixels: unbinned on the zooms.
+    static float blurPixels(const metadata::FrameMetadataSnapshot& m, bool zoomed) {
         if (!m.cameraContext || !m.focalLengthMm || !m.aperture || !(*m.focalLengthMm > 0.0f) || !(*m.aperture > 0.0f)) return 0.0f;
         const auto& c = *m.cameraContext;
         if (!(c.sensorPhysicalSizeMm[0] > 0.0f) || c.geometry.rawBufferWidth == 0) return 0.0f;
-        const float pitchMm = c.sensorPhysicalSizeMm[0] / float(c.geometry.rawBufferWidth) / float(encoding::kInSensorZoomCrop);
+        const float pitchMm = c.sensorPhysicalSizeMm[0] / float(c.geometry.rawBufferWidth) / (zoomed ? float(encoding::kInSensorZoomCrop) : 1.0f);
         return *m.focalLengthMm * *m.focalLengthMm / *m.aperture / 1000.0f / pitchMm;
     }
     void stopIszLookLocked() {
@@ -210,11 +228,23 @@ struct NativeCameraController::Impl final : CameraEventSink {
         const float camera = *iszFocus.held();
         const auto& context = *frame.cameraContext;
         const auto region = focusControls.afRegion() ? focusControls.afRegion() : centreFocusRegion(context.geometry);
-        const auto area = region ? normalizedRegion(context.geometry, *region) : std::nullopt;
+        auto area = region ? normalizedRegion(context.geometry, *region) : std::nullopt;
+        // The net: where there is something to see, the nearest to the middle; a quarter of the frame each way.
+        if (!focusedByApp(lensId) && !focusControls.afRegion()) {
+            const float x = std::clamp(blurSeen.detail[0], 0.125f, 0.875f), y = std::clamp(blurSeen.detail[1], 0.125f, 0.875f);
+            area = std::array<float, 4>{x - 0.125f, y - 0.125f, x + 0.125f, y + 0.125f};
+        }
         // The greens of the camera's own order: in 2x2 blocks here, as the RAW comes.
         const uint32_t block = context.cfaBlock, cfa = block == 2 ? context.rawPreviewCfa : uint32_t(std::max(0, context.camera2Cfa));
-        const float pixels = iszBlurPixels(frame), nearest = control.capabilities.minimumFocusDistance;
+        const float pixels = blurPixels(frame, focusedByApp(lensId)), nearest = control.capabilities.minimumFocusDistance;
         if (!area || block < 1 || block > 2 || cfa > 3 || context.rawPacked14 || !IszFocusSearch::useful(pixels, nearest)) {
+            if (!focusedByApp(lensId)) {
+                diag("CAMERA_FOCUS_RESCUE cannot blurPx=" + std::to_string(pixels) + " nearest=" + std::to_string(nearest) +
+                     " block=" + std::to_string(block));
+                iszFocus.letGo(now);
+                rescue.rest(now);
+                return;
+            }
             control.iszFocusHold = camera;
             diag("CAMERA_ISZ_FOCUS held diopters=" + std::to_string(camera) + " look=no blurPx=" + std::to_string(pixels) +
                  " nearest=" + std::to_string(nearest) + " block=" + std::to_string(block));
@@ -224,6 +254,8 @@ struct NativeCameraController::Impl final : CameraEventSink {
         iszLook.emplace();
         iszLook->camera = camera;
         iszLook->startedMs = now;
+        iszLook->pixels = pixels;
+        stopBlurWatchLocked();
         imaging::FocusGauge::instance().watch(*area, cfa, block, frame.blackLevelPhysicalRggb[1], 1);
         control.iszFocusHold = iszLook->search.start(pixels, nearest, camera, now).target;
         control.afState = ACAMERA_CONTROL_AF_STATE_ACTIVE_SCAN;
@@ -238,7 +270,20 @@ struct NativeCameraController::Impl final : CameraEventSink {
              std::to_string(iszLook->camera) + " down=" + std::to_string(iszLook->search.ways().first) + " up=" +
              std::to_string(iszLook->search.ways().second) + " frames=" + std::to_string(iszLook->search.frames()) + " ms=" +
              std::to_string(now - iszLook->startedMs) + note);
+        // The net: nothing found, or as good as where the camera had it. The lens is the camera's again.
+        const float iszLookCamera = iszLook->camera, iszLookPixels = iszLook->pixels;
+        const bool letGo = !focusedByApp(lensId) &&
+                           (!found || std::abs(diopters - iszLookCamera) * iszLookPixels < kRescueWorthPixels);
         stopIszLookLocked();
+        if (letGo) {
+            diag("CAMERA_FOCUS_RESCUE let_go reason=" + std::string(found ? "same_place" : "nothing"));
+            iszFocus.letGo(now);
+            if (found) rescue.rest(now, iszLookCamera, 1.5f * kRescueWorthPixels / iszLookPixels);
+            else rescue.rest(now);
+            control.iszFocusHold.reset();
+            submitRepeatingLocked();
+            return;
+        }
         iszFocus.settle(diopters, now);
         control.iszFocusHold = diopters;
         control.afState = found ? ACAMERA_CONTROL_AF_STATE_FOCUSED_LOCKED : ACAMERA_CONTROL_AF_STATE_NOT_FOCUSED_LOCKED;
@@ -273,13 +318,83 @@ struct NativeCameraController::Impl final : CameraEventSink {
         if (!look.fed && now - look.startedMs > 700) endIszLookLocked(look.camera, false, " reason=no_pictures", now);
         else if (look.search.expired(now)) endIszLookLocked(look.camera, false, " reason=timeout", now);
     }
+    static constexpr float kRescueWorthPixels = 4.0f;  // of blur between the camera's focus and the one found
+    static constexpr int64_t kRescuedBlurMs = 700;     // held and still blurred: the look was wrong
+    void stopBlurWatchLocked() {
+        rescue.forget();
+        if (blurLens.empty()) return;
+        blurLens.clear();
+        imaging::BlurGauge::instance().stop();
+    }
+    // Tests only (rawr-start aim fault): `setprop debug.rawr.focus_fault <diopters>` takes the lens there and leaves it, as a camera
+    // that calls that focused; empty gives it back.
+    void faultFocusLocked(int64_t now) {
+        const std::string prop = systemProperty("debug.rawr.focus_fault");
+        if (prop == focusFault || iszLook) return;
+        focusFault = prop;
+        const float diopters = std::strtof(prop.c_str(), nullptr);
+        iszFocus.letGo(now);
+        rescue.forget();
+        control.iszFocusHold.reset();
+        if (diopters > 0.0f && diopters <= control.capabilities.minimumFocusDistance) {
+            control.iszFocusHold = diopters;
+            control.afState = ACAMERA_CONTROL_AF_STATE_PASSIVE_FOCUSED;
+        }
+        diag("CAMERA_FOCUS_FAULT diopters=" + std::to_string(diopters));
+        submitRepeatingLocked();
+    }
+    // The 1x in PHOTO: reads how sharp the picture is. Returns whether the app may take the lens there; [f] says when it should.
+    // debug.rawr.focus_rescue: 0 only watches and logs, 1 acts, whatever the setting says.
+    bool watchBlurLocked(const metadata::FrameMetadataSnapshot& frame, bool possible, IszFocusHold::Frame& f) {
+        const std::string prop = systemProperty("debug.rawr.focus_rescue");
+        const bool acts = prop == "1" || (prop != "0" && focusRescueOn().load(std::memory_order_relaxed));
+        possible = possible && (acts || prop == "0") && !control.videoMode && control.recordingFps <= 0 && !control.tapAfActive &&
+                   frame.cameraContext->cfaBlock == 1 && !frame.cameraContext->rawPacked14 && frame.cameraContext->camera2Cfa >= 0 &&
+                   frame.cameraContext->camera2Cfa <= 3 && !capture::AutoTrigger::instance().armed();
+        if (possible) faultFocusLocked(f.nowMs);
+        if (!possible) {
+            stopBlurWatchLocked();
+        } else if (blurLens != lensId && !iszLook) {
+            rescue.forget();
+            blurLens = lensId;
+            imaging::BlurGauge::instance().watch(uint32_t(frame.cameraContext->camera2Cfa), frame.blackLevelPhysicalRggb[1]);
+        }
+        if (const auto r = possible && !iszLook ? imaging::BlurGauge::instance().take() : std::nullopt) {
+            blurSeen = *r;
+            // Sharp again by itself: a photo pressed now waits for some sharp frames and leaves out the others.
+            if (rescue.read(r->judged(), r->blurred(), f.nowMs) && acts) iszLookEndedMs.store(f.nowMs, std::memory_order_relaxed);
+        }
+        if (control.appliedFocusDistance) rescue.lens(*control.appliedFocusDistance);
+        const int64_t asked = photoWaitsMs.load(std::memory_order_relaxed);
+        const bool searching = control.afState && (*control.afState == ACAMERA_CONTROL_AF_STATE_PASSIVE_SCAN ||
+                                                   *control.afState == ACAMERA_CONTROL_AF_STATE_ACTIVE_SCAN);
+        f.due = rescue.due(f.nowMs, searching, asked >= 0 && f.nowMs - asked < 60);
+        std::ostringstream note;
+        note << "watching=" << (possible ? 1 : 0) << " acts=" << (possible && acts ? 1 : 0) << " seen=" << blurSeen.seen
+             << " quarter=" << blurSeen.quarter << " best=" << blurSeen.best << " blurredMs=" << rescue.blurredMs(f.nowMs)
+             << " due=" << (f.due ? 1 : 0) << " resting=" << (rescue.resting(f.nowMs) ? 1 : 0) << " looks=" << rescues << " held="
+             << (possible && control.iszFocusHold ? std::to_string(*control.iszFocusHold) : "-") << " lens="
+             << (control.appliedFocusDistance ? std::to_string(*control.appliedFocusDistance) : "-");
+        {
+            std::lock_guard<std::mutex> lock(focusNoteMutex);
+            focusNote = note.str();
+        }
+        return possible && acts;
+    }
     void updateIszFocusLocked(const metadata::FrameMetadataSnapshot& frame) {
         IszFocusHold::Frame f;
         f.nowMs = monotonicMs();
-        f.wanted = focusedByApp(lensId) && frame.cameraContext && frame.cameraContext->lensId == lensId &&
+        const bool own = focusedByApp(lensId);
+        const bool possible = frame.cameraContext && frame.cameraContext->lensId == lensId &&
                    control.focusMode == FocusControlMode::Continuous &&
                    control.capabilities.manualFocusSupported && control.capabilities.focusDistanceReadoutTrustworthy &&
                    !fullSizeSequence.busy() && !retainFullSizeFocus && !imaging::LoficGrab::instance().active();
+        const bool rescued = !own && watchBlurLocked(frame, possible && focusWatched(lensId), f);
+        if (own) stopBlurWatchLocked();
+        // The hold belongs to one lens.
+        const bool sameLens = iszFocusLens == lensId;
+        iszFocusLens = lensId;
+        f.wanted = possible && (own || rescued) && (sameLens || !iszFocus.held());
         f.recording = control.recordingFps > 0;
         // The last lens with the same optics (the 1x for its zoom) reads distance the same way, also with another one in between.
         if (frame.cameraContext && frame.cameraContext->lensId == lensId) {
@@ -291,7 +406,7 @@ struct NativeCameraController::Impl final : CameraEventSink {
             }
             focusNow.focalMm = frame.focalLengthMm.value_or(0.0f);
             if (focusedByApp(lensId)) focusNow.diopters = iszLook ? std::nullopt : iszFocus.held();
-            else if (control.focusObservedEpoch == control.focusEpoch && control.appliedFocusDistance) focusNow.diopters = control.appliedFocusDistance;
+            else if (!iszLook && control.focusObservedEpoch == control.focusEpoch && control.appliedFocusDistance) focusNow.diopters = control.appliedFocusDistance;
         }
         if (focusNow.focalMm > 0.0f)
             for (const auto& l : focusBefore)  // the newest last
@@ -312,8 +427,19 @@ struct NativeCameraController::Impl final : CameraEventSink {
             std::lock_guard<std::mutex> tones(sceneTonesMutex);
             f.tones = sceneTones;
         }
-        const auto change = iszFocus.update(f);
+        auto change = iszFocus.update(f);
+        if (rescued && iszFocus.held() && change != IszFocusHold::Change::Look && rescue.blurredMs(f.nowMs) >= kRescuedBlurMs) {
+            iszFocus.letGo(f.nowMs);
+            rescue.rest(f.nowMs);
+            change = IszFocusHold::Change::Released;
+        }
         if (change == IszFocusHold::Change::Look) {
+            if (rescued) {
+                ++rescues;
+                diag("CAMERA_FOCUS_RESCUE look seen=" + std::to_string(blurSeen.seen) + " quarter=" + std::to_string(blurSeen.quarter) +
+                     " best=" + std::to_string(blurSeen.best) + " blurredMs=" + std::to_string(rescue.blurredMs(f.nowMs)) + " af=" +
+                     std::to_string(control.afState.value_or(255)));
+            }
             startIszLookLocked(frame, f.nowMs);
         } else if (change == IszFocusHold::Change::Held) {
             control.iszFocusHold = iszFocus.held();
@@ -325,7 +451,7 @@ struct NativeCameraController::Impl final : CameraEventSink {
             diag("CAMERA_ISZ_FOCUS released reason=" + std::string(iszFocus.reason()));
             submitRepeatingLocked();
         }
-        iszLookPending.store(f.wanted && !iszFocus.held(), std::memory_order_release);
+        iszLookPending.store(f.wanted && !iszFocus.held() && (own || rescue.pending(f.nowMs)), std::memory_order_release);
     }
     static constexpr int kFocusHoldFrames = 20;
     static constexpr int kFocusHoldHiddenFrames = 4;
@@ -2013,6 +2139,7 @@ struct NativeCameraController::Impl final : CameraEventSink {
         control.viewfinderFocusHold.reset();
         focusHoldFramesLeft = 0;
         stopIszLookLocked();
+        stopBlurWatchLocked();
         iszLookPending.store(false, std::memory_order_release);
         // From apos-fandango's Rawr X14U (91ead44f, Dec 19): keep an AF-L distance through the teardown so a
         // same-camera restart (back from Settings) can restore it.
@@ -3736,7 +3863,14 @@ void NativeCameraController::acknowledgeFocusRequest(uint64_t requestId) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->control.focusRequestId = std::max(impl_->control.focusRequestId, requestId);
 }
-bool NativeCameraController::focusLookPending() const { return impl_->iszLookPending.load(std::memory_order_acquire); }
+bool NativeCameraController::focusLookPending() const {
+    impl_->photoWaitsMs.store(Impl::monotonicMs(), std::memory_order_relaxed);
+    return impl_->iszLookPending.load(std::memory_order_acquire);
+}
+std::string NativeCameraController::focusNote() const {
+    std::lock_guard<std::mutex> lock(impl_->focusNoteMutex);
+    return impl_->focusNote;
+}
 std::optional<int64_t> NativeCameraController::msSinceFocusLook() const {
     if (impl_->iszLooking.load(std::memory_order_acquire)) return -1;
     const auto ended = impl_->iszLookEndedMs.load(std::memory_order_relaxed);

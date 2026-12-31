@@ -217,6 +217,8 @@ class NativeCameraController {
         int64_t sinceMs = -1;
     };
     [[nodiscard]] AutofocusNow autofocusNow() const;
+    // For the log at the press: how sharp the 1x's picture is and what its safety net does (camera/FocusRescue.h).
+    [[nodiscard]] std::string focusNote() const;
     // White balance. setWhiteBalanceMode returns false when the requested
     // preset/manual mode is not advertised (caller keeps previous UI state;
     // the snapshot confirms accepted values). setWhiteBalanceTempTint clamps

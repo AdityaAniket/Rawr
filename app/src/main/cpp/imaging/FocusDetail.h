@@ -41,7 +41,8 @@ struct RawView {
     uint32_t block = 1;
 };
 // rect: x0, y0, x1, y1 of the frame, 0..1. False when the area is too small or empty.
-bool measureFocusDetail(const RawView& raw, const std::array<float, 4>& rect, FocusDetail& out);
+// tiles: false (this fork) measures the whole area only, for many small ones (BlurCheck.h).
+bool measureFocusDetail(const RawView& raw, const std::array<float, 4>& rect, FocusDetail& out, bool tiles = true);
 
 // Between the RAW ingress (which has the frames) and the camera controller (which has their lens positions).
 class FocusGauge {

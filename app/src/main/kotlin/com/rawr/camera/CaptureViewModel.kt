@@ -473,6 +473,16 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             com.rawr.camera.settings.model.TapFocusSettings.holdMs.collect { previewCoordinator.setTapFocusHold(it) }
         }
         viewModelScope.launch {
+            // Rawr 17U fork: the 1x's focus safety net (FocusRescueSettings), in plain PHOTO only: NIGHT, LONG, PANO and INTERVAL take
+            // their frames over time, and a lens on the move would be in them.
+            com.rawr.camera.settings.model.FocusRescueSettings.load(getApplication())
+            kotlinx.coroutines.flow.combine(
+                com.rawr.camera.settings.model.FocusRescueSettings.enabled, com.rawr.camera.night.NightSettings.modeOn,
+                com.rawr.camera.pano.PanoMode.on, com.rawr.camera.burst.BurstDrive.on
+            ) { on, night, pano, drive -> on && !night && !pano && !drive }
+                .distinctUntilChanged().collect { previewCoordinator.setFocusRescue(it) }
+        }
+        viewModelScope.launch {
             // Rawr 17U fork: Settings > Capture > Lens switch.
             com.rawr.camera.settings.model.LensSwitchSettings.load(getApplication())
             com.rawr.camera.settings.model.LensSwitchSettings.mode.collect { previewCoordinator.setLensSwitchMode(it.id) }

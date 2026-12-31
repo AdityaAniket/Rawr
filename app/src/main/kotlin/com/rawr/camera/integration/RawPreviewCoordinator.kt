@@ -67,6 +67,7 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
     /** Frozen into each capture at the shutter, so it is set at once rather than posted. */
     fun setPhotoAspect(num: Int, den: Int) = native.setPhotoAspect(num, den)
     fun setTapFocusHold(holdMs: Int) = native.setTapFocusHold(holdMs)
+    fun setFocusRescue(on: Boolean) = native.setFocusRescue(on)
     fun setDigitalZoom(zoom: Float) = native.setDigitalZoom(zoom)
     fun snapDigitalZoom() = native.snapDigitalZoom()
     /** Rawr 17U fork (Dec 23, audit 10): the zoom per lens (camera/DigitalZoom.h zoomPerLens); native decides. */
