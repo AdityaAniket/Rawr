@@ -114,7 +114,9 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   stabilisation); with **Pinch while recording** (Settings > Display & Control, in testing) the recording follows
   the pinch too, without gyro stabilisation (at 4K60 a few frames can drop when the zoom leaves 1x: 27 of 660 in our
   test). Focus, spot metering and face boxes follow the zoomed picture. No automatic lens change on a
-  pinch (the grip's and the ring's stock-camera zoom do change lens, below).
+  pinch (the grip's and the ring's stock-camera zoom do change lens, below). From Steve's Galaxy build: a zoomed JPEG's
+  EXIF gives the focal length you zoomed to, and **Zoom Detail** (Settings > Photo > Capture > Multiframe, off by default,
+  in testing) takes detail from the whole burst instead of only enlarging.
 - **Padded raw edges** dropped per lens (`image.cropEdges`), for stills and the viewfinder. *(Already in
   Rawr: Ed's #150.)*
 - **1x 50>25:** the main camera's 50 MP photo resampled to 25 MP (5792x4344) before it is stored and merged,
@@ -296,6 +298,10 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   to measure sharpness on the RAW, and the idea of the app moving the lens; from this fork: the search and the hold).
   While recording it moves only when you tap. Settings > Video > **2x and 8.6x in video** picks Digital
   zoom (the default; the focus follows by itself) or ISZ (more detail).
+- **Refocus a blurred picture** (17 Ultra, 1x, in testing; Settings > Display & Control, on by default): when the camera's
+  autofocus leaves the whole picture blurred, Rawr finds the focus itself, as on 2x ISZ, and holds it until you turn the
+  phone; a photo pressed meanwhile waits for it, up to about 4 s (from Steve: the way to measure sharpness on the RAW; from
+  this fork: when to step in, the search and the hold).
 - **Lens filter** (Studio and Minimal; dual gain on every lens after Steve's DG key): a swipe down on the lower
   part of the picture picks which variants the lens buttons hold: ALL, FULLRES or DG for the lens in use, FULLRES ALL
   or DG ALL for every lens, and a key that puts every lens back on Normal. Each lens remembers its own.
@@ -398,6 +404,13 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   and 1600 and Impresa 50, Agfa Optima II 100 and Portrait XPS 160, Kodachrome 25 and 19 black-and-white films in a
   **B&W** tab, with the Multigrade RC and FB papers and 2302 print film (a black-and-white film prints on Multigrade
   RC by itself). Their colour print filtration solved by this fork (native/spektrafilm/tools/flx).
+- **Spectral models:** besides Hanatos 2026, the one in use, **Arctic 2026** (Andrea Volpato, spektrafilm) and **Athanor
+  2027** (Paulo Cunha Martins, Alchemy Color; both tables CC BY-SA 4.0). They decide how the colours of the scene become
+  light on the film; the differences are small, mostly in skies. A **MODEL** key beside PAPER picks one. *From this
+  fork: reading the tables in the film engine, and the key.*
+- **CineStill 800T** (FILM > CINEMA): Vision3 500T without its anti-halation layer, with the red halo around bright
+  lights. The halo's model is LlEeOo-Z's (FilmWeave); the film and a lighter way to draw the halo are from this fork.
+  Slower than the other films (on the 17U, 6.9 s for a 12 MP photo against 4.2 s with 500T); no halo in video.
 - **Hold a card to compare** without changing anything: the viewfinder splits down the middle, the look in
   use on the left and the held card on the right, with a line and both names. Halation cards fill the whole
   viewfinder, and grain cards open a **grain loupe** (the middle of the frame x4, the grain rendered at about

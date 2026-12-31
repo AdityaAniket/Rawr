@@ -310,10 +310,13 @@ look and FILE apply as usual.
 #### FILM
 
 **FILM** turns the film simulation on and opens its panel, in the same place as LOOK's: the kinds of film (PRESETS, NEGATIVE,
-CINEMA, SLIDE, **B&W**), the films of the one picked, then PAPER, FILTER, GRAIN and HALATION, and the exposures (FILM EV,
+CINEMA, SLIDE, **B&W**), the films of the one picked, then PAPER, MODEL, FILTER, GRAIN and HALATION, and the exposures (FILM EV,
 PUSH, PRINT EV). A tap uses a film; **hold** one to see it on half of the picture without changing anything. **ALL PARAMS**
 shows every film value, **RESET** goes back, **LOOKS** opens the looks. In Classic it is a sheet with tabs.
 
+- **MODEL** is the spectral model: how the colours of the scene become light on the film. Hanatos 2026 is the usual one;
+  Arctic 2026 and Athanor 2027 change the colours slightly, mostly in skies.
+- **CineStill 800T** (CINEMA) draws a red halo around bright lights. It is slower than the other films; no halo in video.
 - Besides the Kodak and Fujifilm stocks, there are stocks from Felix Jablonka's **FLX Film Lab**: Konica Centuria
   100 and 1600 and Impresa 50, Agfa Optima II 100 and Portrait XPS 160, Kodachrome 25, and 19 black-and-white films
   in the **B&W** tab (Tri-X, T-Max, Double-X, HP5 Plus, FP4 Plus, Pan F Plus, Delta, Ortho Plus, Acros, Neopan, APX,
