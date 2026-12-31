@@ -55,8 +55,9 @@ class FocusRescue {
         const auto blurred = blurredMs(nowMs);
         return blurred > 0 && !resting(nowMs) && blurred >= (searching ? (pressed ? kPressedSearchingMs : kSearchingMs) : (pressed ? kPressedMs : kBlurredMs));
     }
-    // A photo waits for the look, or for the camera's own search to end.
-    [[nodiscard]] bool pending(int64_t nowMs) const { return blurredMs(nowMs) > 0 && !resting(nowMs); }
+    // A photo waits for the look, or for the camera's own search to end. From the first blurred reading on: the next one, 0.13 s
+    // later, settles it (Dec 31: a photo pressed between the two was taken blurred).
+    [[nodiscard]] bool pending(int64_t nowMs) const { return sinceMs_ >= 0 && !resting(nowMs); }
     void lens(float diopters) { lens_ = diopters; }  // where it stands, each frame
     // [within]: the camera had it right at [at]; as long as the lens stays that close there is nothing to look for.
     void rest(int64_t nowMs, float at = 0.0f, float within = 0.0f) {

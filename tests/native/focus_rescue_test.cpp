@@ -158,8 +158,8 @@ int main() {
     // The lens on its way through a blur: over by itself; the photo leaves those frames out.
     {
         FocusRescue r;
-        CHECK(!r.read(true, true, 0) && r.blurredMs(100) == 0 && !r.pending(100));
-        CHECK(!r.read(true, false, 130));  // one reading is not a blur
+        CHECK(!r.read(true, true, 0) && r.blurredMs(100) == 0 && r.pending(100));
+        CHECK(!r.read(true, false, 130) && !r.pending(140));  // one reading is not a blur
         CHECK(!r.read(true, true, 260) && !r.read(true, true, 390) && r.pending(400));
         CHECK(!r.read(false, false, 520));  // nothing to judge for a moment
         CHECK(r.read(true, false, 650) && !r.pending(650));
