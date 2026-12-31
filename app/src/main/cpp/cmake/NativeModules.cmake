@@ -244,6 +244,7 @@ rawrcam_module(capture
     capture/multiframe/mfsr/MfsrCaptureJob.cpp
     capture/multiframe/mfsr/MergeProcessor.cpp
     capture/multiframe/CpuFlowAligner.cpp
+    capture/multiframe/ZoomDetail.cpp
     capture/multiframe/CpuAlignPolicy.cpp
     capture/multiframe/RzslCaptureWriter.cpp
     capture/multiframe/MultiframeFrameRing.cpp

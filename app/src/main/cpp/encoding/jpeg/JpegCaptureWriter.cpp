@@ -205,6 +205,16 @@ bool encodeParallel(const unsigned char* pixels, std::uint32_t width, std::uint3
                         (unsigned long long)requestId, why.c_str());
     return false;
 }
+
+// From Steve's Galaxy build: the burst's detail for a digitally zoomed photo (JpegCaptureContext::zoomDetail).
+void addZoomDetail(JpegCaptureContext& context, std::vector<unsigned char>& enlarged, std::uint32_t width, std::uint32_t height,
+                   const std::vector<unsigned char>& window, std::uint32_t x, std::uint32_t y, std::uint32_t windowWidth,
+                   std::uint32_t windowHeight) {
+    if (!context.zoomDetail) return;
+    const auto line = context.zoomDetail(enlarged.data(), width, height, window.data(), x, y, windowWidth, windowHeight);
+    context.zoomDetail = {};  // what it holds is not needed any more
+    if (!line.empty() && !context.imageDescription.empty()) context.imageDescription += line;
+}
 }  // namespace
 
 bool JpegCaptureWriter::busy() const noexcept {
@@ -238,6 +248,7 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
     joinWorker();
     const auto* pixels = static_cast<const unsigned char*>(rgba8);
     std::vector<unsigned char> aspectPixels;
+    std::uint32_t originX = 0, originY = 0;  // of the aspect crop, for the zoom detail
     if (context.aspectNum && context.aspectDen) {
         const auto crop = aspectCrop(width, height, context.aspectNum, context.aspectDen);
         if (crop.width != width || crop.height != height) {
@@ -249,6 +260,8 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
             pixels = aspectPixels.data();
             width = crop.width;
             height = crop.height;
+            originX = crop.x;
+            originY = crop.y;
         }
     }
     if (context.digitalZoom > 1.001f) {
@@ -256,7 +269,9 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
         const auto crop = zoomCrop(width, height, context.digitalZoom);
         const auto window = cropPlanes(pixels, width, height, 1, crop);
         aspectPixels = resizePlanes(window.data(), crop.width, crop.height, 1, width, height);
+        addZoomDetail(context, aspectPixels, width, height, window, originX + crop.x, originY + crop.y, crop.width, crop.height);
         pixels = aspectPixels.data();
+        if (gZoomedFocal35.load(std::memory_order_relaxed)) context.focal35Zoom = context.digitalZoom;
         context.digitalZoomRatio = std::array<std::uint32_t, 2>{std::uint32_t(std::lround(context.digitalZoom * 100.0f)), 100u};
         __android_log_print(ANDROID_LOG_INFO, "RawrCamNative", "JPEG_DIGITAL_ZOOM requestId=%llu zoom=%.2f %ux%u of %ux%u",
                             (unsigned long long)requestId, double(context.digitalZoom), crop.width, crop.height, width,
@@ -431,6 +446,7 @@ bool JpegCaptureWriter::startUltraHdr(std::uint64_t requestId, const void* rgba8
         context.fittedGainMap ? context.fittedGainMap->captureColor : mapHasChromaticityPlane;
     const int mapQuality = hasCaptureColor ? 95 : std::clamp(context.ultraHdr.gainmapQuality, 1, 100);
     std::vector<unsigned char> aspectPixels, aspectMap;
+    std::uint32_t originX = 0, originY = 0;  // of the aspect crop, for the zoom detail
     // The crop copies the image (hundreds of MB at 200 MP): an allocation failure must release the writer.
     try {
         if (context.aspectNum && context.aspectDen) {
@@ -448,6 +464,8 @@ bool JpegCaptureWriter::startUltraHdr(std::uint64_t requestId, const void* rgba8
                 pixels = aspectPixels.data();
                 width = crop.width;
                 height = crop.height;
+                originX = crop.x;
+                originY = crop.y;
                 mapPixels = aspectMap.data();
                 mapWidth = mapCrop.width;
                 mapHeight = mapCrop.height;
@@ -461,10 +479,12 @@ bool JpegCaptureWriter::startUltraHdr(std::uint64_t requestId, const void* rgba8
             const auto mapCrop = scaledCrop(crop, width, height, mapWidth, mapHeight);
             const auto window = cropPlanes(pixels, width, height, 1, crop);
             aspectPixels = resizePlanes(window.data(), crop.width, crop.height, 1, width, height);
+            addZoomDetail(context, aspectPixels, width, height, window, originX + crop.x, originY + crop.y, crop.width, crop.height);
             pixels = aspectPixels.data();
             const auto mapWindow = cropPlanes(mapPixels, mapWidth, mapHeight, mapPlanes, mapCrop);
             aspectMap = resizePlanes(mapWindow.data(), mapCrop.width, mapCrop.height, mapPlanes, mapWidth, mapHeight);
             mapPixels = aspectMap.data();
+            if (gZoomedFocal35.load(std::memory_order_relaxed)) context.focal35Zoom = context.digitalZoom;
             context.digitalZoomRatio = std::array<std::uint32_t, 2>{std::uint32_t(std::lround(context.digitalZoom * 100.0f)), 100u};
             __android_log_print(ANDROID_LOG_INFO, "RawrCamNative", "JPEG_DIGITAL_ZOOM requestId=%llu zoom=%.2f %ux%u of %ux%u hdr",
                                 (unsigned long long)requestId, double(context.digitalZoom), crop.width, crop.height, width,

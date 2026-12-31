@@ -203,6 +203,7 @@ internal class CaptureSettingsSync(
             it.experimentalMultiframeEnabled && it.multiframeRextureBracket && it.rawrAe.enabled &&
                 it.activeMultiframeTuning.mergeAlgorithm == MultiframeMergeAlgorithm.Rexture
         }) { previewCoordinator.setRextureBracketEnabled(it) }
+        syncSetting({ it.zoomDetail }) { previewCoordinator.setZoomDetail(it) }
         syncSetting({ it.persistentEngineEnabled }) { previewCoordinator.setPersistentEngineEnabled(it) }
         // The look first, so enabling the engine builds it with the current look (native keeps it while off).
         syncSetting({ it.withLookTrim().effectiveLookForMode().let { l -> l.toControls().toList() to l.lookLutId.orEmpty() } }) { (controls, id) ->

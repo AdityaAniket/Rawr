@@ -666,6 +666,9 @@ set_source_files_properties(renderer/LinearResample.cpp renderer/DngSource.cpp r
 # the test device; -O3 brings it to thumbnail time. Same rationale as above.
 set_source_files_properties(encoding/jpeg/JpegCaptureWriter.cpp PROPERTIES COMPILE_OPTIONS "-O3")
 
+# Rawr 17U fork, from Steve: Zoom detail, seconds of pixel loops per photo. Not -ffast-math: it checks the flow for NaN.
+set_source_files_properties(capture/multiframe/ZoomDetail.cpp PROPERTIES COMPILE_OPTIONS "-O3;-fno-math-errno;-fno-trapping-math")
+
 # A burst journals ~650 MB of byte vectors. At -O0, libc++'s value construction
 # and trivial destruction walk every byte: ~5 seconds on the test device before
 # counting any GPU or disk work. Keep symbols/assertions, but optimize these

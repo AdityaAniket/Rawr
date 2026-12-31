@@ -229,7 +229,8 @@ std::vector<unsigned char> buildExif(const JpegCaptureContext& c, std::uint32_t 
     LensMetadata generatedLens;
     const auto lens = lensMetadataForJpeg(c, generatedLens);
     if (lens.focalLength35mm && *lens.focalLength35mm > 0)
-        exif.push_back({0xA405, 3, 1, shortData(*lens.focalLength35mm)});
+        exif.push_back({0xA405, 3, 1, shortData(static_cast<std::uint16_t>(
+            std::clamp(std::lround(double(*lens.focalLength35mm) * double(std::max(1.0f, c.focal35Zoom))), 1L, 65535L)))});
     if (c.digitalZoomRatio && (*c.digitalZoomRatio)[1] != 0) {
         std::vector<unsigned char> ratio;
         put32(ratio, (*c.digitalZoomRatio)[0]);

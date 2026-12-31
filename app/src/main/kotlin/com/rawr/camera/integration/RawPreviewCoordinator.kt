@@ -49,6 +49,8 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
 
     fun videoStats(): String = native.videoStats(nativeHandle)
     fun nightProbe(): String = if (nativeHandle != 0L) native.nightProbe(nativeHandle) else "{\"valid\":false}"
+    fun setZoomDetail(on: Boolean) = native.setZoomDetail(on)
+    fun setZoomedFocalExif(on: Boolean) = native.setZoomedFocalExif(on)
     fun setNightProbeActive(on: Boolean) {
         if (nativeHandle != 0L) native.setNightProbeActive(nativeHandle, on)
     }

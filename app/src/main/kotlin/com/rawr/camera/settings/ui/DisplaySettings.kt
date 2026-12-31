@@ -198,6 +198,15 @@ internal fun DisplayControlsSettings(state: SettingsUiState, dispatch: SettingsD
                 }
             }
             SettingDivider()
+            androidx.compose.runtime.LaunchedEffect(Unit) { com.rawr.camera.settings.model.FocalExifSettings.load(controlsContext) }
+            val focalExif by com.rawr.camera.settings.model.FocalExifSettings.enabled.collectAsState()
+            SettingsSwitchRow(
+                title = "Zoomed focal length in EXIF",
+                checked = focalExif,
+                supportingText = "A zoomed JPEG's 35 mm equivalent counts the digital zoom, as the zoom ruler does. The DNG keeps the lens's own.",
+                testTag = SettingsTestTags.row("DisplayControls", "zoomed_focal_exif")
+            ) { com.rawr.camera.settings.model.FocalExifSettings.set(it) }
+            SettingDivider()
             val pinchRecording by com.rawr.camera.settings.model.DigitalZoomSettings.whileRecording.collectAsState()
             SettingsSwitchRow(
                 title = "Pinch while recording",

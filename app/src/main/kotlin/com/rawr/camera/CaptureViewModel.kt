@@ -464,6 +464,10 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         viewModelScope.launch {
+            com.rawr.camera.settings.model.FocalExifSettings.load(getApplication())
+            com.rawr.camera.settings.model.FocalExifSettings.enabled.collect { previewCoordinator.setZoomedFocalExif(it) }
+        }
+        viewModelScope.launch {
             // Rawr 17U fork: Settings > Capture > Tap focus holds for (from apos-fandango's X14U, dd8556fa).
             com.rawr.camera.settings.model.TapFocusSettings.load(getApplication())
             com.rawr.camera.settings.model.TapFocusSettings.holdMs.collect { previewCoordinator.setTapFocusHold(it) }

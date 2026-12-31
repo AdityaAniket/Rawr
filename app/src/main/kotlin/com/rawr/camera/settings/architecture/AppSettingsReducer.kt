@@ -19,6 +19,7 @@ internal fun reduceAppSettings(
     }
 
     is SetSaveBaseDng -> state.withValues(state.values.copy(saveBaseDng = action.enabled))
+    is SetZoomDetail -> state.withValues(state.values.copy(zoomDetail = action.enabled))
 
     is SetExperimentalMultiframeEnabled -> {
         state.withValues(state.values.copy(experimentalMultiframeEnabled = action.enabled))

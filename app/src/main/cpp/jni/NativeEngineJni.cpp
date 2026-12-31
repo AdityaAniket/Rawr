@@ -6,8 +6,10 @@
 #include <tonemap/TonemapMath.h>
 #include "camera/DigitalZoom.h"
 #include "camera/logical/LensSwitchMode.h"
+#include "capture/multiframe/ZoomDetail.h"
 #include "encoding/ProcessingParameters.h"
 #include "encoding/SoftwareName.h"
+#include "encoding/jpeg/JpegCaptureWriter.h"
 
 #include <algorithm>
 #include <atomic>
@@ -375,6 +377,15 @@ extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreview
                                                                                                           jobject, jlong h,
                                                                                                           jboolean on) {
     rawrcam::session::setNightProbeActive(handle(h), on == JNI_TRUE);
+}
+// From Steve's Galaxy build: Settings > Multiframe > Zoom Detail, and Display & Control > Zoomed focal length in EXIF.
+extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setZoomDetail(JNIEnv*, jobject,
+                                                                                                    jboolean on) {
+    rawrcam::capture::multiframe::gZoomDetailEnabled.store(on == JNI_TRUE, std::memory_order_relaxed);
+}
+extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_setZoomedFocalExif(JNIEnv*, jobject,
+                                                                                                         jboolean on) {
+    rawrcam::encoding::jpeg::gZoomedFocal35.store(on == JNI_TRUE, std::memory_order_relaxed);
 }
 extern "C" JNIEXPORT jstring JNICALL Java_com_rawr_camera_integration_NativePreviewEngine_nightProbe(JNIEnv* env,
                                                                                                      jobject, jlong h) {

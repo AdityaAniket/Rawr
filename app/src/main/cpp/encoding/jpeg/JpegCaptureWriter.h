@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -23,6 +24,9 @@ struct JpegWriteCompletion {
     double fsyncMs = 0.0;
     std::uint64_t fileBytes = 0;
 };
+
+// From Steve's Galaxy build, Settings > Display & Control > Zoomed focal length in EXIF.
+inline std::atomic<bool> gZoomedFocal35{true};
 
 // Asynchronous libjpeg-turbo writer for already-tonemapped RGBA8 pixels.
 // Pixel memory remains caller-owned and must remain stable until completion.

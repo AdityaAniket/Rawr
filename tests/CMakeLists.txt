@@ -92,6 +92,8 @@ rawr_test(rawr_auto_exposure_test
 # Rawr 17U fork: the video stabiliser's engine and solver (mikebilly's PR #18), and Level horizon in every hold.
 rawr_test(stabilizer_test
   "${RAWR_ROOT}/tests/native/stabilizer_test.cpp")
+rawr_test(zoom_detail_test
+  "${RAWR_ROOT}/tests/native/zoom_detail_test.cpp" "${APP}/capture/multiframe/ZoomDetail.cpp")
 rawr_test(scene_meter_color_test
   "${RAWR_ROOT}/tests/native/scene_meter_color_test.cpp")
 rawr_test(camera_focus_controls_test

@@ -47,6 +47,15 @@ internal fun MultiframeSettings(state: SettingsUiState, dispatch: SettingsDispat
                 checked = state.values.saveBaseDng,
                 enabled = enabled && state.values.dngEnabled
             ) { dispatch.invoke(SetSaveBaseDng(it)) }
+            SettingDivider()
+            SettingsSwitchRow(
+                title = "Zoom Detail",
+                supportingText = "JPEG only. From 1.2x digital zoom, adds fine detail the burst's frames saw between the pixels, " +
+                    "instead of only enlarging. Needs 3 frames or more; takes a little longer. Not used with Rexolution or Quad Merge.",
+                checked = state.values.zoomDetail,
+                enabled = enabled,
+                testTag = SettingsTestTags.row("Multiframe", "zoom_detail")
+            ) { dispatch.invoke(SetZoomDetail(it)) }
         }
         SettingsGroup(
             title = "Merge Algorithm",

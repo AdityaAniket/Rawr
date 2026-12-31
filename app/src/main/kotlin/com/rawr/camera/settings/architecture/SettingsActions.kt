@@ -132,6 +132,7 @@ data class SetPipelineDiagnosticsEnabled(val enabled: Boolean) : SettingsApplica
 data class SetExperimentalZeroCopyEnabled(val enabled: Boolean) : SettingsApplicationAction
 
 data class SetSaveBaseDng(val enabled: Boolean) : SettingsApplicationAction
+data class SetZoomDetail(val enabled: Boolean) : SettingsApplicationAction
 
 data class SetExperimentalMultiframeEnabled(val enabled: Boolean) : SettingsApplicationAction
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -58,6 +59,14 @@ struct JpegCaptureContext {
     // Rawr 17U fork: digital zoom at the shutter (camera/DigitalZoom.h); 1 = none. Cropped after the aspect, then
     // scaled back to the size the aspect left.
     float digitalZoom = 1.0f;
+    float focal35Zoom = 1.0f;  // From Steve's Galaxy build: the digital zoom the EXIF 35 mm equivalent counts (set by the writer)
+    // From Steve's Galaxy build: called with the enlarged picture (RGBA8, width x height), the picture it was enlarged from (one pixel
+    // per pixel of the window) and that window in the pixels handed to the writer; may add detail in place
+    // (capture/multiframe/ZoomDetail.h). Returns a line for the description, empty = none. Not journaled: it reads a live
+    // burst.
+    std::function<std::string(unsigned char* enlarged, std::uint32_t width, std::uint32_t height, const unsigned char* window,
+                              std::uint32_t x, std::uint32_t y, std::uint32_t windowWidth, std::uint32_t windowHeight)>
+        zoomDetail;
     ChromaSubsampling subsampling = ChromaSubsampling::Yuv420;
     // Requested by the app; the capture job resolves it (film/log renders stay sRGB) before rendering.
     OutputGamut outputGamut = OutputGamut::SRgb;

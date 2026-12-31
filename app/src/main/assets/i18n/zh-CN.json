@@ -2931,5 +2931,9 @@
  "SATURATION": "饱和度",
  "SHLD START": "肩部起点",
  "TOE START": "趾部起点",
- "WHITE OUT": "目标白"
+ "WHITE OUT": "目标白",
+ "Zoom Detail": "变焦细节",
+ "JPEG only. From 1.2x digital zoom, adds fine detail the burst's frames saw between the pixels, instead of only enlarging. Needs 3 frames or more; takes a little longer. Not used with Rexolution or Quad Merge.": "仅限 JPEG。数字变焦 1.2x 起，加入连拍各帧在像素之间捕捉到的精细细节，而不只是放大。需要至少 3 帧；耗时略长。不与 Rexolution 或 Quad 合成同时使用。",
+ "Zoomed focal length in EXIF": "EXIF 中使用变焦后的焦距",
+ "A zoomed JPEG's 35 mm equivalent counts the digital zoom, as the zoom ruler does. The DNG keeps the lens's own.": "变焦 JPEG 的 35 mm 等效焦距会计入数字变焦，与变焦标尺一致。DNG 保留镜头自身的焦距。"
 }

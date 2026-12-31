@@ -23,6 +23,7 @@
 #include <utility>
 
 #include <rawr/astro_stack/AstroStack.h>
+#include <rawr/raw_align_cpu/RextureCpuAligner.h>
 
 #include <sys/system_properties.h>
 
@@ -40,6 +41,7 @@
 #include "capture/multiframe/RexolutionMemoryPlan.h"
 #include "capture/multiframe/RzslCaptureWriter.h"
 #include "capture/multiframe/StripMerge.h"
+#include "capture/multiframe/ZoomDetail.h"
 #include "capture/multiframe/mfsr/MergeProcessor.h"
 #include "capture/persistence/CaptureJob.h"
 #include "tonemap/ColorRenderProfile.h"
@@ -742,6 +744,100 @@ void MfsrCaptureJob::runStages(Published& published) {
     const auto chromaNoiseCeiling = [&](float scale) {
         const float ceiling = raw_denoise::kMergedNoiseCeilingFactor * mergedNoiseSlope() * scale;
         return std::isfinite(ceiling) && ceiling > 0.0f ? ceiling : 0.0f;
+    };
+    // Zoom detail, from Steve's Galaxy build (ZoomDetail.h): hands the JPEG writer what it needs to put the burst's own detail into a
+    // digitally zoomed photo. The writer calls it once, on this thread, with the area it enlarged.
+    const auto addZoomDetail = [&](rawrcam::encoding::jpeg::JpegCaptureContext& output, const RenderedStillContext& render,
+                                   std::uint32_t renderWidth, std::uint32_t renderHeight) {
+        if (!(output.digitalZoom >= kZoomDetailMinZoom) || !gZoomDetailEnabled.load(std::memory_order_relaxed)) return;
+        const char* skip = nullptr;
+        ZoomDetail::Input in{};
+        const auto& reference = job->referenceMetadata;
+        if (quadMerge || !job->readJournalFrame || !mergeResult || job->metadata.size() != job->frames.size() ||
+            job->referenceIndex >= job->frames.size())
+            skip = "no frames to read";
+        else if (renderWidth != ctx.rawWidth || renderHeight != ctx.rawHeight || render.distortionCorrectionEnabled ||
+                 render.lensMirror != 0u)
+            skip = "the picture is not on the sensor's grid";
+        if (!skip) {
+            const double base = linearExposure(job->metadata[job->referenceIndex]);
+            const auto add = [&](std::size_t i) {
+                const auto& m = job->metadata[i];
+                const double e = linearExposure(m);
+                if (!(base > 0.0 && e >= base * 0.75 && e <= base * 1.33) ||
+                    m.effectiveWhiteLevel != reference.effectiveWhiteLevel ||
+                    m.blackLevelPhysicalRggb != reference.blackLevelPhysicalRggb)
+                    return;
+                in.frames.push_back(i);
+                in.gain.push_back(float(base / e));
+            };
+            add(job->referenceIndex);
+            // The nearest in time first: the least has moved.
+            for (std::size_t d = 1; d < job->frames.size(); ++d) {
+                if (job->referenceIndex >= d) add(job->referenceIndex - d);
+                if (job->referenceIndex + d < job->frames.size()) add(job->referenceIndex + d);
+            }
+            if (in.frames.size() < kZoomDetailMinFrames || in.frames.front() != job->referenceIndex)
+                skip = "fewer than three matching frames";
+        }
+        if (skip) {
+            LOGI("ZOOM_DETAIL requestId=%llu zoom=%.2f skipped: %s", static_cast<unsigned long long>(requestId),
+                 double(output.digitalZoom), skip);
+            return;
+        }
+        in.width = int(ctx.rawWidth);
+        in.height = int(ctx.rawHeight);
+        in.cfa = ctx.cfa;
+        in.black = rawrcam::geometry::reorderRggbByCode(reference.blackLevelPhysicalRggb, ctx.cfa);
+        in.white = reference.effectiveWhiteLevel;
+        in.noiseSlope = 1.8e-4f;  // the merge's own default, when the burst gave no fit
+        in.noiseOffset = 3.2e-6f;
+        if (mergeResult->noiseEstimated) {
+            const auto& n = mergeResult->estimatedNoise;
+            in.noiseSlope = 0.5f * (n.slopeBySite[1] + n.slopeBySite[2]);
+            in.noiseOffset = 0.5f * (n.offsetBySite[1] + n.offsetBySite[2]);
+        }
+        // Two cores stay free for the viewfinder.
+        in.threads = std::clamp(int(std::thread::hardware_concurrency()) - 2, 2, 6);
+        in.read = job->readJournalFrame;
+        in.makeAligner = [black = in.black, white = in.white, slope = in.noiseSlope, offset = in.noiseOffset,
+                          threads = in.threads](int width, int height) -> std::unique_ptr<ZoomDetail::Aligner> {
+            struct Cpu final : ZoomDetail::Aligner {
+                Cpu(int w, int h, const std::array<float, 4>& b, float wh, float s, float o, int t)
+                    : aligner(w, h, b.data(), wh, t), slope(s), offset(o) {}
+                void reference(const std::uint16_t* raw) override {
+                    aligner.setReference(raw);
+                    aligner.setNoise(slope, offset);
+                }
+                bool align(const std::uint16_t* raw, std::vector<float>& flow, int& gridW, int& gridH) override {
+                    aligner.prepare(raw);
+                    aligner.align(flow, gridW, gridH);
+                    return true;
+                }
+                rawr::raw_align_cpu::RextureCpuAligner aligner;
+                float slope, offset;
+            };
+            return std::make_unique<Cpu>(width, height, black, white, slope, offset, threads);
+        };
+        // The writer sees the picture without the padded raw edges.
+        std::uint32_t left = 0, top = 0;
+        if (reference.cameraContext) {
+            left = reference.cameraContext->cropLeft;
+            top = reference.cameraContext->cropTop;
+        }
+        output.zoomDetail = [in = std::move(in), left, top, requestId, zoom = output.digitalZoom, awaitDurable = work->awaitDurable](
+                                unsigned char* enlarged, std::uint32_t width, std::uint32_t height, const unsigned char* window,
+                                std::uint32_t x, std::uint32_t y, std::uint32_t w, std::uint32_t h) -> std::string {
+            if (awaitDurable) awaitDurable();  // the frames are read back from the journal
+            const auto r = ZoomDetail(in).apply(enlarged, int(width), int(height), window,
+                                                {int(left + x), int(top + y), int(w), int(h)});
+            LOGI("ZOOM_DETAIL requestId=%llu zoom=%.2f applied=%d frames=%zu contrast=%.2f agreement=%.2f change=%.4f "
+                 "noise=%g/%g ms=%.0f %s",
+                 static_cast<unsigned long long>(requestId), double(zoom), r.applied ? 1 : 0, r.frames, double(r.slope),
+                 double(r.agreement), double(r.meanChange), double(in.noiseSlope), double(in.noiseOffset), r.ms, r.note.c_str());
+            if (!r.applied) return {};
+            return "\nZoom detail: " + std::to_string(r.frames) + " frames, " + std::to_string(int(std::lround(r.ms))) + " ms\n";
+        };
     };
     std::optional<rawr::raw_multiframe_output::PackedRaw16> stitched;
     // Strip merge JPEG: the stitched CFA in the merged DNG's widened 16-bit codes, developed and written like a single
@@ -1927,6 +2023,7 @@ void MfsrCaptureJob::runStages(Published& published) {
                     auto jpegContext = std::move(mergedJpeg);
                     jpegContext.output.appliedLensShadingCorrection = jpegContext.develop.lensShadingCorrectionEnabled;
                     jpegContext.output.appliedFccSteps = jpegContext.develop.fccSteps;
+                    addZoomDetail(jpegContext.output, renderedContext, renderedDone->width, renderedDone->height);
                     const bool mfUltraHdr = jpegContext.output.ultraHdr.enabled && rendered.gainmapPixelData() &&
                                             rendered.gainmapPixelBytes() > 0;
                     bool mfWriterAccepted = false;

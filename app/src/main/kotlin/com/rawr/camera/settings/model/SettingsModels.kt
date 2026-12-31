@@ -984,6 +984,8 @@ data class SettingsValues(
     val multiframeRextureGrain: MultiframeRextureGrain = MultiframeRextureGrain.Full,
     /** Rexolution: Rexture's merge refined to 24 MP (JPEG and merged DNG) on 12.5 MP lenses; high-resolution lenses are unaffected. */
     val multiframeRexolution: Boolean = false,
+    /** From Steve's Galaxy build: digitally zoomed Multiframe photos get detail from the burst's own frames (ZoomDetail.h). */
+    val zoomDetail: Boolean = true,
     val multiframeRextureBracket: Boolean = false,
     // Rexture on a quad Photo CFA lens: merge the quad frames as they are instead of remosaicing each to Bayer first.
     val multiframeQuadMerge: Boolean = false,
