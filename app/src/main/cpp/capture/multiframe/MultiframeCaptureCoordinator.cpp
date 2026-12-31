@@ -146,10 +146,13 @@ void MultiframeCaptureCoordinator::initializeZslIfNeeded() noexcept {
             // The ladder capture pins its frames next to a full normal burst.
             const std::size_t ringFrames = multiframeRingFrames(config_.rawWidth, config_.rawHeight) +
                                            (rextureBracketEnabled_ ? kLadderRingSlots : 0u);
-            // `adb shell setprop debug.rawr.cpu_ring 0` keeps the frames GPU-only, for comparison.
+            // Rawr 17U fork (Dec 30): off unless `adb shell setprop debug.rawr.cpu_ring 1` (Ed's #263 has it on, 0 = off).
+            // On the 17U, 25 frames, ten photos each way: finished 1.61 s with it, 1.65 s without. The frames are read
+            // faster (0.26 against 0.57 s) but the backup is not done sooner (1.05 against 0.93 s), and the viewfinder's
+            // copy takes about 2 ms more GPU a frame.
             char cpuRing[PROP_VALUE_MAX] = {};
             rawr::zsl_ring::StoreShader store;
-            if (__system_property_get("debug.rawr.cpu_ring", cpuRing) <= 0 || cpuRing[0] != '0')
+            if (__system_property_get("debug.rawr.cpu_ring", cpuRing) > 0 && cpuRing[0] == '1')
                 store = {reinterpret_cast<const std::uint32_t*>(zsl_ring_store_spv), zsl_ring_store_spv_size};
             multiframeFrameRing_ = std::make_unique<rawrcam::capture::multiframe::MultiframeFrameRing>(
                 vulkanContext_.physicalDevice(), vulkanContext_.device(), config_.rawWidth, config_.rawHeight,
