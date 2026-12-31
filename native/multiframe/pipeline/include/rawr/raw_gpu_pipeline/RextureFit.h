@@ -18,6 +18,7 @@ struct PushConstants {  // as rx_fit.comp declares it
     float grainLo, grainHi;      // op 2: step energy over its modelled noise energy where the gain leaves the floor / reaches 1
     std::int32_t quad;           // op 1: 1 for a quad burst (the step is gated by how evenly the companions' greens cover each
                                  // 4 x 4 quad cell)
+    std::int32_t keep;           // op 2: 1 = also leave what it adds in rx_fit_acc2, for Rexolution
 };
 static_assert(sizeof(PushConstants) <= 128);
 // op 0: base green plane, 1: fitted green, 2: its detail added to the output

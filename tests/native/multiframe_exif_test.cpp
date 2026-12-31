@@ -104,6 +104,11 @@ int main() {
           "Kernel stats:", "Robustness:", "Accumulation:", "Finalize:"}) {
         assert(contains(timings, label));
     }
+    assert(!contains(timings, "Rexolution"));  // only when it ran, and then in the total
+    auto refined = stages;
+    refined.superResMs = 700.0;
+    const std::string timingsRefined = formatMultiframeTimings(refined, MultiframeBaseFrameMode::Sharpest);
+    assert(contains(timingsRefined, "Multiframe: 3820.3 ms") && contains(timingsRefined, "Rexolution: 700.0 ms"));
     const std::string timingsMiddle = formatMultiframeTimings(stages, MultiframeBaseFrameMode::Middle);
     assert(contains(timingsMiddle, "skipped (middle)"));
     // Rexture: press-time scoring is reported (not "skipped"), and the merge wall time is split from its GPU stages.

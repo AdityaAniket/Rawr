@@ -53,7 +53,7 @@ std::string jString(JNIEnv* env, jstring value) {
 }
 bool multiframeChromaDenoise(JNIEnv* env, jfloatArray values) {
     const jsize count = values ? env->GetArrayLength(values) : 0;
-    if (count != 23 && count != 25 && count != 26 && count != 28 && count != 29 && count != 30 && count != 32 && count != 33) return false;
+    if (count != 23 && count != 25 && count != 26 && count != 28 && count != 29 && count != 30 && count != 32 && count != 33 && count != 34) return false;
     jfloat flag = 0.0f;
     env->GetFloatArrayRegion(values, 22, 1, &flag);
     return flag > 0.5f;
@@ -67,9 +67,10 @@ rawrcam::capture::multiframe::MultiframeTuning multiframeTuning(JNIEnv* env, jfl
     // algorithm, HDR+ strength, (optionally) HDR+ tile size and (optionally)
     // the bracket EV (headroom limit), long-frame count and (optionally) the
     // long-frame EV, then (optionally) the Rexture detail-restoration flag (index 29), the HDR+ Bracketed under frames
-    // (30-31) and the CPU-alignment mode (index 32, Ed's #183; his index 30).
+    // (30-31) and the CPU-alignment mode (index 32, Ed's #183; his index 30),
+    // and Rexolution (index 33, Ed's #269; his index 31).
     // A length not listed here falls back to every default, so each appended value needs its own entry.
-    if (count != 22 && count != 23 && count != 25 && count != 26 && count != 28 && count != 29 && count != 30 && count != 32 && count != 33)
+    if (count != 22 && count != 23 && count != 25 && count != 26 && count != 28 && count != 29 && count != 30 && count != 32 && count != 33 && count != 34)
         return out;
     std::array<jfloat, 22> v{};
     env->GetFloatArrayRegion(values, 0, 22, v.data());
@@ -149,6 +150,12 @@ rawrcam::capture::multiframe::MultiframeTuning multiframeTuning(JNIEnv* env, jfl
         env->GetFloatArrayRegion(values, 32, 1, &mode);
         if (!(mode == 0.0f || mode == 1.0f || mode == 2.0f)) return {};
         out.cpuAlignMode = static_cast<std::uint32_t>(mode);
+    }
+    if (count >= 34) {
+        jfloat superRes = 0.0f;
+        env->GetFloatArrayRegion(values, 33, 1, &superRes);
+        if (!(superRes == 0.0f || superRes == 1.0f)) return {};
+        out.superRes = static_cast<std::uint32_t>(superRes);
     }
     return out;
 }

@@ -537,8 +537,9 @@ void MultiframeOutputAdapter::prepare(VkImageView mergedView, std::uint32_t lscW
     // RAW (1A sensor OR); a null view disables the sensor term in-shader,
     // so legacy callers keep derived-only behavior bit-for-bit.
     const bool useSensorClip =
-        sensorClip.refRawView != VK_NULL_HANDLE && sensorClip.refWidth == width_ &&
-        sensorClip.refHeight == height_ && sensorClip.refWidth >= 2 && sensorClip.refHeight >= 2 &&
+        sensorClip.refRawView != VK_NULL_HANDLE &&
+        (!packedCfa || (sensorClip.refWidth == width_ && sensorClip.refHeight == height_)) &&
+        sensorClip.refWidth >= 2 && sensorClip.refHeight >= 2 &&
         sensorClip.cfa <= 3u && std::isfinite(sensorClip.whiteLevel) && std::isfinite(sensorClip.clipThreshold);
     VkDescriptorImageInfo images[6] = {{VK_NULL_HANDLE, mergedView, VK_IMAGE_LAYOUT_GENERAL},
                                        {VK_NULL_HANDLE, rgbView_, VK_IMAGE_LAYOUT_GENERAL},

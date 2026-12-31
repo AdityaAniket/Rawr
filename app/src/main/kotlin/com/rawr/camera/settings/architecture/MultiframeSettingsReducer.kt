@@ -15,6 +15,9 @@ internal fun reduceMultiframeSettings(
     is SetMultiframeRextureGrain -> {
         state.withValues(state.values.copy(multiframeRextureGrain = action.value))
     }
+    is SetMultiframeRexolution -> {
+        state.withValues(state.values.copy(multiframeRexolution = action.enabled))
+    }
     is SetMultiframeRextureBracket -> {
         state.withValues(state.values.copy(multiframeRextureBracket = action.enabled))
     }

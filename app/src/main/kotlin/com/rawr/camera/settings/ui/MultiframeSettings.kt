@@ -116,6 +116,15 @@ internal fun MultiframeSettings(state: SettingsUiState, dispatch: SettingsDispat
                 ) { dispatch.invoke(SetMultiframeRextureGrain(it)) }
                 SettingDivider()
                 SettingsSwitchRow(
+                    title = "Rexolution",
+                    checked = state.values.multiframeRexolution,
+                    supportingText = "Super resolution: upscales the photo with real detail from the whole burst. " +
+                        "Not used on high-resolution lenses or with Quad Merge.",
+                    enabled = enabled,
+                    testTag = SettingsTestTags.row("Multiframe", "rexolution")
+                ) { dispatch.invoke(SetMultiframeRexolution(it)) }
+                SettingDivider()
+                SettingsSwitchRow(
                     title = "Bracket",
                     checked = state.values.multiframeRextureBracket,
                     supportingText = "Experimental. Takes nine shorter and longer exposures after the shutter: " +

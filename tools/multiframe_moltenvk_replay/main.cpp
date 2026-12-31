@@ -480,6 +480,8 @@ struct TuneOpts {
     bool hotPixelInPlace = false;       // --hot-pixel-in-place: repair the frames themselves (the app's journal-backed bursts)
     bool rextureDetailRestore = false;  // --rexture-detail-restore 0|1|2 (the app's Rexturation, off by default; 2 = step at full strength)
     bool rextureFullDetailStep = false;
+    double rexolutionZoom = 0.0, rexolutionMp = 12.5;  // --rexolution-zoom Z / --rexolution-mp M: the middle 1/Z of the frame at about M megapixels
+    bool rexolution = false;            // --rexolution (the app's 24 MP refinement; also writes <name>.rexolution.rgba16f)
     bool rextureMovingRestore = true;   // --rexture-moving 0|1 (moving-texture restore, on by default)
     bool rextureShadowWeighting = false;
     bool rextureLadder = false;  // merge a ladder dump's short frames after its normal frames
@@ -1285,6 +1287,14 @@ int replay(const std::string& path, const std::filesystem::path& outputDir, cons
         });
     }
     coordinator.setRextureDetailRestore(tune.rextureDetailRestore);
+    std::optional<rawr::raw_gpu_pipeline::RextureSuperRes::Grid> rexolutionGrid;
+    if (tune.rexolutionZoom > 0.0) {
+        rexolutionGrid = rawr::raw_gpu_pipeline::RextureSuperRes::zoomed(bundle.frames.front().width, bundle.frames.front().height, tune.rexolutionZoom,
+                                                 std::uint64_t(tune.rexolutionMp * 1e6));
+        std::cerr << "rexolution part " << rexolutionGrid->width << 'x' << rexolutionGrid->height << " at " << rexolutionGrid->x << ','
+                  << rexolutionGrid->y << " scale " << rexolutionGrid->scale << '\n';
+    }
+    coordinator.setRextureSuperRes(tune.rexolution, rexolutionGrid);
     coordinator.setHotPixelRemoval({tune.hotPixelRemoval, {}, !tune.hotPixelInPlace});
     coordinator.setRextureFullDetailStep(tune.rextureFullDetailStep);
     coordinator.setRextureMovingRestore(tune.rextureMovingRestore);
@@ -1556,6 +1566,32 @@ int replay(const std::string& path, const std::filesystem::path& outputDir, cons
         linear.write(static_cast<const char*>(output), static_cast<std::streamsize>(outputBytes));
         if (!linear) throw std::runtime_error("cannot write " + linearPath.string());
     }
+    if (tune.rexolution) {
+        if (!result.superResView) throw std::runtime_error("rexolution: " + (result.superResError.empty() ? "not run for this burst" : result.superResError));
+        const auto extent = result.superResExtent;
+        std::cerr << "rexolution " << extent.width << 'x' << extent.height << " gpu_ms=" << result.timings.superResMs
+                  << " wall_ms=" << result.timings.superResWallMs << '\n';
+        const VkDeviceSize bytes = VkDeviceSize(extent.width) * extent.height * 8u;
+        auto fine = vktest::mkBuf(context.pd, context.dev, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        commands.submit(context.q, [&](VkCommandBuffer command) {
+            VkBufferImageCopy copy{};
+            copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            copy.imageExtent = {extent.width, extent.height, 1};
+            vkCmdCopyImageToBuffer(command, result.superResImage, VK_IMAGE_LAYOUT_GENERAL, fine.b, 1, &copy);
+        });
+        void* mapped = nullptr;
+        vktest::ck(vkMapMemory(context.dev, fine.m, 0, bytes, 0, &mapped), "map rexolution");
+        const auto finePath = outputDir / (std::filesystem::path(path).stem().string() +
+            (tune.suffix.empty() ? "" : "." + tune.suffix) + ".rexolution.rgba16f");
+        std::ofstream file(finePath, std::ios::binary | std::ios::trunc);
+        file.write(static_cast<const char*>(mapped), static_cast<std::streamsize>(bytes));
+        if (!file) throw std::runtime_error("cannot write " + finePath.string());
+        vkUnmapMemory(context.dev, fine.m);
+        vkDestroyBuffer(context.dev, fine.b, nullptr);
+        vkFreeMemory(context.dev, fine.m, nullptr);
+        coordinator.releaseSuperRes();
+    }
     if (isSynthetic && path != "synthetic:dark") {  // synthetic:dark's truth is the constant synthetic::kDarkRgb
         const auto truthPath = outputDir / (std::filesystem::path(path).stem().string() +
             "." + tune.suffix + ".truth.rgb32f");
@@ -1684,7 +1720,7 @@ int main(int argc, char** argv) {
         " --output-dir DIR"
         " [--dump-linear] [--native-rgb 0|1] [--dump-cfa] [--repeat N] [--noise-source recorded|camera2|legacy|calibrated|burst]"
         " [--cal-profile FILE]"
-         " [--max-frames I] [--rexture-detail-restore 0|1|2] [--rexture-moving 0|1] [--suffix STR] [--dump-base] [--dump-all-singles] [--dump-raw16] [--export-dng DIR] [--export-merged-dng FILE] [--merge rexture|hdrplus-freq] [--rexture-strip-rows N] [--hdrplus-strength F] [--hdrplus-tile 16|32] [--hdrplus-search 32|64|128] [--hdrplus-faithful] [--affine-deadzone F] [--affine-softness F] [--affine-isotropic] [--fallback-chroma GAIN] [--fallback-luma GAIN] [--fallback-max-sigma PX] [--no-hot-pixels] [--hot-pixel-list FILE] [--hot-pixel-removal] [--hot-pixel-in-place]"
+         " [--max-frames I] [--rexture-detail-restore 0|1|2] [--rexolution [--rexolution-zoom Z] [--rexolution-mp M]] [--rexture-moving 0|1] [--suffix STR] [--dump-base] [--dump-all-singles] [--dump-raw16] [--export-dng DIR] [--export-merged-dng FILE] [--merge rexture|hdrplus-freq] [--rexture-strip-rows N] [--hdrplus-strength F] [--hdrplus-tile 16|32] [--hdrplus-search 32|64|128] [--hdrplus-faithful] [--affine-deadzone F] [--affine-softness F] [--affine-isotropic] [--fallback-chroma GAIN] [--fallback-luma GAIN] [--fallback-max-sigma PX] [--no-hot-pixels] [--hot-pixel-list FILE] [--hot-pixel-removal] [--hot-pixel-in-place]"
          " [--rexture-ladder] [--ladder-flow DIR] [--rexture-shadow-weighting] [--reference recorded|middle|sharpest|darkest] INPUT [INPUT2 ...]\n"
          "  --rexture-shadow-weighting: treat brighter companions at the same ISO as shadow frames; select a normal base.\n"
          "  INPUT: FILE.rzsl | DNG_DIR or dng:DNG_DIR (every *.dng, name-sorted, is one burst)"
@@ -1723,6 +1759,9 @@ int main(int argc, char** argv) {
                 tune.rextureDetailRestore = v != 0;
                 tune.rextureFullDetailStep = v == 2;
             }
+            else if (a == "--rexolution") tune.rexolution = true;
+            else if (a == "--rexolution-zoom") tune.rexolutionZoom = std::stod(need(a.c_str()));
+            else if (a == "--rexolution-mp") tune.rexolutionMp = std::stod(need(a.c_str()));
             else if (a == "--rexture-moving") tune.rextureMovingRestore = std::stoi(need(a.c_str())) != 0;
             else if (a == "--rexture-shadow-weighting") tune.rextureShadowWeighting = true;
             else if (a == "--rexture-ladder") tune.rextureLadder = true;

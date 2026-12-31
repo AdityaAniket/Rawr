@@ -116,6 +116,68 @@ HalfStats halfStats(const std::vector<float>& rgba, int half) {
     return {s[0] * kWbR / s[1], s[2] * kWbB / s[1], std::hypot(sd(bu), sd(bv))};
 }
 
+// A merge on an 18/13 finer grid takes the reference frame's clip state from the 3 x 3 sensor cells around, where its own
+// value is nearly clipped (green here: not, so it stays out although the sensor says so).
+int finerGridClip(const vktest::Ctx& c) {
+    constexpr uint32_t rw = 130, rh = 104, w = 180, h = 144;
+    const auto usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    vktest::Img merged = vktest::mkImg(c.pd, c.dev, w, h, VK_FORMAT_R16G16B16A16_SFLOAT, usage);
+    vktest::Img raw = vktest::mkImg(c.pd, c.dev, rw, rh, VK_FORMAT_R16_UINT, usage);
+    vktest::Buf buf = vktest::mkBuf(c.pd, c.dev, VkDeviceSize(rw) * rh * 2u,
+                                    VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    void* mapped = nullptr;
+    vktest::ck(vkMapMemory(c.dev, buf.m, 0, VK_WHOLE_SIZE, 0, &mapped), "map");
+    auto* px = static_cast<uint16_t*>(mapped);
+    const auto clipped = [](uint32_t cx, uint32_t cy) { return cx >= 20 && cx < 31 && cy >= 11 && cy < 30; };
+    for (uint32_t y = 0; y < rh; ++y)   // RGGB; red and green clip
+        for (uint32_t x = 0; x < rw; ++x) px[y * rw + x] = !((x & 1u) && (y & 1u)) && clipped(x / 2, y / 2) ? 1023 : 400;
+    VkBufferImageCopy region{};
+    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.imageExtent = {rw, rh, 1};
+    submit(c, [&](VkCommandBuffer cmd) {
+        for (VkImage i : {merged.i, raw.i})
+            barrier(cmd, i, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
+        const VkClearColorValue grey{{0.98f, 0.4f, 0.98f, 1.0f}};
+        const VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdClearColorImage(cmd, merged.i, VK_IMAGE_LAYOUT_GENERAL, &grey, 1, &all);
+        vkCmdCopyBufferToImage(cmd, buf.b, raw.i, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+    });
+    rawr::raw_multiframe_output::MultiframeOutputAdapter adapter;
+    adapter.initialize(c.pd, c.dev, c.qf,
+                       [&](const VkSubmitInfo& info, VkFence fence) {
+                           vktest::ck(vkQueueSubmit(c.q, 1, &info, fence), "adapter submit");
+                       },
+                       w, h);
+    rawr::raw_multiframe_output::SensorClipParams sensor{};
+    sensor.refRawView = raw.v;
+    sensor.refWidth = rw;
+    sensor.refHeight = rh;
+    sensor.blackByPhase = {64.0f, 64.0f, 64.0f, 64.0f};
+    sensor.whiteLevel = 1023.0f;
+    adapter.prepareRgb(merged.v, 0, 0, {}, sensor, {});
+    region.imageExtent = {w / 2, h / 2, 1};
+    submit(c, [&](VkCommandBuffer cmd) {
+        barrier(cmd, adapter.clipImage(), VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_WRITE_BIT,
+                VK_ACCESS_TRANSFER_READ_BIT);
+        vkCmdCopyImageToBuffer(cmd, adapter.clipImage(), VK_IMAGE_LAYOUT_GENERAL, buf.b, 1, &region);
+    });
+    int wrong = adapter.sensorClipOrApplied() ? 0 : 1;
+    for (uint32_t y = 0; y < h / 2; ++y)
+        for (uint32_t x = 0; x < w / 2; ++x) {
+            const auto cell = [](uint32_t v) { return uint32_t((v + 0.5) * 13.0 / 18.0); };
+            bool near = false;
+            for (int k = 0; k < 9; ++k) near = near || clipped(cell(x) + uint32_t(k % 3) - 1u, cell(y) + uint32_t(k / 3) - 1u);
+            if (px[y * (w / 2) + x] != (near ? 1u : 0u)) ++wrong;
+        }
+    std::printf("finer grid clip state: %d wrong cells  %s\n", wrong, wrong ? "MISPLACED" : "ok");
+    vkUnmapMemory(c.dev, buf.m);
+    vktest::delBuf(c.dev, buf);
+    vktest::delImg(c.dev, merged);
+    vktest::delImg(c.dev, raw);
+    return wrong ? 1 : 0;
+}
+
 }  // namespace
 
 int main() {
@@ -201,6 +263,7 @@ int main() {
                         b.blotch / a.blotch, ok ? "ok" : "BLOTCHIER");
             if (!ok) ++failures;
         }
+        failures += finerGridClip(c);
         vkUnmapMemory(c.dev, stage.m);
         vktest::delBuf(c.dev, stage);
         vktest::delImg(c.dev, in);

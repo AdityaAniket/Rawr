@@ -220,6 +220,7 @@ std::string formatMultiframeTimings(const MultiframeStageTimings& stages, Multif
         << "  - Robustness: " << ms1(stages.robustnessMs) << " ms\n"
         << "  - Accumulation: " << ms1(stages.accumMs) << " ms\n"
         << "  - Finalize: " << ms1(stages.finalizeMs) << " ms\n";
+    if (stages.superResMs > 0.0) out << "  - Rexolution: " << ms1(stages.superResMs) << " ms (wall time)\n";
     return out.str();
 }
 

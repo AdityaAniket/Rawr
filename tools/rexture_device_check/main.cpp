@@ -2,7 +2,7 @@
 // production coordinator, optionally dumps every stage for the NumPy comparison, or times the merge
 // against HDR+ Quality. No camera, no app: an NDK executable pushed with adb.
 //   rexture_device_check DIR [--merge rexture|hdrplus-freq] [--frames N] [--noise-ab A,B] [--dump-stages OUT] [--dump-final OUT] [--lazy 0|1]
-//                        [--inject-flow DUMPDIR] [--repeat K] [--scores] [--detail-restore 0|1] [--native-rgb 0|1]
+//                        [--inject-flow DUMPDIR] [--repeat K] [--scores] [--detail-restore 0|1] [--rexolution] [--native-rgb 0|1]
 // --native-rgb times the app's native-RGB JPEG input step after the merge (prepareRgb, site chroma off / on), K times.
 // --frames N cycles the burst's frames to N (timing only: repeated frames align trivially but cost the same).
 #include <rawr/raw_gpu_pipeline/AndroidBurstCoordinator.h>
@@ -127,6 +127,7 @@ int main(int argc, char** argv) {
         bool scores = false;
         bool lazy = false;           // --lazy: load and release frames on demand, as the app does from its journal
         bool detailRestore = false;   // --detail-restore (the app's Rexturation, off by default)
+        bool rexolution = false;      // --rexolution (the app's 24 MP option)
         bool movingRestore = true;    // --moving (moving-texture restore, on by default)
         int nativeRgb = -1;           // --native-rgb 0|1: time the native-RGB prepare step after the merge
         bool amazePath = false;       // --amaze-path: time the other JPEG input (re-mosaic prepare + AMaZE) after the merge
@@ -149,6 +150,7 @@ int main(int argc, char** argv) {
             else if (a == "--scores") scores = true;
             else if (a == "--lazy") lazy = std::stoi(need()) != 0;
             else if (a == "--detail-restore") detailRestore = std::stoi(need()) != 0;
+            else if (a == "--rexolution") rexolution = true;   // the 24 MP refinement after the merge
             else if (a == "--moving") movingRestore = std::stoi(need()) != 0;
             else if (a == "--native-rgb") nativeRgb = std::stoi(need());
             else if (a == "--amaze-path") amazePath = true;
@@ -343,6 +345,7 @@ int main(int argc, char** argv) {
         }
         coordinator.setRextureDetailRestore(detailRestore);
         coordinator.setPipelinedChunks(pipelined);
+        coordinator.setRextureSuperRes(rexolution);
         if (hotPixels) {
             AndroidBurstCoordinator::HotPixelOptions options;
             options.enabled = true;
@@ -391,6 +394,9 @@ int main(int argc, char** argv) {
                         t.robustnessMs, t.accumulationMs, t.finalizeMs, t.initializeMs,
                         double(result.physicalImageBytes) / 1048576.0, double(result.physicalBufferBytes) / 1048576.0,
                         double(peakRssKb()) / 1024.0);
+            if (rexolution)
+                std::printf("rexolution %ux%u gpu_ms=%.2f wall_ms=%.2f %s\n", result.superResExtent.width, result.superResExtent.height,
+                            t.superResMs, t.superResWallMs, result.superResError.c_str());
             if (hotPixels) std::printf("hot_pixels entries=%d detect_ms=%.2f noise_ms=%.2f\n", result.hotPixels, t.hotPixelMs, t.noiseEstimateMs);
             std::printf("chunks n=%u wall=%.2f record=%.2f submit=%.2f wait=%.2f gpu=%.2f\n", unsigned(t.chunkCount), t.chunkWallMs,
                         t.chunkRecordMs, t.chunkSubmitMs, t.chunkWaitMs, t.chunkGpuMs);

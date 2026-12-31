@@ -270,6 +270,8 @@ internal object CaptureRecipe {
             put("rextureDetailRestore",
                 v.multiframeRextureDetailRestore && value.mergeAlgorithm == MultiframeMergeAlgorithm.Rexture)
             put("rextureGrain", v.multiframeRextureGrain.name)
+            put("rexolution",
+                v.multiframeRexolution && value.mergeAlgorithm == MultiframeMergeAlgorithm.Rexture)
             put("rextureBracket",
                 v.multiframeRextureBracket && value.mergeAlgorithm == MultiframeMergeAlgorithm.Rexture)
             put("quadMerge", v.multiframeQuadMerge && value.mergeAlgorithm == MultiframeMergeAlgorithm.Rexture)

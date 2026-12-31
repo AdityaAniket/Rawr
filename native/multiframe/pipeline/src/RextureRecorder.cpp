@@ -820,6 +820,7 @@ void RextureRecorder::recordFit(VkCommandBuffer c, std::int32_t op, VkImageView 
     p.grainLo = rexture_fit::kStepGrainLo;
     p.grainHi = rexture_fit::kStepGrainHi;
     p.quad = config_.quad ? 1 : 0;
+    p.keep = config_.keepDetailStep ? 1 : 0;
     ImageBinding raw{0, rawU16, VK_IMAGE_LAYOUT_GENERAL};
     executor_.record(c, rexture_fit::kShaders[op],
                      {{raw, ib(1, arena_.image("rx_fit_bg")), ib(2, arena_.image("rx_fit_acc")), ib(3, out), ib(6, arena_.image("rx_fit_acc2"))},

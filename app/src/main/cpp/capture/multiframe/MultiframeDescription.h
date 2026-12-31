@@ -81,6 +81,7 @@ struct MultiframeStageTimings {
     double robustnessMs = 0.0;
     double accumMs = 0.0;
     double finalizeMs = 0.0;
+    double superResMs = 0.0;  // Rexolution, wall time. 0 = did not run
     double projectMs = 0.0;
     double rgbPrepMs = 0.0;
     // Press-time base selection (Rexture): scoring time and how many frames were scored. 0 = not run.
@@ -98,7 +99,7 @@ struct MultiframeStageTimings {
     double hotPixelMs = 0.0;
     [[nodiscard]] double alignmentTotalMs() const noexcept { return refPrepareMs + companionPrepareMs + alignMs; }
     [[nodiscard]] double mergeTotalMs() const noexcept {
-        return noiseMs + hotPixelMs + refStatsMs + kernelMs + robustnessMs + accumMs + finalizeMs;
+        return noiseMs + hotPixelMs + refStatsMs + kernelMs + robustnessMs + accumMs + finalizeMs + superResMs;
     }
     [[nodiscard]] double multiframeTotalMs() const noexcept {
         return initMs + sharpnessMs + alignmentTotalMs() + mergeTotalMs();

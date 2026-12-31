@@ -1,0 +1,534 @@
+#version 450
+// Rexolution: the finished merge refined on a finer grid (S x S output pixels to a raw one, 1 to 2; 18/13 makes 24 MP of 12.5) against every raw frame of the burst.
+// A raw sample is modelled as the mean of the output over its own pixel (a box of S x S output pixels) at the
+// position the merge's alignment gives it. The output minimises the noise-weighted squared difference of all samples to
+// that model plus a smoothness term on the colour differences (brightness has none: it takes the grain away), by a few preconditioned conjugate gradient
+// steps from the enlarged merge. What Rexturation added to the merge is taken out of the start (the steps would undo most of
+// it, and all of it would stay where few frames count) and a set share of it goes back at the end. Works in white-balanced units, on one strip of the frame at a time.
+// One source, one pass per STAGE (RextureSuperRes.cpp has the order).
+#define ENLARGE_ROWS 0
+#define ENLARGE_COLS 1
+#define COMPARE 2
+#define SPREAD 3
+#define DETAIL 4
+#define BOX 5
+#define STRENGTH 6
+#define RESIDUAL 7
+#define COLOUR_SOLVE 8
+#define TOTALS 9
+#define DIRECTION 10
+#define PREDICT 11
+#define WRITE_BACK 12
+#define APPLY 13
+#define MOVE 14
+#define SETTLE 15
+#define KEEP_FLOW 16
+#define KEEP_TRUST 17
+#define BRIGHTNESS 18
+
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(push_constant) uniform P {
+    ivec2 org;      // raw position of the strip window's corner
+    ivec2 win;      // window size on the raw grid
+    ivec2 osz;      // and on the output grid
+    ivec2 full;     // raw frame size
+    ivec2 phase;    // position of red in the 2 x 2 colour cell
+    int batch;      // frames 4 * batch .. + 3 (KEEP_*, BRIGHTNESS: the frame)
+    int first;      // the pass starts its sums
+    vec4 wb;                // a: 1 / the green gain, the scale of the Rexturation image; 0 = there is none
+    ivec2 group;            // SPREAD, WRITE_BACK: the groups of four frames a pass collects, -1 = none
+    float noiseA, noiseB;   // one raw sample: variance = A x + B, x in 0..1
+    float unit;             // scale of the stored weights (they are kept near 1 for the half floats)
+    int mode;
+    int row0, row1;         // SETTLE: output rows this strip writes; COMPARE: row0 = where kept[] has the defect mask, or -1
+    vec2 sub;               // raw pixels from org to the window's first output pixel (-1 .. 0)
+    ivec2 outOrg;           // that pixel's position in the output
+    float scale;
+} p;
+#define S p.scale
+
+struct Frame {
+    vec2 median;    // the frame's shift; the flow images hold the rest
+    ivec2 shift;    // rounded
+    vec4 black;     // per raster phase
+    float scale;    // code -> 0..1 at the reference's brightness
+    float clip;     // where it saturates in those units
+    int valid, isRef;
+};
+layout(std430, binding = 24) readonly buffer Frames { Frame frames[]; };
+layout(std430, binding = 25) buffer Parts { float part[]; };
+layout(std430, binding = 26) buffer Scalars { float rs, dad, unused, alpha, beta; };
+layout(std430, binding = 27) buffer Kept { uint kept[]; };
+
+#define TEX(n, x) layout(binding = n) uniform sampler2D x;
+#define ARR(n, x) layout(binding = n) uniform sampler2DArray x;
+#define OUT(n, x) layout(binding = 16 + n, rgba16f) writeonly uniform image2D x;
+#define RW(n, x) layout(binding = 16 + n, rgba16f) uniform image2D x;
+
+const float CHROMA_SMOOTH = 1.0;
+const float REXTURATION = 0.75;      // share of it that goes back: the medium detail then matches the 12.5 MP merge's
+const float PRECONDITION = 2.0;     // weight of the smoothness term in the per-pixel solve
+const vec3 L = vec3(0.25, 0.5, 0.25);
+
+ivec2 I = ivec2(gl_GlobalInvocationID.xy);
+vec3 toDiff(vec3 v) { return vec3(dot(v, L), v.r - v.g, v.b - v.g); }
+int cfa(ivec2 r) { ivec2 c = (r + p.phase) & 1; return c.x + c.y; }
+ivec2 cl(ivec2 q) { return clamp(q, ivec2(0), p.osz - 1); }
+bool outside(ivec2 size) { return any(greaterThanEqual(I, size)); }
+bool offFrame(ivec2 r) { return any(lessThan(r, ivec2(0))) || any(greaterThanEqual(r, p.full)); }
+// Weights are stored in 8 bits as their fourth root over the largest possible one (16).
+vec4 weightOf(vec4 w) { w *= w; return w * w * 16.0; }
+
+#if STAGE == ENLARGE_ROWS || STAGE == ENLARGE_COLS   // Lanczos-3
+TEX(0, src) OUT(0, dst)   // a: Rexturation
+#if STAGE == ENLARGE_ROWS
+TEX(1, detail)
+#endif
+float lanczos(float x) {
+    x = abs(x);
+    if (x < 1e-4) return 1.0;
+    if (x >= 3.0) return 0.0;
+    float t = 3.14159265 * x;
+    return 3.0 * sin(t) * sin(t / 3.0) / (t * t);
+}
+void main() {
+#if STAGE == ENLARGE_ROWS
+    if (outside(ivec2(p.osz.x, p.win.y + 8))) return;
+    float at = p.sub.x + (float(I.x) + 0.5) / S - 0.5;
+#else
+    if (outside(p.osz)) return;
+    float at = p.sub.y + (float(I.y) + 0.5) / S - 0.5;
+#endif
+    int q = int(floor(at));
+    vec4 t = vec4(0.0);
+    float n = 0.0;
+    for (int k = -2; k < 4; ++k) {
+        float w = lanczos(float(q + k) - at);
+#if STAGE == ENLARGE_ROWS
+        ivec2 from = clamp(p.org + ivec2(q + k, I.y - 4), ivec2(0), p.full - 1);
+        float d = p.wb.a > 0.0 ? p.wb.a * texelFetch(detail, from, 0).r : 0.0;
+        t += w * vec4(p.wb.rgb * texelFetch(src, from, 0).rgb - d, d);
+#else
+        t += w * texelFetch(src, ivec2(I.x, clamp(q + k + 4, 0, p.win.y + 7)), 0);
+#endif
+        n += w;
+    }
+    imageStore(dst, I, t / n);
+}
+#endif
+
+#if STAGE == COMPARE || STAGE == PREDICT
+// The model's value of the raw sample whose box starts at output position lo: the box mean, from four bilinear taps.
+float boxMean(sampler2D img, vec2 lo, vec2 corner, int c) {
+    vec2 px = 1.0 / vec2(p.osz), e = lo - corner, w0 = 1.0 - e, w1 = min(vec2(1.0), e + S - 1.0), w2 = max(vec2(0.0), e + S - 2.0);
+    vec2 w01 = w0 + w1, u0 = (corner + 0.5 + w1 / w01) * px, u1 = (corner + 2.5) * px;
+    return (w01.y * (w01.x * textureLod(img, u0, 0.0)[c] + w2.x * textureLod(img, vec2(u1.x, u0.y), 0.0)[c]) +
+            w2.y * (w01.x * textureLod(img, vec2(u0.x, u1.y), 0.0)[c] + w2.x * textureLod(img, u1, 0.0)[c])) / (S * S);
+}
+bool offStrip(vec2 corner) { return any(lessThan(corner, vec2(0.0))) || any(greaterThan(corner + 4.0, vec2(p.osz))); }
+#endif
+
+#if STAGE == COMPARE   // four frames: weight of every raw sample, and its weighted difference from the model
+TEX(0, img) ARR(5, inverseFlow) ARR(6, flow) ARR(7, trust)
+layout(binding = 8, r16ui) readonly uniform uimage2D raw[4];
+layout(binding = 16, rgba8) writeonly uniform image2D weights;
+OUT(1, residual)
+uint rawAt(int f, ivec2 r) {
+    return f == 0 ? imageLoad(raw[0], r).r : f == 1 ? imageLoad(raw[1], r).r : f == 2 ? imageLoad(raw[2], r).r : imageLoad(raw[3], r).r;
+}
+void main() {
+    if (outside(p.win)) return;
+    vec4 W = vec4(0.0), Q = W;
+    vec2 grid = 16.0 * vec2(textureSize(inverseFlow, 0).xy);
+    for (int f = 0; f < 4; ++f) {
+        Frame F = frames[p.batch * 4 + f];
+        if (F.valid == 0) continue;
+        ivec2 r = p.org + I + F.shift;
+        if (offFrame(r)) continue;
+        if (p.row0 >= 0) {   // hot pixels: one bit per raw pixel
+            int at = r.y * p.full.x + r.x;
+            if ((kept[p.row0 + (at >> 5)] >> (at & 31) & 1u) != 0u) continue;
+        }
+        float layer = float(p.batch * 4 + f);
+        vec2 back = textureLod(inverseFlow, vec3((vec2(r) + 0.5) / grid, layer), 0.0).xy, base = vec2(r) - F.median - back;
+        float T = 1.0;
+        if (F.isRef == 0) {
+            // The merge's own robustness map, stricter: a wrong sample shows more on the finer grid.
+            T = smoothstep(0.4, 0.95, textureLod(trust, vec3((base + 0.5) / vec2(p.full), layer), 0.0).r);
+            if (T == 0.0) continue;
+            // The way there and back must meet: chaotic flow has no usable position.
+            vec2 d = abs(back - textureLod(flow, vec3((base + 0.5) / grid, layer), 0.0).xy);
+            T *= clamp((0.3 - d.x - d.y) / 0.15, 0.0, 1.0);
+            if (T == 0.0) continue;
+        }
+        vec2 lo = (vec2(I + F.shift) - F.median - back - p.sub) * S, corner = floor(lo);
+        if (offStrip(corner)) continue;
+        int c = cfa(r);
+        float v = boxMean(img, lo, corner, c), gain = p.wb[c];
+        float y = (float(rawAt(f, r)) - F.black[(r.y & 1) * 2 + (r.x & 1)]) * F.scale * gain;
+        if (y >= 0.99 * gain * F.clip && v >= y) continue;   // clipped: only says "at least this bright"
+        float vp = max(v, 0.0), variance = p.noiseA * gain * vp + p.noiseB * gain * gain;
+        T *= clamp(2.0 - abs(y - v) / (6.0 * sqrt(variance) + 1.5 * vp), 0.0, 1.0);   // a lone sample far off is a stuck pixel
+        W[f] = round(sqrt(sqrt(p.unit / variance * T / 16.0)) * 255.0) / 255.0;       // as stored
+        Q[f] = weightOf(vec4(W[f])).x * (y - v);
+    }
+    imageStore(weights, I, W);
+    imageStore(residual, I, Q);
+}
+#endif
+
+#if STAGE == PREDICT   // the model of four frames for the search direction, times the weights
+TEX(0, img) ARR(5, inverseFlow) TEX(2, weights) OUT(0, dst)
+void main() {
+    if (outside(p.win)) return;
+    vec4 W = weightOf(texelFetch(weights, I, 0)), o = vec4(0.0);
+    vec2 grid = 16.0 * vec2(textureSize(inverseFlow, 0).xy);
+    for (int f = 0; f < 4; ++f) {
+        if (W[f] == 0.0) continue;
+        Frame F = frames[p.batch * 4 + f];
+        ivec2 r = p.org + I + F.shift;
+        vec2 lo = (vec2(I + F.shift) - F.median - textureLod(inverseFlow, vec3((vec2(r) + 0.5) / grid, float(p.batch * 4 + f)), 0.0).xy - p.sub) * S;
+        o[f] = W[f] * boxMean(img, lo, floor(lo), cfa(r));
+    }
+    imageStore(dst, I, o);
+}
+#endif
+
+#if STAGE == SPREAD || STAGE == WRITE_BACK
+// The transpose of the model: every output pixel collects the samples whose boxes cover it, into their own colour.
+// SPREAD: weights and weighted differences. WRITE_BACK: one image.
+layout(binding = 0) uniform sampler2D first4[2];   // one per group
+ARR(6, flow) RW(0, sum0)
+#if STAGE == SPREAD
+layout(binding = 2) uniform sampler2D second4[2];
+RW(1, sum1)
+#endif
+vec4 gatherOf(sampler2D t, vec2 at, int f) {
+    return f == 0 ? textureGather(t, at, 0) : f == 1 ? textureGather(t, at, 1) : f == 2 ? textureGather(t, at, 2) : textureGather(t, at, 3);
+}
+vec3 byColour(vec4 h, bool ox, bool oy) {   // h in gather order; ox, oy: parity of the lower corner sample
+    if (ox == oy) return ox ? vec3(h.y, h.x + h.z, h.w) : vec3(h.w, h.x + h.z, h.y);
+    return ox ? vec3(h.z, h.w + h.y, h.x) : vec3(h.x, h.w + h.y, h.z);
+}
+vec3 t0 = vec3(0.0), t1 = t0;
+vec2 at, uv;
+void collect(sampler2D first, sampler2D second, int group) {
+    if (group < 0) return;
+    for (int f = 0; f < 4; ++f) {
+        int n = group * 4 + f;
+        Frame F = frames[n];
+        if (F.valid == 0) continue;
+        vec2 q = at + F.median + textureLod(flow, vec3(uv, float(n)), 0.0).xy - vec2(F.shift), q0 = floor(q), e = q - q0;
+        vec2 mid = (q0 + 1.0) / vec2(p.win);
+        vec2 ka = clamp((1.0 + S) * 0.5 - e * S, 0.0, 1.0) / S, kb = clamp((1.0 + S) * 0.5 - (1.0 - e) * S, 0.0, 1.0) / S;
+        vec4 k = vec4(ka.x * kb.y, kb.x * kb.y, kb.x * ka.y, ka.x * ka.y);
+        ivec2 r = p.org + ivec2(q0) + F.shift + p.phase;
+        bool ox = (r.x & 1) == 1, oy = (r.y & 1) == 1;
+        vec4 g = gatherOf(first, mid, f);
+#if STAGE == SPREAD
+        g = weightOf(g);
+        t1 += byColour(gatherOf(second, mid, f) * k, ox, oy);
+#endif
+        t0 += byColour(g * k, ox, oy);
+    }
+}
+#if STAGE == SPREAD
+#define GROUP(n) collect(first4[n], second4[n], p.group[n])
+#else
+#define GROUP(n) collect(first4[n], first4[n], p.group[n])
+#endif
+void main() {
+    if (outside(p.osz)) return;
+    at = p.sub + (vec2(I) + 0.5) / S - 0.5;
+    uv = (vec2(p.org) + at + 0.5) / 16.0 / vec2(textureSize(flow, 0).xy);
+    GROUP(0);
+    GROUP(1);
+    if (p.first == 0) t0 += imageLoad(sum0, I).rgb;
+    imageStore(sum0, I, vec4(t0, 1.0));
+#if STAGE == SPREAD
+    if (p.first == 0) t1 += imageLoad(sum1, I).rgb;
+    imageStore(sum1, I, vec4(t1, 1.0));
+#endif
+}
+#endif
+
+#if STAGE == DETAIL   // half size: energy of the local detail, total weight; noise and number of frames behind the pixel
+TEX(0, z) TEX(1, cover) OUT(0, energy) OUT(1, noise)
+void main() {
+    if (outside((p.osz + 1) / 2)) return;
+    vec3 en = vec3(0.0), V = en, a[9];
+    float total = 0.0, count = 0.0;
+    for (int i = 0; i < 9; ++i) a[i] = toDiff(texelFetch(z, cl(2 * I + ivec2(i % 3, i / 3)), 0).rgb);
+    for (int i = 0; i < 4; ++i) {
+        ivec2 j = ivec2(i & 1, i >> 1), J = cl(2 * I + j);
+        int n = j.y * 3 + j.x;
+        vec3 dx = a[n + 1] - a[n], dy = a[n + 3] - a[n];
+        en += dx * dx + dy * dy;
+        vec3 c = texelFetch(cover, J, 0).rgb, v = max(texelFetch(z, J, 0).rgb, 0.0), nv = v * p.noiseA * p.wb.rgb + p.noiseB * p.wb.rgb * p.wb.rgb;
+        total += c.r + c.g + c.b;
+        V += nv;
+        count += dot(c, nv) / p.unit;
+    }
+    imageStore(energy, I, vec4(min(en * 0.25 / p.unit, 6e4), total * 0.25));
+    imageStore(noise, I, vec4(V * 0.25 / p.unit, count * 0.25));
+}
+#endif
+
+#if STAGE == BOX   // their box means, one axis at a time: 3 cells wide for brightness, 3.5 for colour, 5 for the weight
+TEX(0, a) TEX(1, b) OUT(0, ao) OUT(1, bo)
+void main() {
+    ivec2 half_ = (p.osz + 1) / 2, d = p.mode == 0 ? ivec2(1, 0) : ivec2(0, 1);
+    if (outside(half_)) return;
+    vec4 x = vec4(0.0), y = x;
+    for (int k = -2; k <= 2; ++k) {
+        ivec2 J = clamp(I + d * k, ivec2(0), half_ - 1);
+        float in3 = abs(k) <= 1 ? 1.0 : 0.0, in35 = abs(k) == 2 ? 0.25 : 1.0;
+        x += texelFetch(a, J, 0) * vec4(in3, in35, in35, 1.0);
+        y += texelFetch(b, J, 0) * vec4(in3, in3, in3, in35);
+    }
+    imageStore(ao, I, x / vec4(3.0, 3.5, 3.5, 5.0));
+    imageStore(bo, I, y / vec4(3.0, 3.0, 3.0, 3.5));
+}
+#endif
+
+#if STAGE == STRENGTH   // smoothness weights (weak where the image has detail above its noise), pull to the merge where few frames count
+TEX(0, energy) TEX(1, noise) TEX(2, cover)
+layout(binding = 16, rg16f) writeonly uniform image2D smoothness;   // of the two colour differences
+layout(binding = 17, r11f_g11f_b10f) writeonly uniform image2D diagonal;
+layout(binding = 18, r11f_g11f_b10f) writeonly uniform image2D pull;
+void main() {
+    if (outside(p.osz)) return;
+    vec2 uv = (vec2(I) + 0.5) * 0.5 / vec2((p.osz + 1) / 2);
+    vec4 e = textureLod(energy, uv, 0.0), n = textureLod(noise, uv, 0.0);
+    e.xyz *= p.unit;
+    n.xyz *= p.unit;
+    float left = p.unit * S * S / max(e.w, 1e-6 * p.unit), count = n.w * S * S;   // noise left in the merge, frames
+    float floor_ = 6.0 * left;
+    vec2 w = p.unit * CHROMA_SMOOTH / (max(e.yz - floor_, 0.0) + 0.25 * floor_);
+    vec3 k = p.unit * (0.3 * max(4.0 - count, 0.0) / 4.0 + 0.01) / n.xyz / (S * S);
+    float share = ((S - 1.0) + 2.0 / 3.0) / (S * S);   // mean squared over mean footprint of a sample, per axis
+    imageStore(smoothness, I, vec4(w, 0.0, 1.0));
+    imageStore(diagonal, I, vec4(k + share * share * texelFetch(cover, I, 0).rgb + 1e-3 * e.w / 3.0, 1.0));
+    imageStore(pull, I, vec4(k, 1.0));
+}
+#endif
+
+#if STAGE == RESIDUAL || STAGE == APPLY || STAGE == MOVE || STAGE == COLOUR_SOLVE
+shared float sh[256];
+float value = 0.0;
+void addUp() {   // the dot product's part of this workgroup (TOTALS adds them)
+    sh[gl_LocalInvocationIndex] = value;
+    barrier();
+    if (gl_LocalInvocationIndex != 0u) return;
+    float t = 0.0;
+    for (int i = 0; i < 256; ++i) t += sh[i];
+    part[gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x] = t;
+}
+#endif
+#if STAGE == RESIDUAL || STAGE == APPLY
+TEX(0, x) TEX(1, smoothness)
+vec2 colourDiff(vec3 v) { return v.rb - v.g; }
+vec3 smoothTerm() {
+    vec2 q = colourDiff(texelFetch(x, I, 0).rgb), w = texelFetch(smoothness, I, 0).rg, o = vec2(0.0);
+    for (int k = 0; k < 2; ++k) {
+        ivec2 e = k == 0 ? ivec2(1, 0) : ivec2(0, 1), J = cl(I - e);
+        o -= w * (colourDiff(texelFetch(x, cl(I + e), 0).rgb) - q);
+        o += texelFetch(smoothness, J, 0).rg * (q - colourDiff(texelFetch(x, J, 0).rgb));
+    }
+    return vec3(o.x, -o.x - o.y, o.y);
+}
+#endif
+#if STAGE == RESIDUAL
+TEX(2, data) OUT(0, residual)
+void main() {
+    if (outside(p.osz)) return;
+    imageStore(residual, I, vec4(texelFetch(data, I, 0).rgb - smoothTerm(), 1.0));
+}
+#endif
+#if STAGE == APPLY   // finish A d and take d . A d
+TEX(2, pull) RW(0, Ad)
+void main() {
+    if (!outside(p.osz)) {
+        vec3 d = texelFetch(x, I, 0).rgb, A = imageLoad(Ad, I).rgb + smoothTerm() + texelFetch(pull, I, 0).rgb * d;
+        imageStore(Ad, I, vec4(A, 1.0));
+        value = dot(d, A);
+    }
+    addUp();
+}
+#endif
+#if STAGE == COLOUR_SOLVE || STAGE == MOVE
+// Preconditioner: the residual over the diagonal, solved for a pixel's three colours together. The smoothness
+// term ties them.
+vec3 colourSolve(vec3 r, vec3 D, vec2 w) {
+    w *= PRECONDITION;
+    float rr = D.r + w.x, gg = D.g + w.x + w.y, bb = D.b + w.y, l1 = -w.x / rr, d2 = max(gg + w.x * l1, 1e-6 * gg), l3 = -w.y / d2;
+    float d3 = max(bb + w.y * l3, 1e-6 * bb);
+    vec3 y = r;
+    y.g -= l1 * y.r;
+    y.b -= l3 * y.g;
+    y /= vec3(rr, d2, d3);
+    y.g -= l3 * y.b;
+    y.r -= l1 * y.g;
+    return y;
+}
+#endif
+#if STAGE == COLOUR_SOLVE
+TEX(0, residual) TEX(1, diagonal) TEX(2, smoothness) OUT(0, dst)
+void main() {
+    if (!outside(p.osz)) {
+        vec3 r = texelFetch(residual, I, 0).rgb, y = colourSolve(r, texelFetch(diagonal, I, 0).rgb, texelFetch(smoothness, I, 0).rg);
+        imageStore(dst, I, vec4(y, 1.0));
+        value = dot(r, y);
+    }
+    addUp();
+}
+#endif
+#if STAGE == MOVE   // take the step, then COLOUR_SOLVE of what is left; mode 1: the last step, nothing follows
+TEX(0, d) TEX(1, Ad) TEX(2, smoothness) TEX(5, diagonal) RW(0, z) RW(1, residual) OUT(2, dst)
+void main() {
+    if (!outside(p.osz)) {
+        imageStore(z, I, imageLoad(z, I) + vec4(alpha * texelFetch(d, I, 0).rgb, 0.0));
+        if (p.mode == 0) {
+            vec3 r = imageLoad(residual, I).rgb - alpha * texelFetch(Ad, I, 0).rgb;
+            vec3 y = colourSolve(r, texelFetch(diagonal, I, 0).rgb, texelFetch(smoothness, I, 0).rg);
+            imageStore(residual, I, vec4(r, 1.0));
+            imageStore(dst, I, vec4(y, 1.0));
+            value = dot(r, y);
+        }
+    }
+    addUp();
+}
+#endif
+#if STAGE == TOTALS   // mode 0: the first r . y; 1: the step length; 2: the next direction's share of the last one
+shared float sh[256];
+void main() {
+    int n = ((p.osz.x + 15) / 16) * ((p.osz.y + 15) / 16);
+    float t = 0.0;
+    for (int i = int(gl_LocalInvocationIndex); i < n; i += 256) t += part[i];
+    sh[gl_LocalInvocationIndex] = t;
+    barrier();
+    if (gl_LocalInvocationIndex != 0u) return;
+    t = 0.0;
+    for (int i = 0; i < 256; ++i) t += sh[i];
+    if (p.mode == 0) rs = t;
+    else if (p.mode == 1) { dad = t; alpha = t > 0.0 ? rs / t : 0.0; }
+    else { beta = rs > 0.0 ? t / rs : 0.0; rs = t; }
+}
+#endif
+#if STAGE == DIRECTION
+TEX(0, solved) RW(0, d)
+void main() {
+    if (outside(p.osz)) return;
+    vec3 v = texelFetch(solved, I, 0).rgb;
+    if (p.first == 0) v += beta * imageLoad(d, I).rgb;
+    imageStore(d, I, vec4(v, 1.0));
+}
+#endif
+
+#if STAGE == SETTLE   // a light 3 x 3 smoothing of what the few steps left at the finest scale, and Rexturation's share; stores the strip's rows without the white balance
+TEX(0, z) TEX(1, merged) OUT(0, dst)
+// Beside a clipped pixel the samples only say "at least this bright": the steps ripple there, and the highlight repair, which
+// asks every pixel whether it is at the clip level, answers differently from one to the next. So the result fades to the
+// enlarged merge, which is steady there, within 4 pixels of a (nearly) clipped one.
+const float CLIP_FADE_LO = 0.90, CLIP_FADE_HI = 0.99;
+float most(vec4 v) { return max(max(v.x, v.y), max(v.z, v.w)); }
+vec3 enlargedMerge(vec2 at, vec2 px) {   // Catmull-Rom, from nine bilinear taps
+    vec2 c = floor(at - 0.5) + 0.5, f = at - c;
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f), w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
+    vec2 w12 = w1 + w2, a = (c - 1.0) * px, b = (c + w2 / w12) * px, d = (c + 2.0) * px;
+    return w0.y * (w0.x * textureLod(merged, a, 0.0).rgb + w12.x * textureLod(merged, vec2(b.x, a.y), 0.0).rgb + w3.x * textureLod(merged, vec2(d.x, a.y), 0.0).rgb) +
+           w12.y * (w0.x * textureLod(merged, vec2(a.x, b.y), 0.0).rgb + w12.x * textureLod(merged, b, 0.0).rgb + w3.x * textureLod(merged, vec2(d.x, b.y), 0.0).rgb) +
+           w3.y * (w0.x * textureLod(merged, vec2(a.x, d.y), 0.0).rgb + w12.x * textureLod(merged, vec2(b.x, d.y), 0.0).rgb + w3.x * textureLod(merged, d, 0.0).rgb);
+}
+void main() {
+    ivec2 o = I + p.outOrg;
+    if (outside(p.osz) || o.x < 0 || o.y < p.row0 || o.y >= p.row1 || o.x >= imageSize(dst).x) return;
+    // Along hard edges a lone pixel may still stick out of all its neighbours (dots): there it stays within the second
+    // lowest and second highest of them. Elsewhere that would take the grain away.
+    vec4 mid9 = texelFetch(z, I, 0);
+    vec3 v9[9], lo = vec3(1e9), lo2 = lo, hi = -lo, hi2 = hi;
+    for (int k = 0; k < 9; ++k) {
+        vec3 v = k == 4 ? mid9.rgb : texelFetch(z, cl(I + ivec2(k % 3 - 1, k / 3 - 1)), 0).rgb;
+        v9[k] = v;
+        if (k == 4) continue;
+        lo2 = min(lo2, max(lo, v));
+        lo = min(lo, v);
+        hi2 = max(hi2, min(hi, v));
+        hi = max(hi, v);
+    }
+    if (max(hi.r, max(hi.g, hi.b)) > 3.0 * max(max(lo.r, max(lo.g, lo.b)), 0.0) + 0.004) v9[4] = clamp(mid9.rgb, lo2, hi2);
+    vec3 t = vec3(REXTURATION * mid9.a);
+    for (int k = 0; k < 9; ++k) t += (k % 3 == 1 ? 0.834 : 0.083) * (k / 3 == 1 ? 0.834 : 0.083) * v9[k];
+    t = max(t, 0.0) / p.wb.rgb;
+    vec2 at = vec2(p.org) + p.sub + (vec2(I) + 0.5) / S, px = 1.0 / vec2(p.full), mid = floor(at + 0.5);
+    vec3 top = vec3(0.0), low = vec3(1e9);   // of the 4 x 4 merge pixels around
+    for (int k = 0; k < 4; ++k) {
+        vec2 g = (mid + vec2(k & 1, k >> 1) * 2.0 - 1.0) * px;
+        vec4 a = textureGather(merged, g, 0), b = textureGather(merged, g, 1), c = textureGather(merged, g, 2);
+        top = max(top, vec3(most(a), most(b), most(c)));
+        low = min(low, -vec3(most(-a), most(-b), most(-c)));
+    }
+    low = max(low, 0.0);
+    // The steps undershoot beside a much brighter edge (a black line there), and a pixel of the sensor that is stuck in every
+    // frame, which the merge has averaged away, comes back as a dot. Closer to the merge where it is well above the noise of a
+    // raw sample; below that it would take grain away.
+    vec3 noiseLow = sqrt(max(p.noiseA * low + p.noiseB, 1e-12));
+    t = max(t, mix(vec3(0.5), vec3(0.75), smoothstep(3.0, 6.0, low / noiseLow)) * low);
+    t = min(t, 1.5 * top + sqrt(max(p.noiseA * top + p.noiseB, 0.0)));
+    float peak = max(top.r, max(top.g, top.b));
+    float reach = peak;   // and, by 2 x 2 means, of the 8 x 8: the dark side of a hard edge ripples a little further out
+    for (int k = 0; k < 16; ++k) {
+        vec3 v = textureLod(merged, (mid + vec2(k & 3, k >> 2) * 2.0 - 3.0) * px, 0.0).rgb;
+        reach = max(reach, max(v.r, max(v.g, v.b)));
+    }
+    float fade = smoothstep(CLIP_FADE_LO, CLIP_FADE_HI, reach);
+    if (fade > 0.0) t = mix(t, clamp(enlargedMerge(at, px), low, top), fade);
+    imageStore(dst, o, vec4(t, 1.0));
+}
+#endif
+
+// What the merge knows of a companion, kept until the end (its images are reused by the next one).
+#if STAGE == KEEP_FLOW
+layout(binding = 8, rg32f) readonly uniform image2D flowImage;
+void main() {
+    ivec2 size = imageSize(flowImage);
+    if (outside(size)) return;
+    int i = p.first + (I.y * size.x + I.x) * 2;
+    vec2 v = imageLoad(flowImage, I).xy;
+    kept[i] = floatBitsToUint(v.x);
+    kept[i + 1] = floatBitsToUint(v.y);
+}
+#endif
+#if STAGE == KEEP_TRUST   // half-size robustness -> the minimum of 2 x 2 at quarter size, four to a word
+layout(binding = 8, r16f) readonly uniform image2D trustImage;
+void main() {
+    int words = (p.win.x + 3) / 4;
+    if (outside(ivec2(words, p.win.y))) return;
+    ivec2 size = imageSize(trustImage);
+    vec4 v = vec4(0.0);
+    for (int k = 0; k < 4; ++k) {
+        ivec2 q = ivec2(I.x * 4 + k, I.y) * 2, m = size - 1;
+        v[k] = min(min(imageLoad(trustImage, min(q, m)).r, imageLoad(trustImage, min(q + ivec2(1, 0), m)).r),
+                   min(imageLoad(trustImage, min(q + ivec2(0, 1), m)).r, imageLoad(trustImage, min(q + ivec2(1, 1), m)).r));
+    }
+    kept[p.first + I.y * words + I.x] = packUnorm4x8(v);
+}
+#endif
+#if STAGE == BRIGHTNESS   // mean and maximum of 32 x 32 blocks (every other cell), for the frame's brightness against the reference
+layout(binding = 8, r16ui) readonly uniform uimage2D frame;
+shared float sums[256];
+shared float peaks[256];
+void main() {
+    ivec2 cell = ivec2(gl_WorkGroupID.xy) * 32, base = cell + (ivec2(gl_LocalInvocationID.xy) / 2) * 4 + (ivec2(gl_LocalInvocationID.xy) & 1);
+    float v = float(imageLoad(frame, base).r);
+    sums[gl_LocalInvocationIndex] = v;
+    peaks[gl_LocalInvocationIndex] = v;
+    barrier();
+    if (gl_LocalInvocationIndex != 0u) return;
+    float t = 0.0, m = 0.0;
+    for (int i = 0; i < 256; ++i) { t += sums[i]; m = max(m, peaks[i]); }
+    int i = p.first + int(gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * 2;
+    kept[i] = floatBitsToUint(t / 256.0);
+    kept[i + 1] = floatBitsToUint(m);
+}
+#endif

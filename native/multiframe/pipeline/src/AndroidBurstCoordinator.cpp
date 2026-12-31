@@ -126,6 +126,7 @@ void AndroidBurstCoordinator::warmAll(VkPhysicalDevice physical, VkDevice device
 }
 
 void AndroidBurstCoordinator::resetInfraLocked() noexcept {
+    superRes_.reset();
     destroyHostBuffers();
     executor_.reset();
     if (device_ && timestampPool_) vkDestroyQueryPool(device_, timestampPool_, nullptr);
@@ -742,7 +743,7 @@ BurstRunResult AndroidBurstCoordinator::run(const std::vector<BurstFrame>& frame
     // alignment holds the GPU for ~35ms, starving 30/60fps preview, while a
     // single level holds it for ~1-20ms. Recorded commands are unchanged.
     // 1=reference, 11=prepare/alignment, 12=kernel/stats,
-    // 13=robustness, 14=accumulate, 20=finalize.
+    // 13=robustness, 14=accumulate, 20=finalize, 21=super-resolution.
     chunkStats_ = {};
     if (algorithm_ == MergeAlgorithm::Rexture) return runRexture(frames, ref, frameConsumed, frameLoad, livePreview);
 #ifdef RAWR_HDRB  // Rawr 17U fork: HDR+ Bracketed, its own run (AndroidBurstCoordinatorBracket.cpp, Steve's v26)
@@ -903,7 +904,7 @@ void AndroidBurstCoordinator::concealHotPixels(const std::vector<BurstFrame>& fr
     }
 }
 BurstRunResult AndroidBurstCoordinator::runRexture(const std::vector<BurstFrame>& frames, std::uint32_t ref,
-                                                   const FrameConsumed& frameConsumed, const FrameLoad& frameLoad, bool livePreview) {
+                                                   const FrameConsumed& consumed, const FrameLoad& frameLoad, bool livePreview) {
     // The journal loader replaces the entire RAW view, including its geometry, on the prefetch thread.
     for (const auto& frame : frames) {
         if (frame.raw.ref.width != width_ || frame.raw.ref.height != height_)
@@ -933,8 +934,40 @@ BurstRunResult AndroidBurstCoordinator::runRexture(const std::vector<BurstFrame>
             c.waitAllSubmissions();
             c.releaseFrameCopies();
             c.destroyHostBuffer(c.hotSum_);
+            c.superRes_.releaseWorkspace();
         }
     } release{*this};
+    // Rexolution reads every frame again after the merge: none is given back before. Its images are made on a worker beside
+    // the reference's passes. Whatever goes wrong with it, the merge goes on without.
+    superRes_.releaseOutput();
+    // A bracket's long and short frames, which follow the normal ones, are left to the merge: detail comes from the normal
+    // frames, and beside anything they clip the result fades to the merge, which holds the recovered highlight.
+    const std::uint32_t superResFrames = std::min({std::uint32_t(frames.size()), rextureFirstLongFrame_.value_or(UINT32_MAX),
+                                                   rextureFirstLadderFrame_.value_or(UINT32_MAX)});
+    bool superRes = rextureSuperRes_ && !rextureQuad_ && !rextureObserver_ && ref < superResFrames && superResFrames >= 2u &&
+                    RextureSuperRes::supports(width_, height_);
+    const auto superResGrid = rextureSuperResGrid_.value_or(RextureSuperRes::wholeFrame(width_, height_));
+    std::string superResError;
+    std::vector<std::uint32_t> held;
+    FrameConsumed frameConsumed = consumed;
+    if (superRes && consumed) frameConsumed = [&held, &consumed, superResFrames](std::uint32_t i) {
+            if (i < superResFrames) held.push_back(i);
+            else consumed(i);
+        };
+    const auto stopSuperRes = [&](const char* why) {
+        superRes = false;
+        superResError = why;
+        frameConsumed = consumed;
+        for (const std::uint32_t i : held)
+            if (consumed) consumed(i);
+        held.clear();
+    };
+    std::future<void> superResReady;
+    if (superRes)
+        superResReady = std::async(std::launch::async, [this, superResGrid, count = superResFrames,
+                                                        flow = arena_.image("rx_flow_l3").extent] {
+            superRes_.prepare(physical_, device_, width_, height_, superResGrid, count, flow.width, flow.height);
+        });
     if (frameCopiesReleased_.valid()) frameCopiesReleased_.wait();  // not two sets at once
     if (hotPixelOptions_.enabled && hotPixelOptions_.copyFrames && !frameLoad)
         frameCopiesReady_ = std::async(std::launch::async, [this] {
@@ -1019,6 +1052,7 @@ BurstRunResult AndroidBurstCoordinator::runRexture(const std::vector<BurstFrame>
     config.burstFrames = float(frames.size());
     config.detailRestore = rextureDetailRestore_;
     config.fullDetailStep = rextureFullDetailStep_;
+    config.keepDetailStep = superRes && rextureDetailRestore_;
     config.movingRestore = rextureMovingRestore_;
     config.shadowWeighting = rextureShadowWeighting_;
     config.quad = rextureQuad_;
@@ -1158,6 +1192,21 @@ BurstRunResult AndroidBurstCoordinator::runRexture(const std::vector<BurstFrame>
         return longer;
     };
     if (externalFlowReady.valid()) externalFlowReady.get();  // before the first fetch
+    if (superResReady.valid()) try {
+            superResReady.get();
+        } catch (const std::exception& e) {
+            stopSuperRes(e.what());
+        }
+    // Records what a companion's alignment and robustness found, before the next one overwrites it (the reference's
+    // brightness along with the first).
+    bool referenceKept = false;
+    const auto keepForSuperRes = [&](std::uint32_t i, std::uint32_t slot) {
+        if (!superRes || i >= superResFrames) return;
+        if (!referenceKept) superRes_.recordKeep(command_, ref, frames[ref].raw.view, VK_NULL_HANDLE, VK_NULL_HANDLE);
+        referenceKept = true;
+        superRes_.recordKeep(command_, i, frames[i].raw.view, arena_.image(slot == 1u ? "rx_flow_l3_b" : "rx_flow_l3").view,
+                             arena_.image(slot == 1u ? "rx_er_b" : "rx_er").view);
+    };
     int pending = -1;  // first frame of a pair waiting for its partner (production path)
     std::uint32_t companions = 0;
     // Ladder without supplied grids: each short frame is aligned against everything merged before it (rx_ladder_align), so
@@ -1287,6 +1336,7 @@ BurstRunResult AndroidBurstCoordinator::runRexture(const std::vector<BurstFrame>
                 if (suppliedFlow) uploadFlow(suppliedFlow, 0u);
                 else recorder.recordAlignmentLevel(command_, 3u, false);
                 recorder.recordRobustness(command_, false, 0, gainOf(i), allowShadow(i), shortFrame(i));
+                keepForSuperRes(i, 0u);
             });
             timings.companionPrepareMs += prepareChunkMs;
             timings.alignmentMs += alignChunkMs;
@@ -1322,6 +1372,7 @@ BurstRunResult AndroidBurstCoordinator::runRexture(const std::vector<BurstFrame>
                 if (suppliedFlow) uploadFlow(suppliedFlow, slot);
                 else recorder.recordAlignmentLevel(command_, 3u, false, slot);
                 recorder.recordRobustness(command_, false, slot, gainOf(i), allowShadow(i));
+                keepForSuperRes(i, slot);
                 uploadBrightness(i, slot);
             }, [&timings, gpuAligned](double ms) {
                 timings.alignmentMs += ms;
@@ -1365,6 +1416,28 @@ BurstRunResult AndroidBurstCoordinator::runRexture(const std::vector<BurstFrame>
     }
     if (rextureObserver_) rextureObserver_("companions_done", ref, arena_);
     const auto& base = frames[ref];
+    std::future<void> superResSolved;   // its CPU part runs beside the finalization
+    if (superRes) {
+        finishQueuedChunks(true);
+        RextureSuperRes::Input input;
+        input.merged = arena_.image("linear_output").view;
+        if (config.keepDetailStep) input.detail = arena_.image("rx_fit_acc2").view;
+        for (std::uint32_t i = 0; i < superResFrames; ++i) {
+            input.raw.push_back(frames[i].raw.view);
+            input.levels.push_back(frames[i].parameters.normalization);
+        }
+        input.reference = ref;
+        input.whiteBalance = frames[ref].parameters.whiteBalance;
+        input.noiseAlpha = noiseModel.first;
+        input.noiseBeta = noiseModel.second;
+        if (hotPixels > 0) {
+            // The merge read repaired copies of the frames; here the listed pixels are left out.
+            const auto* list = static_cast<const std::uint32_t*>(defectList_.mapped);
+            input.defects.assign(list + 1, list + 1 + hotPixels);
+        }
+        input.cfa = static_cast<std::uint32_t>(merge_.cfa);
+        superResSolved = std::async(std::launch::async, [this, input = std::move(input)] { superRes_.solveFrames(input); });
+    }
     if (!livePreview || rextureDebug_) {
         const auto marks = RextureRecorder::finalizeMarks(height_, rextureDebug_, config.detailRestore, config.movingRestore,
                                                           config.ladder);
@@ -1388,6 +1461,20 @@ BurstRunResult AndroidBurstCoordinator::runRexture(const std::vector<BurstFrame>
             timings.finalizeMs += profiled(20u, ref, 1u, [&] { recorder.recordHighlightFill(command_, view[ref], base.parameters); });
         }
     }
+    if (superRes) try {
+            const auto begin = Clock::now();
+            superResSolved.get();
+            for (std::uint32_t step = 0; step < superRes_.steps(); ++step)
+                mergeChunk(21u, step, 1u, [&] { superRes_.recordStep(command_, step); },
+                           [&timings](double ms) { timings.superResMs += ms; });
+            finishQueuedChunks(true);
+            timings.superResWallMs = std::chrono::duration<double, std::milli>(Clock::now() - begin).count();
+        } catch (const std::exception& e) {
+            waitAllSubmissions();
+            superRes_.releaseOutput();
+            stopSuperRes(e.what());
+        }
+    for (const std::uint32_t i : held) consumed(i);
     if (profile) {
         std::fprintf(stderr, "rexture_profile companions=%u chunks=%u gpu_ms=%.2f chunk_wall_ms=%.2f frame_load_ms=%.2f stages:",
                      companions, chunkCount, gpuInChunks, wallInChunks, hostLoad);
@@ -1419,6 +1506,13 @@ BurstRunResult AndroidBurstCoordinator::runRexture(const std::vector<BurstFrame>
     result.noiseEstimated = noiseFitted;
     if (noiseFitted) result.estimatedNoise = *merge_.sensorNoiseProfile;
     result.hotPixels = hotPixels;
+    result.superResError = std::move(superResError);
+    if (superRes) {
+        const auto extent = superRes_.outputSize();
+        result.superResImage = superRes_.outputImage();
+        result.superResView = superRes_.outputView();
+        result.superResExtent = {extent.width, extent.height};
+    }
     return result;
 }
 BurstRunResult AndroidBurstCoordinator::runHdrPlusFrequency(const std::vector<BurstFrame>& frames, std::uint32_t ref,

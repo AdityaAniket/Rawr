@@ -1,5 +1,6 @@
 #pragma once
 #include <rawr/raw_gpu_pipeline/FrameParameters.h>
+#include <rawr/raw_gpu_pipeline/RextureSuperRes.h>
 #include <rawr/raw_merge_hdrplus_gpu/RawMergeHdrPlusGpu.h>
 #ifdef RAWR_HDRB
 #include <rawr/raw_gpu_pipeline/ScratchLayout.h>
@@ -15,6 +16,7 @@
 #include <utility>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace rawr::raw_gpu_pipeline {
@@ -44,6 +46,8 @@ struct BurstStageTimings {
     double robustnessMs = 0.0;
     double accumulationMs = 0.0;
     double finalizeMs = 0.0;
+    double superResMs = 0.0;  // Rexolution: GPU time after the merge
+    double superResWallMs = 0.0;
     double noiseEstimateMs = 0.0;
     double hotPixelMs = 0.0;  // wall time of adding the frames up and listing the defects
     double totalMs = 0.0;
@@ -94,6 +98,12 @@ struct BurstRunResult {
     // the range the layer adds (the DNG and the render lift it back); 0 = not scaled (every other merge).
     float outputScaleEv = 0.0f;
     std::int32_t hotPixels = -1;  // pixels repaired in every frame; -1: hot pixel removal did not run
+    // Rexolution (setRextureSuperRes): the merge refined on the finer grid, RGBA16F in the units of `output`; valid until
+    // releaseSuperRes() or the next run. Null when it was off or did not work out (superResError says why).
+    VkImageView superResView = VK_NULL_HANDLE;
+    VkImage superResImage = VK_NULL_HANDLE;
+    Extent2D superResExtent{};
+    std::string superResError{};
 };
 // Synchronous correctness executor. The app runs it on a background worker while
 // borrowing pinned RAW16 images from RawImageRing. It uses the app's existing Vulkan queue via Submit.
@@ -196,6 +206,17 @@ class AndroidBurstCoordinator final {
     [[nodiscard]] double lastHotMeanMs() const noexcept { return lastHotMeanMs_; }
     // Their sites in the last run, [x0, y0, x1, y1, ...] (empty when none were looked for).
     [[nodiscard]] const std::vector<std::int32_t>& lastHotSites() const noexcept { return lastHotSites_; }
+    // Rexolution (RextureSuperRes.h) for the next run(); off by default. The frames then stay in use until the end of the run:
+    // frameConsumed comes for all of them at once. Left out for frame sizes it does not support and quad
+    // frames; of a ladder it reads the normal frames only. A failure leaves the ordinary merge.
+    // grid: part of the frame and scale (none: all of it at 24 MP). For a part, superResImage holds only that part; `output` is
+    // the whole frame either way.
+    void setRextureSuperRes(bool on, std::optional<RextureSuperRes::Grid> grid = {}) noexcept {
+        rextureSuperRes_ = on;
+        rextureSuperResGrid_ = grid;
+    }
+    // Frees the refined image; the GPU must be done reading it.
+    void releaseSuperRes() noexcept { superRes_.releaseOutput(); }
     // Quad-direct merge (experimental, replay only): the frames are 2x2 quad CFA (gain field + disparity already applied)
     // and bayerBase is an R16 view of the reference remosaiced to plain Bayer (fallback, fit and restore base).
     void setRextureQuad(bool on, VkImageView bayerBase) noexcept { rextureQuad_ = on; rextureQuadBase_ = bayerBase; }
@@ -321,6 +342,9 @@ class AndroidBurstCoordinator final {
     ExternalFlowFetch ladderBrightnessFetch_{};
     bool rextureDebug_ = false, arenaRextureDebug_ = false;
     bool rextureDetailRestore_ = false;
+    bool rextureSuperRes_ = false;
+    std::optional<RextureSuperRes::Grid> rextureSuperResGrid_{};
+    RextureSuperRes superRes_{};
     bool rextureQuad_ = false;
     VkImageView rextureQuadBase_ = VK_NULL_HANDLE;
     bool rextureFullDetailStep_ = false;

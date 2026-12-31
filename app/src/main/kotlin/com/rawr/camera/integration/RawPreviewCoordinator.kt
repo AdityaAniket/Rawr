@@ -719,6 +719,7 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
         multiframeDetailRestore: Boolean = false,
         multiframeRextureFullStep: Boolean = false,
         multiframeCpuAlign: Int = 0,
+        multiframeRexolution: Boolean = false,
         distortionCorrectionEnabled: Boolean,
         filmDescription: String?,
         defringeEnabled: Boolean,
@@ -771,11 +772,11 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
             dumpRzslRequested,
             // Tuning contract + chroma-denoise flag (JNI index 22) + merge values (23-28) + Rexture detail restoration (29;
             // 0 off, 1 on, 2 on with the step at full strength, Ed's #192) + HDR+ Bracketed under frames and their exposure
-            // (30-31) + CPU alignment mode (32, Ed's #183).
+            // (30-31) + CPU alignment mode (32, Ed's #183) + Rexolution (33, Ed's #269).
             multiframeTuning.sanitized().let { tuning ->
                 tuning.nativeValues() + (if (multiframeChromaDenoise) 1f else 0f) + tuning.nativeMergeValues() +
                     (if (!multiframeDetailRestore) 0f else if (multiframeRextureFullStep) 2f else 1f) + tuning.nativeUnderValues() +
-                    multiframeCpuAlign.coerceIn(0, 2).toFloat()
+                    multiframeCpuAlign.coerceIn(0, 2).toFloat() + (if (multiframeRexolution) 1f else 0f)
             },
             multiframeBaseFrameMode.nativeId,
             distortionCorrectionEnabled,

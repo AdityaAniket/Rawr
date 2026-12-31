@@ -335,7 +335,10 @@ struct Reader {
         constexpr uint32_t kBeforeQuadBytes = kBeforeCpuAlignBytes + sizeof(uint32_t);
         static_assert(offsetof(multiframe::MultiframeTuning, quadMerge) == kBeforeQuadBytes,
                       "MultiframeTuning journal quad-merge layout");
-        if (n != sizeof(v) && n != kBeforeQuadBytes && n != kPrefixBytes && n != kBeforeTileBytes && n != kBeforeBracketBytes &&
+        constexpr uint32_t kBeforeSuperResBytes = kBeforeQuadBytes + sizeof(uint32_t);
+        static_assert(offsetof(multiframe::MultiframeTuning, superRes) == kBeforeSuperResBytes,
+                      "MultiframeTuning journal super-resolution layout");
+        if (n != sizeof(v) && n != kBeforeSuperResBytes && n != kBeforeQuadBytes && n != kPrefixBytes && n != kBeforeTileBytes && n != kBeforeBracketBytes &&
             n != kBeforeLongFrameBytes && n != kBeforeCurveShareBytes && n != kBeforeDetailRestoreBytes &&
             n != kBeforeUnderBytes && n != kBeforeCpuAlignBytes)
             throw std::runtime_error("capture_job_tuning_schema_mismatch");

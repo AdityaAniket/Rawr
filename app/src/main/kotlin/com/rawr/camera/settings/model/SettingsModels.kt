@@ -982,6 +982,8 @@ data class SettingsValues(
     /** Rexturation (Rexture's detail fit, native rx_fit pass; on by default): merged image, so it is in the DNG and the JPEG. */
     val multiframeRextureDetailRestore: Boolean = true,
     val multiframeRextureGrain: MultiframeRextureGrain = MultiframeRextureGrain.Full,
+    /** Rexolution: Rexture's merge refined to 24 MP (JPEG and merged DNG) on 12.5 MP lenses; high-resolution lenses are unaffected. */
+    val multiframeRexolution: Boolean = false,
     val multiframeRextureBracket: Boolean = false,
     // Rexture on a quad Photo CFA lens: merge the quad frames as they are instead of remosaicing each to Bayer first.
     val multiframeQuadMerge: Boolean = false,

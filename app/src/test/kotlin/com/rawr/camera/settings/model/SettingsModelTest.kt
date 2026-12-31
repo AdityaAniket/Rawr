@@ -677,6 +677,17 @@ class SettingsModelTest {
         assertEquals(listOf("Auto", "Always on", "Off"), MultiframeCpuAlign.entries.map { it.label })
     }
 
+    @Test fun rexolutionIsOffByDefaultAndPersistable() {
+        var persisted: SettingsValues? = null
+        val controller = PersistentSettingsController(onValuesChanged = { persisted = it })
+        assertEquals(false, controller.state.value.values.multiframeRexolution)
+
+        controller.dispatch(SetMultiframeRexolution(true))
+
+        assertEquals(true, controller.state.value.values.multiframeRexolution)
+        assertEquals(true, persisted?.multiframeRexolution)
+    }
+
     @Test fun multiframeRextureGrainDefaultsToFullAndIsPersistable() {
         var persisted: SettingsValues? = null
         val controller = PersistentSettingsController(onValuesChanged = { persisted = it })

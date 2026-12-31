@@ -78,6 +78,9 @@ struct MultiframeTuning {
     // hot pixels already corrected; FrozenBurst::quadMerge), merged by Rexture's quad mode around a Bayer copy of the
     // base. Set from the burst, never from the settings. Journals without it read 0 (Bayer frames).
     std::uint32_t quadMerge = 0;
+    // Appended (journal prefix-compatible): 1 = Rexolution, Rexture's merge refined to 24 MP (12.5 MP frames only).
+    // Journals without it read 0.
+    std::uint32_t superRes = 0;
 };
 
 }  // namespace rawrcam::capture::multiframe

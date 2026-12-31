@@ -79,6 +79,8 @@ rawr::raw_gpu_pipeline::BurstRunResult MergeProcessor::run(
                             algorithm != rawr::raw_gpu_pipeline::MergeAlgorithm::Rexture;
     coordinator.setHotPixelConceal(longFrames);
     coordinator.setRextureFullDetailStep(tuning.rextureDetailRestore == 2u);
+    const bool superRes = tuning.superRes != 0 && algorithm == rawr::raw_gpu_pipeline::MergeAlgorithm::Rexture;
+    coordinator.setRextureSuperRes(superRes);
     std::optional<std::uint32_t> firstLongFrame;
     // Bracketed capture: the ladder frames follow the normal ones. Whole frames only (not strips or quad).
     std::optional<LadderMergeFrames> ladder;
@@ -167,6 +169,11 @@ rawr::raw_gpu_pipeline::BurstRunResult MergeProcessor::run(
                               [&burst](std::uint32_t index) { burst.loadFrame(index); })
                         : rawr::raw_gpu_pipeline::AndroidBurstCoordinator::FrameLoad{},
         burst.snapshot != nullptr);
+    if (superRes && result.superResView)
+        LOGI("MULTIFRAME_REXOLUTION out=%ux%u gpuMs=%.1f wallMs=%.1f", result.superResExtent.width,
+             result.superResExtent.height, result.timings.superResMs, result.timings.superResWallMs);
+    else if (superRes)
+        LOGW("MULTIFRAME_REXOLUTION not run: %s", result.superResError.empty() ? "unsupported burst" : result.superResError.c_str());
     if (removeHotPixels)
         LOGI("MULTIFRAME_HOT_PIXELS entries=%d detectMs=%.1f exposureMs=%.1f source=%s", result.hotPixels,
              result.timings.hotPixelMs, double(burst.referenceMetadata.exposureTimeNs) * 1.0e-6,

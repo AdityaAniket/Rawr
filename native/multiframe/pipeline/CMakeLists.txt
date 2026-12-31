@@ -183,6 +183,18 @@ foreach(RAWR_MF_VARIANT IN LISTS RAWR_MF_VARIANTS)
     DEPENDS ${RAWR_MF_SRC} ${RAWR_RX_GLSL_ALL} VERBATIM)
   list(APPEND RAWR_MF_SPV_OUTPUTS ${RAWR_MF_OUT} ${RAWR_MF_HDR})
 endforeach()
+# Rexolution: one source, a pass per stage (0 .. 18, named at the top of the shader), symbols mf_rx_superres_<stage>_spv.
+foreach(RAWR_SR_STAGE RANGE 0 18)
+  set(RAWR_SR_NAME mf_rx_superres_${RAWR_SR_STAGE})
+  set(RAWR_SR_SRC ${RAWR_MF_DIR}/merge_rexture/shaders/rx_superres.comp)
+  set(RAWR_SR_SPV ${RAWR_MF_SPV_DIR}/prod/rx_superres_${RAWR_SR_STAGE}.spv)
+  set(RAWR_SR_HDR ${RAWR_MF_SPV_DIR}/${RAWR_SR_NAME}.h)
+  add_custom_command(OUTPUT ${RAWR_SR_SPV} ${RAWR_SR_HDR}
+    COMMAND ${GLSLC} --target-env=vulkan1.1 -O -DSTAGE=${RAWR_SR_STAGE} ${RAWR_SR_SRC} -o ${RAWR_SR_SPV}
+    COMMAND ${CMAKE_COMMAND} -DINPUT=${RAWR_SR_SPV} -DOUTPUT=${RAWR_SR_HDR} -DSYMBOL=${RAWR_SR_NAME}_spv -P ${RAWR_EMBED_BINARY_SCRIPT}
+    DEPENDS ${RAWR_SR_SRC} VERBATIM)
+  list(APPEND RAWR_MF_SPV_OUTPUTS ${RAWR_SR_SPV} ${RAWR_SR_HDR})
+endforeach()
 add_custom_target(raw_multiframe_gpu_shaders ALL DEPENDS ${RAWR_MF_SPV_OUTPUTS})
 
 add_library(raw_gpu_pipeline STATIC
@@ -192,6 +204,7 @@ add_library(raw_gpu_pipeline STATIC
   src/ResourceArena.cpp
   src/HdrPlusRecorder.cpp
   src/RextureRecorder.cpp
+  src/RextureSuperRes.cpp
   src/HotPixelRemoval.cpp
   src/RextureFrameScorer.cpp
   src/AndroidBurstCoordinator.cpp

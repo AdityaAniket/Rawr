@@ -643,6 +643,7 @@ class SettingsPreferencesRepository(context: Context, private val defaults: Sett
             multiframeRextureNativeRgb = p[Keys.multiframeRextureNativeRgb] ?: d.multiframeRextureNativeRgb,
             multiframeRextureDetailRestore = p[Keys.multiframeRextureDetailRestore] ?: d.multiframeRextureDetailRestore,
             multiframeRextureGrain = enumOrDefault(p[Keys.multiframeRextureGrain], d.multiframeRextureGrain),
+            multiframeRexolution = p[Keys.multiframeRexolution] ?: d.multiframeRexolution,
             multiframeRextureBracket = p[Keys.multiframeRextureBracket] ?: d.multiframeRextureBracket,
             multiframeQuadMerge = p[Keys.multiframeQuadMerge] ?: d.multiframeQuadMerge,
             multiframeTuning =
@@ -918,6 +919,7 @@ class SettingsPreferencesRepository(context: Context, private val defaults: Sett
         p[Keys.multiframeRextureNativeRgb] = v.multiframeRextureNativeRgb
         p[Keys.multiframeRextureDetailRestore] = v.multiframeRextureDetailRestore
         p[Keys.multiframeRextureGrain] = v.multiframeRextureGrain.name
+        p[Keys.multiframeRexolution] = v.multiframeRexolution
         p[Keys.multiframeRextureBracket] = v.multiframeRextureBracket
         p[Keys.multiframeQuadMerge] = v.multiframeQuadMerge
         // Noise-profile selection was removed (always burst-fitted).
@@ -1353,6 +1355,7 @@ class SettingsPreferencesRepository(context: Context, private val defaults: Sett
         val multiframeRextureNativeRgb = booleanPreferencesKey("multiframe_rexture_native_rgb")
         val multiframeRextureDetailRestore = booleanPreferencesKey("multiframe_rexture_detail_restore")
         val multiframeRextureGrain = stringPreferencesKey("multiframe_rexture_grain")
+        val multiframeRexolution = booleanPreferencesKey("multiframe_rexolution")
         val multiframeRextureBracket = booleanPreferencesKey("multiframe_rexture_bracket")
         val multiframeQuadMerge = booleanPreferencesKey("multiframe_quad_merge")
         val camera2NoiseModelEnabled = booleanPreferencesKey("camera2_noise_model_enabled")
