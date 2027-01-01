@@ -125,7 +125,7 @@ class ArtifactDiagnosticExporter(private val context: Context) {
     fun exportDiagnosticsBundle(tree: Uri, stamp: String): String {
         val present =
             DIAGNOSTIC_BUNDLE_FILES
-                .flatMap { listOf(File(privateFiles, it), File(privateFiles, "$it.1")) }
+                .flatMap { listOf(File(privateFiles, it), File(privateFiles, it.removeSuffix(".txt") + "1.txt")) }
                 .filter { it.isFile && it.length() > 0L }
         // Testers on other devices usually have no adb, so the bundle carries
         // this process's own logcat (readable without any permission).
@@ -614,9 +614,9 @@ class ArtifactDiagnosticExporter(private val context: Context) {
         private val DIAGNOSTIC_BUNDLE_FILES =
             listOf(
                 "rawrcam_validation_current.txt",
-                "rawrcam_dcg_session_audit.jsonl",
-                "rawrcam_post_session_pipeline_audit.jsonl",
-                "rawrcam_frame_audit.jsonl",
+                "rawrcam_dcg_session_audit.txt",
+                "rawrcam_post_session_pipeline_audit.txt",
+                "rawrcam_frame_audit.txt",
                 "rawrcam_internal_runtime_trace.txt"
             )
     }

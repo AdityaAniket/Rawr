@@ -94,7 +94,7 @@ SessionEngine::SessionEngine(std::string filesDir) : filesDir_(std::move(filesDi
                                                                                "/rawrcam_internal_runtime_trace.txt");
     diagnosticSink_->initialize();
     frameAuditWriter_ =
-        std::make_unique<rawrcam::diagnostics::FrameAuditWriter>(filesDir_ + "/rawrcam_frame_audit.jsonl");
+        std::make_unique<rawrcam::diagnostics::FrameAuditWriter>(filesDir_ + "/rawrcam_frame_audit.txt");
     realtime_.coordinator().setTonemapParams(look_.toneParams());
     realtime_.coordinator().setColorMode(colorMode_);
     realtime_.coordinator().setVideoOutput(&videoSession_);

@@ -55,8 +55,8 @@ void DiagnosticSink::File::append(const std::string& text) {
 }
 DiagnosticSink::DiagnosticSink(std::string filesDir)
     : validation_(filesDir + "/rawrcam_validation_current.txt"),
-      dcg_(filesDir + "/rawrcam_dcg_session_audit.jsonl"),
-      pipeline_(filesDir + "/rawrcam_post_session_pipeline_audit.jsonl") {}
+      dcg_(filesDir + "/rawrcam_dcg_session_audit.txt"),
+      pipeline_(filesDir + "/rawrcam_post_session_pipeline_audit.txt") {}
 void DiagnosticSink::initialize() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (enabled_) startFiles();

@@ -1178,7 +1178,7 @@ struct NativeCameraController::Impl final : CameraEventSink {
     // (up to 1.5 s), then a still-intent copy of the repeating request; the camera sets the exposure and fires.
     // Runs on the capture worker; the lock is not held across the wait.
     bool captureFlash(uint64_t requestId, uint32_t count) {
-        count = std::clamp<uint32_t>(count, 1u, 30u);
+        count = std::clamp<uint32_t>(count, 1u, 100u);
         bool manual = false;
         {
             std::lock_guard<std::mutex> lock(mutex);

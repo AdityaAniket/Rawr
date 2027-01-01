@@ -1015,7 +1015,7 @@ std::optional<LensRoute> readLens(const Json& l, std::string* error) {
         if (!readBufferCount(&object(p, "buffers"), "photo", r.photoBufferCount, error, r.lensId))
             return std::nullopt;
         r.photoIncludePreview = p->flag("includePreview", true);
-        r.mergeFrameLimit = uint32_t(std::clamp(p->num("mergeFrameLimit"), 0.0, 30.0));
+        r.mergeFrameLimit = uint32_t(std::clamp(p->num("mergeFrameLimit"), 0.0, 100.0));
         r.photoKeepsCorner = p->flag("keepCorner", false);
         r.mergeFramesOneByOne = p->flag("mergeFramesOneByOne", false);
         r.photoStream = photo;

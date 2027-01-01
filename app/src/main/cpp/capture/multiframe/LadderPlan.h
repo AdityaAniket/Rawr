@@ -19,11 +19,11 @@ namespace rawrcam::capture::multiframe {
 // Three per step also covers a lamp caught dark: kLadderShortFrameSpacingNs puts each at another point of the
 // mains pulse. The guard's single frame has no such cover.
 inline constexpr std::size_t kLadderFramesPerShortStep = 5u;
-inline constexpr std::size_t kLadderGuardFrames = 2u;
+inline constexpr std::size_t kLadderGuardFrames = 5u;
 // A deepest step at least this many times darker than the reference does the guard's job (nominally 64).
 inline constexpr double kLadderGuardGain = 48.0;
 inline constexpr std::size_t kLadderFramesPerLongStep = 5u;
-inline constexpr std::size_t kMaxLadderFrames = 17u;  // two short steps of three, the guard and the long pair
+inline constexpr std::size_t kMaxLadderFrames = 20u;  // 5 at -2 EV, 5 at -4 EV, 5 guard at -6 EV, 5 long
 // Frame duration of a short frame, so the next one starts this much later. A lamp can be fully off for part of each
 // pulse, and copies must not all land there. This is 3 2/3 pulses at 100 Hz and 4.4 at 120 Hz: thirds, and fifths two
 // apart, without having to know the mains frequency. (A 30 fps interval is four whole 120 Hz pulses.)

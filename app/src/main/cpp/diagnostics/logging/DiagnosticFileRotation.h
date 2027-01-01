@@ -11,7 +11,8 @@ namespace rawrcam::diagnostics {
 inline constexpr std::uint64_t kDiagnosticFileCapBytes = 4ull << 20;
 
 inline void rotateDiagnosticFile(const std::string& path) {
-    const std::string previous = path + ".1";
+    const std::size_t dot = path.rfind('.');
+    const std::string previous = (dot != std::string::npos) ? (path.substr(0, dot) + "1.txt") : (path + "1.txt");
     std::remove(previous.c_str());
     std::rename(path.c_str(), previous.c_str());
 }
