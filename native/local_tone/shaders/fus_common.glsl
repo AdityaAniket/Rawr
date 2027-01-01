@@ -25,7 +25,7 @@ vec3 rawrFusAces(vec3 color) {
                              vec3(-0.07367, -0.00605, 1.07602));
     color *= 1.0 / 0.6;
     color = inMat * color;
-    vec3 a = color * (color + 0.0245786) - 0.000090537;
+    vec3 a = color * (color + 0.0245786);
     vec3 b = color * (0.983729 * color + 0.4329510) + 0.238081;
     return clamp(outMat * (a / b), 0.0, 1.0);
 }

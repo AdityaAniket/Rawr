@@ -4,8 +4,8 @@
 // hdrb_warp_rgba.comp leaves them (black-subtracted, scaled to the reference exposure, times the fp16 storage scale); the mean
 // is kept in the same form for hdrb_finalize.comp.
 layout(local_size_x = 16, local_size_y = 16) in;
-layout(set = 0, binding = 0, rgba16f) readonly uniform image2D aligned;
-layout(set = 0, binding = 1, rgba16f) uniform image2D under;
+layout(set = 0, binding = 0, rgba32f) readonly uniform image2D aligned;
+layout(set = 0, binding = 1, rgba32f) uniform image2D under;
 layout(push_constant) uniform P {
     ivec2 size;
     float count;  // frames already in the mean (0: this is the first)

@@ -48,10 +48,16 @@ void main() {
     // guide. A compressed SDR target is not a valid substitute for the HDR
     // measurement: extrapolating with it produces outlines around edges.
     float luminance = rawrFusLightness(rawrFus709(pixel.rgb)).g + 0.00001;
-    float multiplier = max(a * luminance + b, 0.0) / luminance;
-    // Demo: keep near-black pixels from being boosted by a lot.
+    float safeLift = min(max(a * luminance + b, 0.0) / luminance, sqrt(pc.shadows));
+    float highlightFloor = 1.0 / sqrt(max(pc.highlights, 1.0));
+    float minMultiplier = max(highlightFloor * 0.25, 0.05);
+    float multiplier = max(safeLift, minMultiplier);
+    // Smooth near-black fade toward safeLift to prevent shadow-cliff black dots.
     const float threshold = 0.007;
-    if (luminance <= threshold) multiplier = mix(1.0, multiplier, (luminance / threshold) * (luminance / threshold));
+    if (luminance <= threshold) {
+        float t = clamp(luminance / threshold, 0.0, 1.0);
+        multiplier = mix(1.0, multiplier, t * t);
+    }
     imageStore(target, q, vec4(pixel.rgb * multiplier, pixel.a));
     if (pc.targetCount == 2u) {
         vec4 second = imageLoad(secondTarget, q);

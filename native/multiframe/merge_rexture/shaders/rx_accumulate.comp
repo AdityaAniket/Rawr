@@ -39,7 +39,7 @@ layout(set = 0, binding = 7, rgba16f) uniform image2D accSs2;    // sum of w^2 (
 // second frame of a pair (bound to the first frame's images when the pass handles one frame)
 layout(set = 0, binding = 8, r16ui) readonly uniform uimage2D rawU16B;
 layout(set = 0, binding = 10, r16f) readonly uniform image2D erB;
-layout(set = 0, binding = 12, rgba16f) uniform image2D fitAccI;       // detail fit sums (bs, c0, cE, cS)
+layout(set = 0, binding = 12, rgba32f) uniform image2D fitAccI;       // detail fit sums (bs, c0, cE, cS)
 layout(set = 0, binding = 14, rg16f) uniform image2D fitAcc2I;        // detail fit sums (cSE, cSW)
 layout(set = 0, binding = 15, rg16f) readonly uniform image2D fitBgI;  // base green (centre of bs)
 #ifdef RX_LADDER   // the variant for one short frame of an exposure ladder; normal and long frames take the ordinary variants

@@ -642,7 +642,7 @@ private const val HDR_PLUS_STRENGTH = 13f
 private const val HDR_PLUS_TILE_SIZE = 32f
 
 /** Frames one multiframe capture may merge (native capture journal limit). */
-const val MAX_BURST_FRAMES = 30
+const val MAX_BURST_FRAMES = 100
 
 object MultiframeSpecs {
     val maxFrames =
@@ -651,7 +651,7 @@ object MultiframeSpecs {
             "Maximum Frames",
             "Lower: faster but noisier. Higher: cleaner flats yet slightly softer edges, slower with more motion risk.",
             2f,
-            30f,
+            100f,
             17f,
             1f,
             0

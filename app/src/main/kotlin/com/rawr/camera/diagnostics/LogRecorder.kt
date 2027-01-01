@@ -20,7 +20,7 @@ object LogRecorder {
 
     @Synchronized
     fun start(context: Context) {
-        if (!com.rawr.camera.BuildConfig.DEBUG) return
+        if (com.rawr.camera.BuildConfig.BUILD_TYPE == "release") return
         if (process?.isAlive == true) return
         process = runCatching {
             ProcessBuilder(

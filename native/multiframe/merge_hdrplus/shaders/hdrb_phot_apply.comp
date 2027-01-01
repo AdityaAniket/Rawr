@@ -3,7 +3,7 @@
 // HDR+ Bracketed, photometric matching, step 3: bring the aligned frame onto the reference's brightness scale. Texels at or
 // above `limit` are near the frame's clip point, where hdrb_warp_rgba already blended in the reference, and stay as they are.
 layout(local_size_x = 16, local_size_y = 16) in;
-layout(set = 0, binding = 0, rgba16f) uniform image2D aligned;
+layout(set = 0, binding = 0, rgba32f) uniform image2D aligned;
 layout(std430, set = 0, binding = 1) readonly buffer Coef { vec2 c[]; } coef;
 layout(push_constant) uniform Params {
     ivec2 size;

@@ -12,9 +12,9 @@
 // was computed on (align-once mode: pass 0).
 layout(local_size_x = 16, local_size_y = 16) in;
 layout(set = 0, binding = 0, r32f) readonly uniform image2D compPadded;
-layout(set = 0, binding = 1, rgba16f) writeonly uniform image2D rgba;
+layout(set = 0, binding = 1, rgba32f) writeonly uniform image2D rgba;
 layout(std430, set = 0, binding = 2) readonly buffer Align { ivec2 v[]; } align;
-layout(set = 0, binding = 3, rgba16f) readonly uniform image2D substitute;  // the reference RGBA (same fp16 scale)
+layout(set = 0, binding = 3, rgba32f) readonly uniform image2D substitute;  // the reference RGBA (same fp16 scale)
 layout(push_constant) uniform P {
     ivec2 size;        // RGBA extent
     ivec2 crop;        // raw-pixel offset into the padded frame

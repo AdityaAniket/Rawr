@@ -93,7 +93,7 @@ void AmazeStillProcessor::buildPipeline() {
     cfg.height = height_;
     cfg.pattern = pattern_;
     cfg.inputMode = ::amaze::InputMode::PackedCfaRgba16fImage;
-    cfg.halfScratch = runtime_.float16Compute();
+    cfg.halfScratch = false;  // FP32 lossless scratch
     applyAmazeFastPolicy(cfg);
 
     const char* reason = nullptr;

@@ -6,7 +6,7 @@
 // reached this bin, makes the result ref + D / W_bin: frames rejected in a bin (or with nothing there) drop out of it. It is
 // per bin and not per tile because a gated frame still merges the bins where it agrees with the reference within the noise.
 layout(local_size_x = 8, local_size_y = 8) in;
-layout(set = 0, binding = 0, rgba16f) uniform image2D outFt;
+layout(set = 0, binding = 0, rgba32f) uniform image2D outFt;
 layout(set = 0, binding = 1, r32f) readonly uniform image2D wbin;
 layout(push_constant) uniform Params {
     int tilesX;

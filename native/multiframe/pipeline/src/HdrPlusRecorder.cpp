@@ -289,11 +289,11 @@ ScratchLayout makeHdrPlusFrequencyScratchLayout(const hp::FrequencyGeometry& f, 
         add(levelName(false, i), e, PixelStorage::R32Float, Lifetime::Companion);
         maxTiles = std::max<std::uint64_t>(maxTiles, std::uint64_t(g.levels[i].tilesX) * g.levels[i].tilesY);
     }
-    add("hdrq_ref_rgba", rgba, PixelStorage::RGBA16Float, Lifetime::Burst);
-    add("hdrq_aligned_rgba", rgba, PixelStorage::RGBA16Float, Lifetime::Companion);
+    add("hdrq_ref_rgba", rgba, PixelStorage::RGBA32Float, Lifetime::Burst);
+    add("hdrq_aligned_rgba", rgba, PixelStorage::RGBA32Float, Lifetime::Companion);
     add("hdrq_out_rgba", rgba, PixelStorage::RGBA32Float, Lifetime::Output);
-    add("hdrq_ref_ft", spectrum, PixelStorage::RGBA16Float, Lifetime::Burst, "");
-    add("hdrq_final_ft", spectrum, PixelStorage::RGBA16Float, Lifetime::Output, "end:hdrq_ref_ft");
+    add("hdrq_ref_ft", spectrum, PixelStorage::RGBA32Float, Lifetime::Burst, "");
+    add("hdrq_final_ft", spectrum, PixelStorage::RGBA32Float, Lifetime::Output, "end:hdrq_ref_ft");
     add("hdrq_rms", tiles, PixelStorage::RGBA32Float, Lifetime::Burst);
     add("hdrq_mismatch", tiles, PixelStorage::R32Float, Lifetime::Companion);
     add("hdrq_zmap", tiles, PixelStorage::R32Float, Lifetime::Companion);

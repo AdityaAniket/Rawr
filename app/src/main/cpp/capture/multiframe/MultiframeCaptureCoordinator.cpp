@@ -20,11 +20,11 @@
 namespace rawrcam::capture::multiframe {
 namespace {
 constexpr const char* kTag = "RawrCamNative";
-constexpr std::size_t kMultiframeCaptureFrames = 30u;
+constexpr std::size_t kMultiframeCaptureFrames = 100u;
 // A copied RAW slot becomes snapshot-ready only when its preview fence retires.
 // Keep one slot of headroom per in-flight preview frame so shutter capture can
 // obtain 30 ready frames without waiting on or starving the realtime pipeline.
-constexpr std::size_t kMultiframeRingFrames = kMultiframeCaptureFrames + rawrcam::imaging::kRealtimeFramesInFlight;
+constexpr std::size_t kMultiframeRingFrames = 128u;
 // Extra ring slots while the ladder capture is on: its frames plus two for the preview.
 constexpr std::size_t kLadderRingSlots = kMaxLadderFrames + 2u;
 // The ring is uncompressed RAW16 on the GPU. Its byte budget is the footprint

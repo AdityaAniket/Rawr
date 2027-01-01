@@ -502,7 +502,7 @@ void RendererEngine::prepare(DngSource& source, const std::string& path, const R
                     cfg.height = th;
                     cfg.pattern = static_cast<amaze::BayerPattern>(source.cfa);
                     cfg.inputMode = amaze::InputMode::NormalizedFloatBuffer;
-                    cfg.halfScratch = vulkan_.float16ComputeEnabled();
+                    cfg.halfScratch = false;  // FP32 lossless scratch
                     rawrcam::develop::applyAmazeFastPolicy(cfg);
                     auto& pipeline = amazePipelines[{tw, th}];
                     if (!pipeline)

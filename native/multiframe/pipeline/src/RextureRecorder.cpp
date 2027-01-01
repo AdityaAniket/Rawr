@@ -265,7 +265,7 @@ ScratchLayout makeRextureScratchLayout(const MultiframeGeometry& g, bool debug, 
     // full resolution; 1 x 1 placeholders when the fit is off (rx_accumulate binds them either way).
     const Extent2D fitExtent = detail ? g.output : Extent2D{1u, 1u};
     img("rx_fit_bg", fitExtent, PixelStorage::RG16Float, Lifetime::Burst);
-    img("rx_fit_acc", fitExtent, PixelStorage::RGBA16Float, Lifetime::Burst);
+    img("rx_fit_acc", fitExtent, PixelStorage::RGBA32Float, Lifetime::Burst);
     img("rx_fit_acc2", fitExtent, PixelStorage::RG16Float, Lifetime::Burst);
     auto bytes = [](const ImageSpec& s) {
         return static_cast<std::uint64_t>(s.extent.width) * s.extent.height * bytesPerPixel(s.storage);

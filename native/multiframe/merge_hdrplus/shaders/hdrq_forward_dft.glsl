@@ -4,10 +4,10 @@
 // memory. Output layout matches upstream: bin (dm, dn) of tile (tx, ty) is
 // at x = 2*(8*tx + dm) (+0 real, +1 imaginary), y = 8*ty + dn.
 layout(local_size_x = 8, local_size_y = 8) in;
-layout(set = 0, binding = 0, rgba16f) readonly uniform image2D src;
-layout(set = 0, binding = 1, rgba16f) writeonly uniform image2D ft;
+layout(set = 0, binding = 0, rgba32f) readonly uniform image2D src;
+layout(set = 0, binding = 1, rgba32f) writeonly uniform image2D ft;
 #ifdef RAWR_DFT_SEED
-layout(set = 0, binding = 2, rgba16f) writeonly uniform image2D seed;
+layout(set = 0, binding = 2, rgba32f) writeonly uniform image2D seed;
 #endif
 layout(push_constant) uniform P {
     ivec2 tiles;

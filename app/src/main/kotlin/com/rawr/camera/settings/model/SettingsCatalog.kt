@@ -12,7 +12,7 @@ import com.rawr.camera.model.ImageToneState
  */
 
 object SettingsCatalog {
-    const val DEFAULT_OUTPUT_COLOR_SPACE_ID = "output.srgb"
+    const val DEFAULT_OUTPUT_COLOR_SPACE_ID = "output.displayp3"
     const val OUTPUT_DISPLAY_P3_ID = "output.displayp3"
     const val DEFAULT_TRANSFER_FUNCTION_ID = "transfer.srgb"
 

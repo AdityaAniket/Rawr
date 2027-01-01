@@ -8,8 +8,8 @@
 // varying temporal merging"). One 16x16 workgroup per tile, one lane per
 // window pixel, tree reduction (upstream sums sequentially in one thread).
 layout(local_size_x = 16, local_size_y = 4) in;  // each thread handles four vertically adjacent window pixels (one 4x4 block row)
-layout(set = 0, binding = 0, rgba16f) readonly uniform image2D refRgba;
-layout(set = 0, binding = 1, rgba16f) readonly uniform image2D alignedRgba;
+layout(set = 0, binding = 0, rgba32f) readonly uniform image2D refRgba;
+layout(set = 0, binding = 1, rgba32f) readonly uniform image2D alignedRgba;
 layout(set = 0, binding = 2, rgba32f) readonly uniform image2D rms;
 layout(set = 0, binding = 3, r32f) writeonly uniform image2D mismatch;
 layout(set = 0, binding = 4, r32f) writeonly uniform image2D zmap;
