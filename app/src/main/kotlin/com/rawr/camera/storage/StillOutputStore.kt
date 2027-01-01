@@ -66,7 +66,7 @@ class StillOutputStore(
     ) {
         val primaryDng get() = if (multiframe) mergedDng else dng
         val requestedDngCount get() = listOfNotNull(dng, mergedDng).size - if (conditionalDng) 1 else 0
-        val baseName get() = jobName.removeSuffix(".dng")
+        val baseName get() = jobName.removeSuffix(".raw.dng").removeSuffix(".dng")
     }
 
     private data class PendingCapture(
@@ -117,10 +117,10 @@ class StillOutputStore(
         val output = try {
             PreparedCapture(
                 dng = if ((!multiframe && (dngEnabled || conditional)) || (multiframe && dngEnabled && saveBaseDng))
-                    target("$base.dng", "image/x-adobe-dng") else null,
-                mergedDng = if (multiframe && (dngEnabled || conditional)) target("$base$suffix.dng", "image/x-adobe-dng") else null,
+                    target("$base.raw.dng", "image/x-adobe-dng") else null,
+                mergedDng = if (multiframe && (dngEnabled || conditional)) target("$base$suffix.raw.dng", "image/x-adobe-dng") else null,
                 jpeg = if (jpegEnabled) target("$base$suffix.jpg", "image/jpeg") else null,
-                jobName = "$base.dng", multiframe = multiframe, conditionalDng = conditional,
+                jobName = "$base.raw.dng", multiframe = multiframe, conditionalDng = conditional,
                 capturedAt = wallClockMillis, recipe = recipe
             )
         } catch (error: Exception) {

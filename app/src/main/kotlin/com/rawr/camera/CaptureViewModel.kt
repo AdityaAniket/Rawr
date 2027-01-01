@@ -861,7 +861,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
                 is CaptureQuickEvent.SetLookRange -> c.withLookRange(event.value)
                 is CaptureQuickEvent.SetLookShadows -> c.withLookShadows(event.value)
                 is CaptureQuickEvent.SetMultiframeFrames -> c.editActiveMultiframeTuning {
-                    it.withValue(MultiframeNumericParameter.MaxFrames, event.frames.coerceIn(1, 30).toFloat())
+                    it.withValue(MultiframeNumericParameter.MaxFrames, event.frames.coerceIn(1, 100).toFloat())
                 }
                 CaptureQuickEvent.ToggleOwnMultiframe -> c.lastLensId?.let { lens ->
                     if (lens in c.multiframeTuningByLens) c.copy(multiframeTuningByLens = c.multiframeTuningByLens - lens)

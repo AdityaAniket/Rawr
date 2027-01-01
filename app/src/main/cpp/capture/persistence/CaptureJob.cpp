@@ -386,7 +386,7 @@ uint64_t payloadSize(const CaptureJob& job) {
     // A 200 MP RAW16 frame is 382 MiB.
     if (!f.width || !f.height || n > 1024 * MiB || f.packedRowStrideBytes != f.width * 2 || !f.metadata.cameraContext)
         throw std::runtime_error("capture_job_geometry_invalid");
-    if (job.multiframe && (job.metadata.size() < 2 || job.metadata.size() > 30 ||
+    if (job.multiframe && (job.metadata.size() < 2 || job.metadata.size() > capture::kMaxBurstFrames ||
                            job.parameters.size() != job.metadata.size() || job.referenceIndex >= job.metadata.size()))
         throw std::runtime_error("capture_job_burst_invalid");
     return n;
@@ -423,7 +423,7 @@ bool admitLocked(const std::string& filesDir, uint64_t rawBytes, bool cpuAcquisi
                  uint64_t& cpu) {
     struct statvfs disk{};
     const long pages = sysconf(_SC_PHYS_PAGES), pageSize = sysconf(_SC_PAGESIZE);
-    // Disk-backed bursts may contain up to 30 independently validated 1 GiB frames.
+    // Disk-backed bursts may contain up to 100 independently validated 1 GiB frames.
     // This bounds arithmetic; actual admission still checks available disk and CPU memory below.
     constexpr uint64_t maxBurstBytes = uint64_t(capture::kMaxBurstFrames) * 1024 * MiB;
     if (!rawBytes || rawBytes > maxBurstBytes || statvfs(filesDir.c_str(), &disk) != 0) return false;
@@ -574,7 +574,7 @@ void attachLensProfile(CaptureJob& job, const std::optional<geometry::LensDistor
 
 AcquiredRawJournal::AcquiredRawJournal(const std::string& filesDir, uint64_t frameBytes, uint32_t frames)
     : bytes_(frameBytes), expected_(frames) {
-    if (!bytes_ || bytes_ > 1024 * MiB || frames < 2 || frames > 30)
+    if (!bytes_ || bytes_ > 1024 * MiB || frames < 2 || frames > capture::kMaxBurstFrames)
         throw std::runtime_error("capture_job_acquisition_geometry_invalid");
     const auto directory = std::filesystem::path(filesDir) / "still_jobs";
     std::filesystem::create_directories(directory);

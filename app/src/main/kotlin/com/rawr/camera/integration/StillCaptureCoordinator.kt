@@ -204,7 +204,7 @@ class StillCaptureCoordinator(
                         multiframeRextureBracket = false,
                         multiframeTuningByLens = v.lastLensId?.let { v.multiframeTuningByLens - it } ?: v.multiframeTuningByLens,
                         multiframeTuning = t.copy(
-                            maxFrames = nightFrames.coerceIn(2, 30),
+                            maxFrames = nightFrames.coerceIn(2, 100),
                             mergeAlgorithm = if (t.mergeAlgorithm == MultiframeMergeAlgorithm.HdrPlusBracketed)
                                 MultiframeMergeAlgorithm.HdrPlusQuality else t.mergeAlgorithm,
                             // LONG (from apos-fandango's rawr-xiaomi14u): Smooth / Light trails go to his CPU stacker;
@@ -246,7 +246,7 @@ class StillCaptureCoordinator(
                     current.multiframeQuadMerge && tuning.mergeAlgorithm == MultiframeMergeAlgorithm.Rexture
                 ).also { frames ->
                     check(frames >= 0) { "Full-resolution acquisition failed; no replacement capture was submitted" }
-                }.coerceAtMost(30)
+                }.coerceAtMost(100)
             } else {
                 0
             }).also { nightFrameCount = it }
@@ -258,6 +258,13 @@ class StillCaptureCoordinator(
             "wallMs=${(android.os.SystemClock.elapsedRealtimeNanos() - acquireStartedNs) / 1e6}")
         val multiframe = multiframeFrames >= 2
         Log.i(TAG, "CAPTURE_MULTIFRAME enabled=${current.experimentalMultiframeEnabled} frames=$multiframeFrames")
+        com.rawr.camera.diagnostics.InAppLogBuffer.i(
+            TAG,
+            "CAPTURE_MULTIFRAME enabled=${current.experimentalMultiframeEnabled} frames=$multiframeFrames " +
+                "requested=${current.activeMultiframeTuning.zslFrames()} " +
+                "postShutter=${current.activeMultiframeTuning.allPostShutterFrames()} " +
+                "algo=${current.activeMultiframeTuning.mergeAlgorithm}"
+        )
         // File names count every merged frame, including HDR+ Bracketed's post-shutter dark frames.
         // A burst longer than requested already holds the long frames' slots (skipped).
         val postShutterFrames =
@@ -316,7 +323,7 @@ class StillCaptureCoordinator(
             } ?: -1
         val jpegFd = output.jpeg?.fd ?: diagnosticFd
         val jpegDisplayName =
-            output.jpeg?.displayName ?: output.jobName.removeSuffix(".dng") + ".diagnostic.jpg"
+            output.jpeg?.displayName ?: output.jobName.removeSuffix(".raw.dng").removeSuffix(".dng") + ".diagnostic.jpg"
         val rendererDisplayName = current.captureRendererDisplayName()
         val offsetMinutes = input.captureTime.utcOffsetMinutes
         // Single path arbitration point: the sealed config resolves to
@@ -376,7 +383,7 @@ class StillCaptureCoordinator(
                     deviceModel = DeviceNames.marketingModel(),
                     baseDngDisplayName = output.jobName,
                     mergedDngDisplayName = output.mergedDng?.displayName
-                        ?: "${output.baseName}${com.rawr.camera.storage.multiframeSuffix(namedFrames, bracketFrames, astro)}.dng",
+                        ?: "${output.baseName}${com.rawr.camera.storage.multiframeSuffix(namedFrames, bracketFrames, astro)}.raw.dng",
                     jpegDisplayName = jpegDisplayName,
                     dumpRzslRequested = zslPersistRequested,
                     multiframeTuning = current.activeMultiframeTuning,
@@ -451,7 +458,7 @@ class StillCaptureCoordinator(
                 )
             Log.i(TAG, "CAPTURE_ACCEPTED requestId=$requestId requestedNs=${input.requestedAtNs} jpeg=${output.jpeg != null}")
             if (zslPersistRequested) {
-                val baseName = output.jobName.removeSuffix(".dng")
+                val baseName = output.jobName.removeSuffix(".raw.dng").removeSuffix(".dng")
                 ContextCompat.startForegroundService(
                     application,
                     Intent(application, ZslBundleExportService::class.java)
@@ -463,7 +470,7 @@ class StillCaptureCoordinator(
             if (artifactExportRequested) {
                 artifactRequests[requestId] =
                     ArtifactRequest(
-                        output.jobName.removeSuffix(".dng"),
+                        output.jobName.removeSuffix(".raw.dng").removeSuffix(".dng"),
                         scratchJpeg,
                         zslPersistRequested,
                         current.saveLocationId

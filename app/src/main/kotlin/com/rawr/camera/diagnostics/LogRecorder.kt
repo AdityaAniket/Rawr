@@ -21,12 +21,17 @@ object LogRecorder {
     @Synchronized
     fun start(context: Context) {
         if (com.rawr.camera.BuildConfig.BUILD_TYPE == "release") return
+        InAppLogBuffer.install(context)
         if (process?.isAlive == true) return
         process = runCatching {
             ProcessBuilder(
                 "logcat", "-v", "threadtime", "-b", "main,system,crash",
                 "-f", File(context.filesDir, FILE).path, "-r", "2048", "-n", "3"
             ).redirectErrorStream(true).start()
+        }.onSuccess {
+            InAppLogBuffer.i("LogRecorder", "logcat subprocess started")
+        }.onFailure { err ->
+            InAppLogBuffer.w("LogRecorder", "logcat subprocess unavailable; using in-app buffer", err)
         }.getOrNull()
         if (!hangWatchStarted) {
             hangWatchStarted = true  // one watch per process, however often the screen is recreated
@@ -48,10 +53,18 @@ object LogRecorder {
                 if (reported) continue
                 reported = true
                 android.util.Log.e("RawrHang", "MAIN_THREAD_BLOCKED >3s, all threads:")
+                InAppLogBuffer.e("RawrHang", "MAIN_THREAD_BLOCKED >3s, all threads:")
                 for ((t, stack) in Thread.getAllStackTraces()) {
-                    android.util.Log.e("RawrHang", "thread ${t.name} state=${t.state}")
-                    for (frame in stack.take(40)) android.util.Log.e("RawrHang", "    at $frame")
+                    val header = "thread ${t.name} state=${t.state}"
+                    android.util.Log.e("RawrHang", header)
+                    InAppLogBuffer.e("RawrHang", header)
+                    for (frame in stack.take(40)) {
+                        val line = "    at $frame"
+                        android.util.Log.e("RawrHang", line)
+                        InAppLogBuffer.e("RawrHang", line)
+                    }
                 }
+                InAppLogBuffer.flushToFile()
             }
         }, "rawr-hang-watch").apply { isDaemon = true }.start()
     }

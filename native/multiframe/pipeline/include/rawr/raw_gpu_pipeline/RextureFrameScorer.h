@@ -40,7 +40,7 @@ class RextureFrameScorer final {
     VkCommandPool commandPool_ = VK_NULL_HANDLE;
     VkCommandBuffer command_ = VK_NULL_HANDLE;
     VkFence fence_ = VK_NULL_HANDLE;
-    static constexpr std::uint32_t kMaxFrames = 32;
+    static constexpr std::uint32_t kMaxFrames = 128;
 };
 
 }  // namespace rawr::raw_gpu_pipeline

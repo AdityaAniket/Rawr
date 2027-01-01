@@ -166,6 +166,12 @@ class ArtifactDiagnosticExporter(private val context: Context) {
                         input.buffered().use { it.copyTo(z) }
                         z.closeEntry()
                     }
+                    val inAppLogFile = com.rawr.camera.diagnostics.InAppLogBuffer.flushToFile(context)
+                    if (inAppLogFile != null && inAppLogFile.isFile && inAppLogFile.length() > 0L) {
+                        z.putNextEntry(java.util.zip.ZipEntry("in_app_log.txt"))
+                        inAppLogFile.inputStream().buffered().use { it.copyTo(z) }
+                        z.closeEntry()
+                    }
                     if (logcat != null) {
                         z.putNextEntry(java.util.zip.ZipEntry("logcat.txt"))
                         z.write(deviceHeader().toByteArray())

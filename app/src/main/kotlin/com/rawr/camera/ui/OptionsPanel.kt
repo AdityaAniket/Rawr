@@ -74,7 +74,7 @@ internal fun OptionsPanel(
 ) {
     val nightOn by com.rawr.camera.night.NightSettings.modeOn.collectAsState()
     val meterKey = DockLayout.hasKey("meter", quick.isVideo, nightOn)
-    val maxFrames = if (quick.frameLimit > 0) quick.frameLimit else 30
+    val maxFrames = if (quick.frameLimit > 0) quick.frameLimit else 100
     val defaultFrames = MultiframeTuning().maxFrames.coerceIn(1, maxFrames)
     val reset = rememberLensReset(quick.lensId.orEmpty(), onEvent,
         if (quick.multiframeEnabled && !quick.isVideo) defaultFrames else null)

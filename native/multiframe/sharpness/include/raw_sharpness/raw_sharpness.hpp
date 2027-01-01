@@ -35,7 +35,7 @@ class RawSharpness {
    public:
     using Submit = std::function<void(const VkSubmitInfo&, VkFence)>;
 
-    static constexpr std::uint32_t kMaxFrames = 30;
+    static constexpr std::uint32_t kMaxFrames = 100;
     static constexpr std::uint32_t kWorkgroups = 64;
 
     RawSharpness() = default;

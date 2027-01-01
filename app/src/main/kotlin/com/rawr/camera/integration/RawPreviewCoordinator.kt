@@ -368,7 +368,7 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
 
     /** Frames frozen; more than maxFrames when native folded the long frames into the burst. */
     fun prepareExperimentalMultiframe(maxFrames: Int, longFrames: Int = 0, bracket: Boolean = false, quadMerge: Boolean = false): Int =
-        native.prepareExperimentalMultiframe(nativeHandle, maxFrames.coerceIn(2, 30), longFrames.coerceIn(0, 28), bracket, quadMerge)
+        native.prepareExperimentalMultiframe(nativeHandle, maxFrames.coerceIn(2, 100), longFrames.coerceIn(0, 98), bracket, quadMerge)
 
     fun preparedBracketFrameCount(): Int = native.preparedBracketFrameCount(nativeHandle)
 
@@ -407,7 +407,7 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
     fun setLocalTone(shadowsEv: Float, tuning: com.rawr.camera.settings.model.LocalToneTuning) = postNative {
         native.setLocalTone(nativeHandle, shadowsEv, tuning.highlightsEv, tuning.sigma, tuning.coarsestMip, tuning.boostLocalContrast, tuning.shadowDetail)
     }
-    fun setExpectedMergeFrames(frames: Int) = postNative { native.setExpectedMergeFrames(nativeHandle, frames.coerceIn(1, 30)) }
+    fun setExpectedMergeFrames(frames: Int) = postNative { native.setExpectedMergeFrames(nativeHandle, frames.coerceIn(1, 100)) }
 
     fun setAutoMinFps(fps: Int) = postNative { native.setAutoMinFps(nativeHandle, fps) }
     fun setAePriorityDisabled(disabled: Boolean) = postNative { native.setAePriorityDisabled(nativeHandle, disabled) }
