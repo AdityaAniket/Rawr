@@ -155,12 +155,12 @@ int main() {
             for (uint32_t mx = 0; mx < mw; ++mx) m[size_t(my) * mw + mx] = (4 * my < 64 && 4 * mx < 224) ? 1.0f : 0.3f;
         const auto usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         auto rawI = vktest::mkImg(c.pd, c.dev, W, H, VK_FORMAT_R16_UINT, usage);
-        auto outI = vktest::mkImg(c.pd, c.dev, W, H, VK_FORMAT_R16G16B16A16_SFLOAT, usage);
-        auto motI = vktest::mkImg(c.pd, c.dev, gw, gh, VK_FORMAT_R16G16_SFLOAT, usage);
+        auto outI = vktest::mkImg(c.pd, c.dev, W, H, VK_FORMAT_R32G32B32A32_SFLOAT, usage);
+        auto motI = vktest::mkImg(c.pd, c.dev, gw, gh, VK_FORMAT_R32G32_SFLOAT, usage);
         auto mI = vktest::mkImg(c.pd, c.dev, mw, mh, VK_FORMAT_R32_SFLOAT, usage);
-        auto gA = vktest::mkImg(c.pd, c.dev, cw, ch, VK_FORMAT_R16_SFLOAT, usage);
-        auto gB = vktest::mkImg(c.pd, c.dev, cw, ch, VK_FORMAT_R16_SFLOAT, usage);
-        auto dI = vktest::mkImg(c.pd, c.dev, W, H, VK_FORMAT_R16G16B16A16_SFLOAT, usage);
+        auto gA = vktest::mkImg(c.pd, c.dev, cw, ch, VK_FORMAT_R32_SFLOAT, usage);
+        auto gB = vktest::mkImg(c.pd, c.dev, cw, ch, VK_FORMAT_R32_SFLOAT, usage);
+        auto dI = vktest::mkImg(c.pd, c.dev, W, H, VK_FORMAT_R32G32B32A32_SFLOAT, usage);
         const VkDeviceSize rawB = VkDeviceSize(W) * H * 2, outB = VkDeviceSize(W) * H * 8, motB = VkDeviceSize(gw) * gh * 4, mB = VkDeviceSize(mw) * mh * 4;
         const auto host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
         auto up = vktest::mkBuf(c.pd, c.dev, rawB + outB + motB + mB, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host);

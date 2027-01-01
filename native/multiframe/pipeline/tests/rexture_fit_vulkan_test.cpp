@@ -124,10 +124,10 @@ Result run(Gpu& gpu, const std::vector<uint16_t>& raw, const std::vector<uint16_
     auto& c = gpu.c;
     const auto usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     auto rawI = vktest::mkImg(c.pd, c.dev, W, H, VK_FORMAT_R16_UINT, usage);
-    auto bgI = vktest::mkImg(c.pd, c.dev, W, H, VK_FORMAT_R16G16_SFLOAT, usage);
-    auto accI = vktest::mkImg(c.pd, c.dev, W, H, VK_FORMAT_R16G16B16A16_SFLOAT, usage);
-    auto acc2I = vktest::mkImg(c.pd, c.dev, W, H, VK_FORMAT_R16G16_SFLOAT, usage);
-    auto outI = vktest::mkImg(c.pd, c.dev, W, H, VK_FORMAT_R16G16B16A16_SFLOAT, usage);
+    auto bgI = vktest::mkImg(c.pd, c.dev, W, H, VK_FORMAT_R32G32_SFLOAT, usage);
+    auto accI = vktest::mkImg(c.pd, c.dev, W, H, VK_FORMAT_R32G32B32A32_SFLOAT, usage);
+    auto acc2I = vktest::mkImg(c.pd, c.dev, W, H, VK_FORMAT_R32G32_SFLOAT, usage);
+    auto outI = vktest::mkImg(c.pd, c.dev, W, H, VK_FORMAT_R32G32B32A32_SFLOAT, usage);
     const VkDeviceSize n = VkDeviceSize(W) * H, rawB = n * 2, accB = n * 8, acc2B = n * 4, outB = n * 8, bgB = n * 4;
     const auto host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     auto up = vktest::mkBuf(c.pd, c.dev, rawB + accB + acc2B + outB, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host);

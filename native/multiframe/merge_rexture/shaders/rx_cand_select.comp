@@ -12,7 +12,7 @@
 
 layout(local_size_x = 8, local_size_y = 8) in;   // each thread handles 4 pixels of the 16 x 16 tile
 #ifdef RX_LEAN   // production: the fp16 pyramid, the moving frame filtered by the sampler (clamp to edge)
-layout(set = 0, binding = 0, r16f) readonly uniform image2D refI;
+layout(set = 0, binding = 0, r32f) readonly uniform image2D refI;
 layout(set = 0, binding = 1) uniform sampler2D movS;
 #else
 layout(set = 0, binding = 0, r32f) readonly uniform image2D refI;

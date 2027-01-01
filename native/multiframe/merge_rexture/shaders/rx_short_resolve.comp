@@ -3,7 +3,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "rx_rgb9e5.glsl"
 layout(local_size_x = 16, local_size_y = 16) in;
-layout(set = 0, binding = 0, rgba16f) readonly uniform image2D sumsI;
+layout(set = 0, binding = 0, rgba32f) readonly uniform image2D sumsI;
 layout(set = 0, binding = 1, r32ui) writeonly uniform uimage2D shortI;
 
 void main() {

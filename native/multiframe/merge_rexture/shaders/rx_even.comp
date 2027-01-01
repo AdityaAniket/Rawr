@@ -30,12 +30,12 @@
 //   op 6: level = l: gains a_l on the grid of level l + 1
 //   op 7: level = l: R_l = up(R_{l+1}) + a_l w_l (R_6 = G_6); l = 0 writes linear_output in place (reads its own pixel)
 layout(local_size_x = 16, local_size_y = 16) in;
-layout(set = 0, binding = 0, rgba16f) uniform image2D outI;    // linear_output = G_0
-layout(set = 0, binding = 1, rgba16f) uniform image2D atlasI;  // G_1 .. G_6 at row 0, R_1 .. R_5 at row rrow
-layout(set = 0, binding = 2, rgba16f) uniform image2D gainI;   // A_0 .. A_5 at row 0, a_0 .. a_5 at row rrow
+layout(set = 0, binding = 0, rgba32f) uniform image2D outI;    // linear_output = G_0
+layout(set = 0, binding = 1, rgba32f) uniform image2D atlasI;  // G_1 .. G_6 at row 0, R_1 .. R_5 at row rrow
+layout(set = 0, binding = 2, rgba32f) uniform image2D gainI;   // A_0 .. A_5 at row 0, a_0 .. a_5 at row rrow
 layout(set = 0, binding = 3, r32f) readonly uniform image2D mI;
-layout(set = 0, binding = 4, r16f) uniform image2D refA;
-layout(set = 0, binding = 5, r16f) uniform image2D refB;
+layout(set = 0, binding = 4, r32f) uniform image2D refA;
+layout(set = 0, binding = 5, r32f) uniform image2D refB;
 layout(push_constant) uniform P {
     int op, level, w, h;
     float alpha, beta;

@@ -56,7 +56,7 @@ constexpr int kIterations = 3;     // 2 left coarser grain and more ripple along
 // Share of a step a dispatch over one full strip of 4 frames costs, in ms on Adreno 840; a step closes at kStepCost, so the
 // preview waits no longer than about a frame.
 constexpr double kStepCost = 16.0;
-constexpr VkFormat kHalf4 = VK_FORMAT_R16G16B16A16_SFLOAT;
+constexpr VkFormat kHalf4 = VK_FORMAT_R32G32B32A32_SFLOAT;
 
 struct GpuFrame {   // rx_superres.comp: Frame
     float median[2];
@@ -74,21 +74,6 @@ std::uint32_t groups(std::uint32_t n) { return (n + kGroup - 1u) / kGroup; }
 std::uint32_t scaled(std::uint32_t raw, double scale) { return std::uint32_t(std::floor(raw * scale + 1e-6)); }
 std::uint32_t paddedTo26(std::uint32_t n) { return (n + 25u) / 26u * 26u; }
 
-// Finite values within the half range only (flows).
-std::uint16_t toHalf(float v) {
-    std::uint32_t u;
-    std::memcpy(&u, &v, sizeof(u));
-    const std::uint32_t sign = (u >> 16) & 0x8000u, mantissa = u & 0x7fffffu;
-    const int exponent = int((u >> 23) & 0xffu) - 112;
-    if (exponent >= 31) return std::uint16_t(sign | 0x7bffu);
-    if (exponent <= 0) {
-        if (exponent < -10) return std::uint16_t(sign);
-        const std::uint32_t m = mantissa | 0x800000u;
-        const int shift = 14 - exponent;
-        return std::uint16_t(sign | ((m + (1u << (shift - 1))) >> shift));
-    }
-    return std::uint16_t(sign | ((std::uint32_t(exponent) << 10) + ((mantissa + 0x1000u) >> 13)));
-}
 float median(std::vector<float>& v) {
     const auto mid = v.begin() + std::ptrdiff_t(v.size() / 2u);
     std::nth_element(v.begin(), mid, v.end());
@@ -125,7 +110,7 @@ std::uint64_t RextureSuperRes::estimateBytes(std::uint32_t width, std::uint32_t 
     const std::uint64_t window = std::uint64_t(grid.width + 2u * kMargin) * (kStripRows + 2u * kMargin);
     // Five half-float and three 4-byte images at the output size meet in one phase; the weights take a byte per frame and raw
     // pixel.
-    return std::uint64_t(out.width) * out.height * 8u + strip * 8u * 7u + window * (8u * 2u + frames + 3u) +
+    return std::uint64_t(out.width) * out.height * 16u + strip * 16u * 7u + window * (16u * 2u + frames + 3u) +
            std::uint64_t(width / 4u) * (height / 4u) * frames * 2u + (32u << 20);
 }
 std::uint32_t RextureSuperRes::memoryType(std::uint32_t bits, VkMemoryPropertyFlags flags) const {
@@ -319,10 +304,10 @@ void RextureSuperRes::prepare(VkPhysicalDevice physical, VkDevice device, std::u
         scalars_ = makeBuffer(8u * sizeof(float), true);
         const VkDeviceSize maskWords = (VkDeviceSize(width) * height + 31u) / 32u;
         kept_ = makeBuffer(((flowWords + trustWords + blockWords) * frames + maskWords) * sizeof(std::uint32_t), false);
-        upload_ = makeBuffer(flowWords * 2u * frames * sizeof(std::uint16_t), false);
+        upload_ = makeBuffer(flowWords * 2u * frames * sizeof(float), false);
         constexpr VkImageUsageFlags in = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        flow_ = makeImage(flowWidth, flowHeight, VK_FORMAT_R16G16_SFLOAT, in, frames);
-        inverse_ = makeImage(flowWidth, flowHeight, VK_FORMAT_R16G16_SFLOAT, in, frames);
+        flow_ = makeImage(flowWidth, flowHeight, VK_FORMAT_R32G32_SFLOAT, in, frames);
+        inverse_ = makeImage(flowWidth, flowHeight, VK_FORMAT_R32G32_SFLOAT, in, frames);
         trust_ = makeImage(trustWidth_, trustHeight_, VK_FORMAT_R8_UNORM, in, frames);
         const auto out = outputSize();
         output_ = makeImage(out.width, out.height, kHalf4,
@@ -363,8 +348,8 @@ void RextureSuperRes::makeWorkImages() {
     add(energy_[1], hw, hh, kHalf4, Smooth, Smooth);
     add(noise_[1], hw, hh, kHalf4, Smooth, Smooth);
     add(residual_, ow, oh, kHalf4, Prepare, Iterate);
-    add(smooth_, ow, oh, VK_FORMAT_R16G16_SFLOAT, Prepare, Iterate);
-    for (Image* i : {&diagonal_, &pull_}) add(*i, ow, oh, VK_FORMAT_B10G11R11_UFLOAT_PACK32, Prepare, Iterate);
+    add(smooth_, ow, oh, VK_FORMAT_R32G32_SFLOAT, Prepare, Iterate);
+    for (Image* i : {&diagonal_, &pull_}) add(*i, ow, oh, kHalf4, Prepare, Iterate);
     for (Image& i : model_) add(i, W, H, kHalf4, Iterate, Iterate);
     for (Image* i : {&direction_, &solved_, &applied_}) add(*i, ow, oh, kHalf4, Iterate, Iterate);
     std::uint32_t types = ~0u;
@@ -561,8 +546,8 @@ void RextureSuperRes::solveFrames(const Input& in) {
             for (int c = 0; c < 2; ++c)
                 out[c] = (1.0f - v) * ((1.0f - u) * q[c] + u * q[c + 2]) + v * ((1.0f - u) * q[2 * gw + c] + u * q[2 * gw + c + 2]);
         };
-        auto* up = static_cast<std::uint16_t*>(upload_.mapped) + std::size_t(f) * cells * 2u;
-        auto* back = static_cast<std::uint16_t*>(upload_.mapped) + (std::size_t(frames_) + f) * cells * 2u;
+        auto* up = static_cast<float*>(upload_.mapped) + std::size_t(f) * cells * 2u;
+        auto* back = static_cast<float*>(upload_.mapped) + (std::size_t(frames_) + f) * cells * 2u;
         for (int y = 0; y < gh; ++y)
             for (int x = 0; x < gw; ++x) {
                 const float X = 16.0f * (float(x) + 0.5f) - 0.5f, Y = 16.0f * (float(y) + 0.5f) - 0.5f;
@@ -573,10 +558,10 @@ void RextureSuperRes::solveFrames(const Input& in) {
                     py = Y - v[1];
                 }
                 const std::size_t k = 2u * std::size_t(y * gw + x);
-                back[k] = toHalf(X - px - t.median[0]);
-                back[k + 1u] = toHalf(Y - py - t.median[1]);
-                up[k] = toHalf(fl[k] - t.median[0]);
-                up[k + 1u] = toHalf(fl[k + 1u] - t.median[1]);
+                back[k] = X - px - t.median[0];
+                back[k + 1u] = Y - py - t.median[1];
+                up[k] = fl[k] - t.median[0];
+                up[k + 1u] = fl[k + 1u] - t.median[1];
             }
     };
     if (!in.defects.empty()) {
@@ -627,7 +612,11 @@ void RextureSuperRes::planSteps(const Input& in) {
     base.unit = 16.0f * base.noiseB * least * least;
 
     const std::uint32_t W = windowWidth_, H = windowHeight_, ow = outWidth_, oh = outHeight_, hw = (ow + 1u) / 2u, hh = (oh + 1u) / 2u;
-    const auto lin = [&](std::uint32_t b, const Image& i) { return Sampled{b, i.view, linear_}; };
+    VkFormatProperties fp32Props{};
+    vkGetPhysicalDeviceFormatProperties(physical_, VK_FORMAT_R32G32B32A32_SFLOAT, &fp32Props);
+    const bool fp32Linear = (fp32Props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
+    const VkSampler linSampler = fp32Linear ? linear_ : nearest_;
+    const auto lin = [&](std::uint32_t b, const Image& i) { return Sampled{b, i.view, linSampler}; };
     const auto near = [&](std::uint32_t b, const Image& i) { return Sampled{b, i.view, nearest_}; };
     const auto edge = [&](std::uint32_t b, const Image& i) { return Sampled{b, i.view, border_}; };
     const auto out = [&](std::uint32_t b, const Image& i) { return Stored{16u + b, 0u, i.view}; };
@@ -678,7 +667,7 @@ void RextureSuperRes::planSteps(const Input& in) {
     const VkDescriptorSet apply = makeSet({near(0, direction_), near(1, smooth_), near(2, pull_)}, {out(0, applied_)});
     const VkDescriptorSet move = makeSet({near(0, direction_), near(1, applied_), near(2, smooth_), near(5, diagonal_)},
                                          {out(0, z_), out(1, residual_), out(2, solved_)});
-    const VkDescriptorSet settle = makeSet({near(0, z_), {1, in.merged, linear_}}, {out(0, output_)});
+    const VkDescriptorSet settle = makeSet({near(0, z_), {1, in.merged, linSampler}}, {out(0, output_)});
 
     steps_.push_back({[this](VkCommandBuffer cmd) {   // the frames' maps, from the host-visible buffers into images
         const std::size_t cells = std::size_t(flowWidth_) * flowHeight_;
@@ -694,7 +683,7 @@ void RextureSuperRes::planSteps(const Input& in) {
             vkCmdCopyBufferToImage(cmd, from, to.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
         };
         copy(upload_.buffer, 0, 0, flow_, flowWidth_, flowHeight_);
-        copy(upload_.buffer, VkDeviceSize(frames_) * cells * 2u * sizeof(std::uint16_t), 0, inverse_, flowWidth_, flowHeight_);
+        copy(upload_.buffer, VkDeviceSize(frames_) * cells * 2u * sizeof(float), 0, inverse_, flowWidth_, flowHeight_);
         copy(kept_.buffer, trustAt, trustRow, trust_, trustWidth_, trustHeight_);
         memoryBarrier(cmd);
     }});

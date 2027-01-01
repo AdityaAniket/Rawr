@@ -488,7 +488,7 @@ void MultiframeOutputAdapter::prepare(VkImageView mergedView, std::uint32_t lscW
     const bool siteChromaOn = !packedCfa && siteChroma.enabled && siteChroma.cfa <= 3u &&
                               std::isfinite(siteChroma.whiteBalanceR) && siteChroma.whiteBalanceR > 0.0f &&
                               std::isfinite(siteChroma.whiteBalanceB) && siteChroma.whiteBalanceB > 0.0f;
-    createImage(VK_FORMAT_R16_SFLOAT, siteChromaOn ? width_ : 1u, siteChromaOn ? height_ : 1u, greenAlt_, greenAltMemory_,
+    createImage(VK_FORMAT_R32_SFLOAT, siteChromaOn ? width_ : 1u, siteChromaOn ? height_ : 1u, greenAlt_, greenAltMemory_,
                 greenAltView_);
     VkBufferCreateInfo bi{}; bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     bi.size = bytes; bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;

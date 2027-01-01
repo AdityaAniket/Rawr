@@ -28,13 +28,13 @@ layout(set = 0, binding = 0, r16ui) readonly uniform uimage2D rawU16;   // the s
 layout(set = 0, binding = 1, rg32f) uniform image2D sumI;     // half resolution: (sum of weight x green, sum of weight)
 layout(set = 0, binding = 2, rg32f) uniform image2D flowI;
 layout(set = 0, binding = 3, rg32f) uniform image2D brightI;
-layout(set = 0, binding = 4, rg16f) uniform image2D frameI;    // half resolution: (green, unclipped)
-layout(set = 0, binding = 5, rg16f) uniform image2D mergedI;   // half resolution: (green, measured)
+layout(set = 0, binding = 4, rg32f) uniform image2D frameI;    // half resolution: (green, unclipped)
+layout(set = 0, binding = 5, rg32f) uniform image2D mergedI;   // half resolution: (green, measured)
 layout(set = 0, binding = 6, rgba32f) uniform image2D tileA;   // MATCH: (shift x, shift y, confidence, shape); SUMS: (judged, dark, merged, frame)
 layout(set = 0, binding = 7, rgba32f) uniform image2D tileB;   // (steady, lamp off, has matched)
 layout(set = 0, binding = 8, rg32f) uniform image2D predictI;  // where the next frame's search starts
 layout(set = 0, binding = 9, r32f) uniform image2D blownI;
-layout(set = 0, binding = 10, r16f) uniform image2D baseI;     // half resolution: the base's green, cut off at white
+layout(set = 0, binding = 10, r32f) uniform image2D baseI;     // half resolution: the base's green, cut off at white
 
 layout(push_constant) uniform P {
     vec4 black;

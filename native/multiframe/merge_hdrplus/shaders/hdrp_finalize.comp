@@ -5,7 +5,7 @@
 // a full-precision R32F CFA plane for the 16-bit merged DNG projection.
 layout(local_size_x = 16, local_size_y = 16) in;
 layout(set = 0, binding = 0, r32f) readonly uniform image2D accum;
-layout(set = 0, binding = 1, rgba16f) writeonly uniform image2D outputImage;
+layout(set = 0, binding = 1, rgba32f) writeonly uniform image2D outputImage;
 layout(set = 0, binding = 2, r32f) writeonly uniform image2D cfaImage;
 layout(push_constant) uniform P {
     vec4 black;  // reference black per (y&1)*2+(x&1) phase

@@ -17,10 +17,10 @@
 //   op 2 (after the grain pass): linear_output += (g - green) / wb per channel: the green detail added as grey, colour untouched
 layout(local_size_x = 16, local_size_y = 16) in;
 layout(set = 0, binding = 0, r16ui) readonly uniform uimage2D rawU16;   // base frame
-layout(set = 0, binding = 1, rg16f) uniform image2D fitBg;             // (base green, its 3 x 3 standard deviation); after op 1: (g, -)
+layout(set = 0, binding = 1, rg32f) uniform image2D fitBg;             // (base green, its 3 x 3 standard deviation); after op 1: (g, -)
 layout(set = 0, binding = 2, rgba32f) readonly uniform image2D fitAcc; // (bs, c0, cE, cS)
-layout(set = 0, binding = 3, rgba16f) uniform image2D outI;            // linear_output
-layout(set = 0, binding = 6, rg16f) uniform image2D fitAcc2;           // (cSE, cSW); after op 2 with keep: (what it added, -)
+layout(set = 0, binding = 3, rgba32f) uniform image2D outI;            // linear_output
+layout(set = 0, binding = 6, rg32f) uniform image2D fitAcc2;           // (cSE, cSW); after op 2 with keep: (what it added, -)
 layout(push_constant) uniform P {
     vec4 black;
     float white;

@@ -9,7 +9,7 @@
 // regression (which is softer on fine texture). Values stay float: an
 // integer RAW projection would quantize the merge's sub-code shadow detail.
 layout(local_size_x = 16, local_size_y = 16) in;
-layout(binding = 0, rgba16f) readonly uniform image2D mergedRgb;
+layout(binding = 0, rgba32f) readonly uniform image2D mergedRgb;
 layout(binding = 1, rgba16f) writeonly uniform image2D packedCfa;
 layout(binding = 2, r16ui) writeonly uniform uimage2D clipState;
 // Optional reference-frame sensor evidence (1A), as in prepare_rgb.comp.

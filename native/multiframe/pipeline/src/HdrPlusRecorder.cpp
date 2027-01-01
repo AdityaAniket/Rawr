@@ -301,7 +301,7 @@ ScratchLayout makeHdrPlusFrequencyScratchLayout(const hp::FrequencyGeometry& f, 
     add("hdrq_total_mismatch", tiles, PixelStorage::R32Float, Lifetime::Output);
     add("hdrp_accum", raw, PixelStorage::R32Float, Lifetime::Output);
     // Written only by finalize, after every pass: the reference and running spectra are dead by then and share their memory.
-    add("hdrp_output", raw, PixelStorage::RGBA16Float, Lifetime::Output, "start:hdrq_ref_ft");
+    add("hdrp_output", raw, PixelStorage::RGBA32Float, Lifetime::Output, "start:hdrq_ref_ft");
     add("hdrp_cfa", raw, PixelStorage::R32Float, Lifetime::Output, "end:hdrp_output");
     const auto addBuffer = [&](const char* name, std::uint64_t bytes) {
         l.buffers.push_back({name, bytes, Lifetime::Companion});

@@ -1,7 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 layout(local_size_x = 16, local_size_y = 16) in;
-layout(binding = 0, rgba16f) readonly uniform image2D mergedRgb;
+layout(binding = 0, rgba32f) readonly uniform image2D mergedRgb;
 layout(binding = 1, rgba16f) writeonly uniform image2D outRgb;
 layout(binding = 2, r16ui) writeonly uniform uimage2D clipState;
 layout(std430, binding = 3) readonly buffer LensShading { vec4 gains[]; } lsc;
@@ -11,7 +11,7 @@ layout(std430, binding = 3) readonly buffer LensShading { vec4 gains[]; } lsc;
 layout(binding = 4, r16ui) readonly uniform uimage2D refRaw;
 // Site chroma only: the re-estimated green of prepare_green.comp (equal to the merged green where the merge kept enough
 // frames, and at green sites).
-layout(binding = 5, r16f) readonly uniform image2D greenAlt;
+layout(binding = 5, r32f) readonly uniform image2D greenAlt;
 layout(push_constant) uniform P {
     uint width, height, lscWidth, lscHeight;
     uint refWidth, refHeight, cfa, useSensorClip;

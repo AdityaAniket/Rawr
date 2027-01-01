@@ -141,12 +141,12 @@ double runCase(Gpu& gpu, float wbR, float wbB) {
         for (uint32_t my = 0; my < mh; ++my)
             for (uint32_t mx = 0; mx < mw; ++mx) m[size_t(my) * mw + mx] = mAt(4 * mx + 2, 4 * my + 2);
         const auto usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        auto outI = vktest::mkImg(c.pd, c.dev, W, H, VK_FORMAT_R16G16B16A16_SFLOAT, usage);
-        auto atlas = vktest::mkImg(c.pd, c.dev, W, H, VK_FORMAT_R16G16B16A16_SFLOAT, usage);
-        auto gain = vktest::mkImg(c.pd, c.dev, W, H, VK_FORMAT_R16G16B16A16_SFLOAT, usage);
+        auto outI = vktest::mkImg(c.pd, c.dev, W, H, VK_FORMAT_R32G32B32A32_SFLOAT, usage);
+        auto atlas = vktest::mkImg(c.pd, c.dev, W, H, VK_FORMAT_R32G32B32A32_SFLOAT, usage);
+        auto gain = vktest::mkImg(c.pd, c.dev, W, H, VK_FORMAT_R32G32B32A32_SFLOAT, usage);
         auto mI = vktest::mkImg(c.pd, c.dev, mw, mh, VK_FORMAT_R32_SFLOAT, usage);
-        auto refA = vktest::mkImg(c.pd, c.dev, rw, rh, VK_FORMAT_R16_SFLOAT, usage);
-        auto refB = vktest::mkImg(c.pd, c.dev, rw, rh, VK_FORMAT_R16_SFLOAT, usage);
+        auto refA = vktest::mkImg(c.pd, c.dev, rw, rh, VK_FORMAT_R32_SFLOAT, usage);
+        auto refB = vktest::mkImg(c.pd, c.dev, rw, rh, VK_FORMAT_R32_SFLOAT, usage);
         const VkDeviceSize imgB = VkDeviceSize(W) * H * 8, mB = VkDeviceSize(mw) * mh * 4;
         const auto host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
         auto up = vktest::mkBuf(c.pd, c.dev, imgB + mB, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host);

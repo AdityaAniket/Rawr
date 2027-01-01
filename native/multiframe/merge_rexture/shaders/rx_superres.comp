@@ -62,8 +62,8 @@ layout(std430, binding = 27) buffer Kept { uint kept[]; };
 
 #define TEX(n, x) layout(binding = n) uniform sampler2D x;
 #define ARR(n, x) layout(binding = n) uniform sampler2DArray x;
-#define OUT(n, x) layout(binding = 16 + n, rgba16f) writeonly uniform image2D x;
-#define RW(n, x) layout(binding = 16 + n, rgba16f) uniform image2D x;
+#define OUT(n, x) layout(binding = 16 + n, rgba32f) writeonly uniform image2D x;
+#define RW(n, x) layout(binding = 16 + n, rgba32f) uniform image2D x;
 
 const float CHROMA_SMOOTH = 1.0;
 const float REXTURATION = 0.75;      // share of it that goes back: the medium detail then matches the 12.5 MP merge's
@@ -293,9 +293,9 @@ void main() {
 
 #if STAGE == STRENGTH   // smoothness weights (weak where the image has detail above its noise), pull to the merge where few frames count
 TEX(0, energy) TEX(1, noise) TEX(2, cover)
-layout(binding = 16, rg16f) writeonly uniform image2D smoothness;   // of the two colour differences
-layout(binding = 17, r11f_g11f_b10f) writeonly uniform image2D diagonal;
-layout(binding = 18, r11f_g11f_b10f) writeonly uniform image2D pull;
+layout(binding = 16, rg32f) writeonly uniform image2D smoothness;   // of the two colour differences
+layout(binding = 17, rgba32f) writeonly uniform image2D diagonal;
+layout(binding = 18, rgba32f) writeonly uniform image2D pull;
 void main() {
     if (outside(p.osz)) return;
     vec2 uv = (vec2(I) + 0.5) * 0.5 / vec2((p.osz + 1) / 2);
@@ -500,7 +500,7 @@ void main() {
 }
 #endif
 #if STAGE == KEEP_TRUST   // half-size robustness -> the minimum of 2 x 2 at quarter size, four to a word
-layout(binding = 8, r16f) readonly uniform image2D trustImage;
+layout(binding = 8, r32f) readonly uniform image2D trustImage;
 void main() {
     int words = (p.win.x + 3) / 4;
     if (outside(ivec2(words, p.win.y))) return;

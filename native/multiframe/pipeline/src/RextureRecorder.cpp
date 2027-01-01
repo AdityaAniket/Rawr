@@ -159,7 +159,7 @@ ScratchLayout makeRextureScratchLayout(const MultiframeGeometry& g, bool debug, 
     // Storage precision: fp16 for the guide (mean / variance / tensor / covariance), the robustness maps, the accumulators
     // and the alignment pyramid, whose fp16 texels the sampler also filters faster. The verification build keeps the pyramid
     // in fp32, where its alignment decisions are compared with the reference's.
-    const PixelStorage pyramid = debug ? PixelStorage::R32Float : PixelStorage::R16Float;
+    const PixelStorage pyramid = PixelStorage::R32Float;
     for (const char* who : {"rx_base_", "rx_alt_"}) {
         const bool base = std::string(who) == "rx_base_";
         const Lifetime life = base ? Lifetime::Burst : Lifetime::Companion;
@@ -167,24 +167,24 @@ ScratchLayout makeRextureScratchLayout(const MultiframeGeometry& g, bool debug, 
             img(std::string(who) + "l" + std::to_string(l), g.coarseToFine[l].image, pyramid, life,
                 (!base && l == 3u) ? "companion" : "");
         if (base) {
-            img("rx_base_mean", g.guide, PixelStorage::RGBA16Float, life);
-            img("rx_base_var", g.guide, PixelStorage::RGBA16Float, life);
+            img("rx_base_mean", g.guide, PixelStorage::RGBA32Float, life);
+            img("rx_base_var", g.guide, PixelStorage::RGBA32Float, life);
         }
     }
     // The per-companion guide images share one pool with the base tensor (live only until the first companion is prepared,
     // and the base kernel's scratch is rx_alt_mean / rx_alt_var, placed after it) and with linear_output (written after the
     // last companion): alias, no extra memory.
-    img("rx_base_tensor", g.guide, PixelStorage::RGBA16Float, Lifetime::Burst, "companion", "start:rx_alt_l3");
-    img("rx_alt_mean", g.guide, PixelStorage::RGBA16Float, Lifetime::Companion, "companion", "end:rx_alt_l3,rx_base_tensor");
-    img("rx_alt_var", g.guide, PixelStorage::RGBA16Float, Lifetime::Companion, "companion", "end:rx_alt_mean");
-    img("rx_base_cov", g.guide, PixelStorage::RGBA16Float, Lifetime::Burst);
+    img("rx_base_tensor", g.guide, PixelStorage::RGBA32Float, Lifetime::Burst, "companion", "start:rx_alt_l3");
+    img("rx_alt_mean", g.guide, PixelStorage::RGBA32Float, Lifetime::Companion, "companion", "end:rx_alt_l3,rx_base_tensor");
+    img("rx_alt_var", g.guide, PixelStorage::RGBA32Float, Lifetime::Companion, "companion", "end:rx_alt_mean");
+    img("rx_base_cov", g.guide, PixelStorage::RGBA32Float, Lifetime::Burst);
     if (debug) img("rx_dbg_qinv", g.output, PixelStorage::RGBA32Float, Lifetime::Burst);
     // Accumulators (packed, fp16 storage: each frame's sum is read, added in fp32 and stored back, so it rounds once per
     // frame): A = (sum w x [rgb], sum_frames W^2 [r]), B = (sum w [rgb], ... [g]), C = (... [b]).
-    img("rx_acc_a", g.output, PixelStorage::RGBA16Float, Lifetime::Output);
-    img("rx_acc_b", g.output, PixelStorage::RG16Float, Lifetime::Output);
+    img("rx_acc_a", g.output, PixelStorage::RGBA32Float, Lifetime::Output);
+    img("rx_acc_b", g.output, PixelStorage::RG32Float, Lifetime::Output);
     // (a ladder's aligner borrows rx_acc_c's memory while the short frames are merged, when it holds nothing yet)
-    img("rx_acc_c", g.output, PixelStorage::RGBA16Float, Lifetime::Output, ladder ? "acc_c" : "");
+    img("rx_acc_c", g.output, PixelStorage::RGBA32Float, Lifetime::Output, ladder ? "acc_c" : "");
     // A ladder's short frames are merged first, into rx_acc_a while it is otherwise unused; only their mean colour, for what
     // is at white, is kept (RGB9E5, rx_short_resolve).
     if (ladder) img("rx_short", g.output, PixelStorage::R32Uint, Lifetime::Output);
@@ -194,12 +194,12 @@ ScratchLayout makeRextureScratchLayout(const MultiframeGeometry& g, bool debug, 
         img("rx_dbg_fin_pre", g.output, PixelStorage::RGBA32Float, Lifetime::Output);  // (pre-lowcov rgb, conf)
     }
     // Robustness: the frame's weight map, and the burst-long support / cover maps (half resolution, fp16 storage).
-    img("rx_er", g.guide, PixelStorage::R16Float, Lifetime::Companion);
-    img("rx_er_b", g.guide, PixelStorage::R16Float, Lifetime::Companion);
-    img("rx_support", g.guide, PixelStorage::R16Float, Lifetime::Burst);
-    img("rx_mot", g.guide, PixelStorage::RG16Float, Lifetime::Burst);   // moving-texture restore: (rejected share, covering) sums
-    img("rx_mov_ga", Extent2D{(g.output.width + 7u) / 8u, (g.output.height + 7u) / 8u}, PixelStorage::R16Float, Lifetime::Output);
-    img("rx_mov_gb", Extent2D{(g.output.width + 7u) / 8u, (g.output.height + 7u) / 8u}, PixelStorage::R16Float, Lifetime::Output);
+    img("rx_er", g.guide, PixelStorage::R32Float, Lifetime::Companion);
+    img("rx_er_b", g.guide, PixelStorage::R32Float, Lifetime::Companion);
+    img("rx_support", g.guide, PixelStorage::R32Float, Lifetime::Burst);
+    img("rx_mot", g.guide, PixelStorage::RG32Float, Lifetime::Burst);   // moving-texture restore: (rejected share, covering) sums
+    img("rx_mov_ga", Extent2D{(g.output.width + 7u) / 8u, (g.output.height + 7u) / 8u}, PixelStorage::R32Float, Lifetime::Output);
+    img("rx_mov_gb", Extent2D{(g.output.width + 7u) / 8u, (g.output.height + 7u) / 8u}, PixelStorage::R32Float, Lifetime::Output);
     if (debug) {
         img("rx_dbg_pre", g.guide, PixelStorage::R32Float, Lifetime::Companion);
         img("rx_dbg_scale", Extent2D{g.coarseToFine[3].tilesX, g.coarseToFine[3].tilesY}, PixelStorage::R32Float,
@@ -223,10 +223,10 @@ ScratchLayout makeRextureScratchLayout(const MultiframeGeometry& g, bool debug, 
                 img(n, e, s, life, "acc_c", at);
                 at = std::string("end:") + n;
             };
-            shortPhase("rx_ll_frame", g.guide, PixelStorage::RG16Float, Lifetime::Companion);
-            shortPhase("rx_ll_merged", g.guide, PixelStorage::RG16Float, Lifetime::Companion);
+            shortPhase("rx_ll_frame", g.guide, PixelStorage::RG32Float, Lifetime::Companion);
+            shortPhase("rx_ll_merged", g.guide, PixelStorage::RG32Float, Lifetime::Companion);
             shortPhase("rx_ll_sum", g.guide, PixelStorage::RG32Float, Lifetime::Burst);
-            shortPhase("rx_ll_base", g.guide, PixelStorage::R16Float, Lifetime::Burst);
+            shortPhase("rx_ll_base", g.guide, PixelStorage::R32Float, Lifetime::Burst);
             shortPhase("rx_ll_tile_a", tiles, PixelStorage::RGBA32Float, Lifetime::Companion);
             shortPhase("rx_ll_tile_b", tiles, PixelStorage::RGBA32Float, Lifetime::Companion);
             shortPhase("rx_ll_predict", tiles, PixelStorage::RG32Float, Lifetime::Burst);
@@ -238,7 +238,7 @@ ScratchLayout makeRextureScratchLayout(const MultiframeGeometry& g, bool debug, 
             img("rx_dbg_bm_l" + std::to_string(l), tiles, PixelStorage::RG32Float, Lifetime::Companion);
         }
     }
-    img("linear_output", g.output, PixelStorage::RGBA16Float, Lifetime::Output, "companion", "start:rx_alt_l3");
+    img("linear_output", g.output, PixelStorage::RGBA32Float, Lifetime::Output, "companion", "start:rx_alt_l3");
     // Grain evening (rx_even): the noise-level grid behind linear_output in the companion pool (everything else in it is dead
     // once the last companion is accumulated); its pyramid scratch reuses the accumulators (rx_acc_a / rx_acc_c), free after the
     // final pass.
@@ -264,9 +264,9 @@ ScratchLayout makeRextureScratchLayout(const MultiframeGeometry& g, bool debug, 
     // Detail fit (rx_fit.comp): the base green plane (the fitted green after the final pass) and the fit sums (rx_fit_acc + rx_fit_acc2: the centred sample sum and 5 coefficients of the fit's 3 x 3 stencil),
     // full resolution; 1 x 1 placeholders when the fit is off (rx_accumulate binds them either way).
     const Extent2D fitExtent = detail ? g.output : Extent2D{1u, 1u};
-    img("rx_fit_bg", fitExtent, PixelStorage::RG16Float, Lifetime::Burst);
+    img("rx_fit_bg", fitExtent, PixelStorage::RG32Float, Lifetime::Burst);
     img("rx_fit_acc", fitExtent, PixelStorage::RGBA32Float, Lifetime::Burst);
-    img("rx_fit_acc2", fitExtent, PixelStorage::RG16Float, Lifetime::Burst);
+    img("rx_fit_acc2", fitExtent, PixelStorage::RG32Float, Lifetime::Burst);
     auto bytes = [](const ImageSpec& s) {
         return static_cast<std::uint64_t>(s.extent.width) * s.extent.height * bytesPerPixel(s.storage);
     };

@@ -19,8 +19,8 @@ namespace rawr::raw_gpu_pipeline {
 // waits; nothing here touches a queue. The output lives until releaseOutput().
 class RextureSuperRes final {
    public:
-    // Larger frames are left alone: the lens does not feed a finer grid there, and the memory would not fit.
-    static constexpr std::uint64_t kMaxPixels = 16'000'000;
+    // Raised from 16 MP (24 MP output) to 64 MP to allow high-resolution bursts on flagship sensors.
+    static constexpr std::uint64_t kMaxPixels = 64'000'000;
     static constexpr bool supports(std::uint32_t width, std::uint32_t height) noexcept {
         return width >= 512u && height >= 512u && (width & 1u) == 0u && (height & 1u) == 0u &&
                std::uint64_t(width) * height <= kMaxPixels;

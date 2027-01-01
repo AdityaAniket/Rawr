@@ -7,8 +7,8 @@
 // each axis weighted by their inverse squared gradients; the axes blended by 3 x 3 sums of squared gradients. Green
 // sites keep the merged green. prepare_rgb then keeps, per pixel, whichever green gives the less coloured result.
 layout(local_size_x = 16, local_size_y = 16) in;
-layout(binding = 0, rgba16f) readonly uniform image2D mergedRgb;   // rgb, alpha = effective frame count (Rexture)
-layout(binding = 5, r16f) writeonly uniform image2D greenAlt;
+layout(binding = 0, rgba32f) readonly uniform image2D mergedRgb;   // rgb, alpha = effective frame count (Rexture)
+layout(binding = 5, r32f) writeonly uniform image2D greenAlt;
 layout(push_constant) uniform P {
     uint width, height, lscWidth, lscHeight;
     uint refWidth, refHeight, cfa, useSensorClip;

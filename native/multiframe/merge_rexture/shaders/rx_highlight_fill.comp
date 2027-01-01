@@ -17,10 +17,10 @@
 #include "rx_rgb9e5.glsl"
 
 layout(local_size_x = 16, local_size_y = 16) in;
-layout(set = 0, binding = 0, rgba16f) uniform image2D outI;              // the merge (read by ops 0, 1; changed by op 4)
+layout(set = 0, binding = 0, rgba32f) uniform image2D outI;              // the merge (read by ops 0, 1; changed by op 4)
 layout(set = 0, binding = 1, r32ui) readonly uniform uimage2D shortI;    // the short frames' mean colour (rx_short_resolve)
-layout(set = 0, binding = 2, rg16f) uniform image2D distI;               // rx_acc_b, free by now
-layout(set = 0, binding = 3, rgba16f) uniform image2D pyrI;              // rx_acc_a, free by now: levels side by side
+layout(set = 0, binding = 2, rg32f) uniform image2D distI;               // rx_acc_b, free by now
+layout(set = 0, binding = 3, rgba32f) uniform image2D pyrI;              // rx_acc_a, free by now: levels side by side
 layout(set = 0, binding = 4, r16ui) readonly uniform uimage2D refI;       // the reference frame (Bayer)
 layout(push_constant) uniform P {
     int op, w, h, cfa;

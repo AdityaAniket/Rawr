@@ -110,7 +110,7 @@ void ResourceArena::initialize(VkPhysicalDevice p, VkDevice d, const ScratchLayo
                  dedicated.requiresDedicatedAllocation == VK_TRUE, VK_NULL_HANDLE, placementOf.count(s.name) ? placementOf[s.name]->pool : std::string(),
                  placementOf.count(s.name) ? placementOf[s.name]->placeAt : std::string()});
         }
-        constexpr VkDeviceSize kImageBlockTargetBytes = 128ull * 1024ull * 1024ull;
+        constexpr VkDeviceSize kImageBlockTargetBytes = 256ull * 1024ull * 1024ull;
         for (std::uint32_t type = 0; type < VK_MAX_MEMORY_TYPES; ++type) {
             std::vector<PendingImage*> block;
             VkDeviceSize cursor = 0u;

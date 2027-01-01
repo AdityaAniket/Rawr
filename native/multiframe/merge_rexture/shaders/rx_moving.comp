@@ -12,12 +12,12 @@
 //   op 3: per 16 x 16 tile, dG = gate (D - gauss(D)) -> dI.x (workgroups with no gate skip)      op 4: out += dG / wb
 layout(local_size_x = 16, local_size_y = 16) in;
 layout(set = 0, binding = 0, r16ui) readonly uniform uimage2D rawU16;   // base frame
-layout(set = 0, binding = 1, rgba16f) uniform image2D outI;            // linear_output
-layout(set = 0, binding = 2, rg16f) readonly uniform image2D motI;     // (sum of rejected share, covering companions), half res
+layout(set = 0, binding = 1, rgba32f) uniform image2D outI;            // linear_output
+layout(set = 0, binding = 2, rg32f) readonly uniform image2D motI;     // (sum of rejected share, covering companions), half res
 layout(set = 0, binding = 3, r32f) readonly uniform image2D mI;        // m per 4 x 4 pixel cell
-layout(set = 0, binding = 4, r16f) uniform image2D gA;                 // gate, 1/8 res
-layout(set = 0, binding = 5, r16f) uniform image2D gB;
-layout(set = 0, binding = 6, rgba16f) uniform image2D dI;              // scratch: dG in .x
+layout(set = 0, binding = 4, r32f) uniform image2D gA;                 // gate, 1/8 res
+layout(set = 0, binding = 5, r32f) uniform image2D gB;
+layout(set = 0, binding = 6, rgba32f) uniform image2D dI;              // scratch: dG in .x
 layout(push_constant) uniform P {
     vec4 black;
     float white;

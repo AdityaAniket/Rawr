@@ -26,22 +26,22 @@ layout(set = 0, binding = 9) uniform sampler2D flowBS;
 layout(set = 0, binding = 1, rg32f) readonly uniform image2D flowI;
 layout(set = 0, binding = 9, rg32f) readonly uniform image2D flowB;
 #endif
-layout(set = 0, binding = 2, r16f) readonly uniform image2D erI;
+layout(set = 0, binding = 2, r32f) readonly uniform image2D erI;
 #ifdef RX_SAMPLED
 layout(set = 0, binding = 3) uniform sampler2D covS;
 #else
-layout(set = 0, binding = 3, rgba16f) readonly uniform image2D covI;
+layout(set = 0, binding = 3, rgba32f) readonly uniform image2D covI;
 #endif
-layout(set = 0, binding = 4, rgba16f) uniform image2D accA;      // (s.rgb, w.r)
-layout(set = 0, binding = 5, rg16f) uniform image2D accB;        // (w.g, w.b)
-layout(set = 0, binding = 6, rgba16f) uniform image2D accC;      // sum over frames of (sum of the frame's w)^2, fp16
-layout(set = 0, binding = 7, rgba16f) uniform image2D accSs2;    // sum of w^2 (debug only)
+layout(set = 0, binding = 4, rgba32f) uniform image2D accA;      // (s.rgb, w.r)
+layout(set = 0, binding = 5, rg32f) uniform image2D accB;        // (w.g, w.b)
+layout(set = 0, binding = 6, rgba32f) uniform image2D accC;      // sum over frames of (sum of the frame's w)^2, fp16
+layout(set = 0, binding = 7, rgba32f) uniform image2D accSs2;    // sum of w^2 (debug only)
 // second frame of a pair (bound to the first frame's images when the pass handles one frame)
 layout(set = 0, binding = 8, r16ui) readonly uniform uimage2D rawU16B;
-layout(set = 0, binding = 10, r16f) readonly uniform image2D erB;
+layout(set = 0, binding = 10, r32f) readonly uniform image2D erB;
 layout(set = 0, binding = 12, rgba32f) uniform image2D fitAccI;       // detail fit sums (bs, c0, cE, cS)
-layout(set = 0, binding = 14, rg16f) uniform image2D fitAcc2I;        // detail fit sums (cSE, cSW)
-layout(set = 0, binding = 15, rg16f) readonly uniform image2D fitBgI;  // base green (centre of bs)
+layout(set = 0, binding = 14, rg32f) uniform image2D fitAcc2I;        // detail fit sums (cSE, cSW)
+layout(set = 0, binding = 15, rg32f) readonly uniform image2D fitBgI;  // base green (centre of bs)
 #ifdef RX_LADDER   // the variant for one short frame of an exposure ladder; normal and long frames take the ordinary variants
 // Per tile, for a short frame: (brightness correction, weight). Lamps flicker, so a short exposure sees them brighter or
 // dimmer than their average; weight 0 = the lamp was off, the frame is left out there.
@@ -49,7 +49,7 @@ layout(set = 0, binding = 16, rg32f) readonly uniform image2D briI;    // first 
 layout(set = 0, binding = 17, rg32f) readonly uniform image2D briB;    // second frame
 // The normal frames' sums stay the ordinary merge, which holds min(scene, white). The short frames go into sums of their
 // own, read only where that is at white: (sum w x value [rgb], sum w). One weight: a short frame counts the same for all three.
-layout(set = 0, binding = 18, rgba16f) uniform image2D shortI;
+layout(set = 0, binding = 18, rgba32f) uniform image2D shortI;
 #endif
 layout(push_constant) uniform P {
     vec4 black;
