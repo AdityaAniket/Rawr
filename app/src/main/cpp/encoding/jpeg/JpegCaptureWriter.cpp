@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -109,23 +110,154 @@ int tjSubsampling(ChromaSubsampling s) {
     return TJSAMP_420;
 }
 
-bool encodePng48Rgba8(const unsigned char* rgba8, std::uint32_t width, std::uint32_t height, bool displayP3,
-                      int fd, std::string& error) {
-    const std::size_t pixelCount = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
-    std::vector<unsigned char> rgb16be;
-    rgb16be.resize(pixelCount * 6u);
-    for (std::size_t i = 0; i < pixelCount; ++i) {
-        const unsigned char r = rgba8[i * 4u + 0u];
-        const unsigned char g = rgba8[i * 4u + 1u];
-        const unsigned char b = rgba8[i * 4u + 2u];
-        // Lossless 8->16 expansion (v * 257 = (v << 8) | v) in network (big-endian) byte order for PNG.
-        rgb16be[i * 6u + 0u] = r;
-        rgb16be[i * 6u + 1u] = r;
-        rgb16be[i * 6u + 2u] = g;
-        rgb16be[i * 6u + 3u] = g;
-        rgb16be[i * 6u + 4u] = b;
-        rgb16be[i * 6u + 5u] = b;
+inline std::uint16_t floatToUnorm16(float v) noexcept {
+    if (!std::isfinite(v) || v <= 0.0f) return 0u;
+    if (v >= 1.0f) return 65535u;
+    return static_cast<std::uint16_t>(v * 65535.0f + 0.5f);
+}
+
+std::vector<unsigned char> cropPlanesF32(const float* src, std::uint32_t width, std::uint32_t /*height*/,
+                                         const PixelCrop& c) {
+    const std::size_t srcRow = static_cast<std::size_t>(width) * 16u;
+    const std::size_t dstRow = static_cast<std::size_t>(c.width) * 16u;
+    std::vector<unsigned char> out(dstRow * c.height);
+    const auto* srcBytes = reinterpret_cast<const unsigned char*>(src);
+    for (std::uint32_t y = 0; y < c.height; ++y) {
+        std::memcpy(out.data() + static_cast<std::size_t>(y) * dstRow,
+                    srcBytes + static_cast<std::size_t>(c.y + y) * srcRow + static_cast<std::size_t>(c.x) * 16u,
+                    dstRow);
     }
+    return out;
+}
+
+std::vector<unsigned char> resizePlanesF32(const float* src, std::uint32_t srcW, std::uint32_t srcH,
+                                           std::uint32_t dstW, std::uint32_t dstH) {
+    std::vector<unsigned char> out(static_cast<std::size_t>(dstW) * dstH * 16u);
+    if (!src || !srcW || !srcH || !dstW || !dstH) return out;
+    auto* dst = reinterpret_cast<float*>(out.data());
+    struct Tap {
+        int i[4];
+        float w[4];
+    };
+    auto taps = [](std::uint32_t from, std::uint32_t to) {
+        std::vector<Tap> t(to);
+        const double scale = double(from) / to;
+        for (std::uint32_t d = 0; d < to; ++d) {
+            const double s = (d + 0.5) * scale - 0.5;
+            const int base = int(std::floor(s));
+            float sum = 0.0f;
+            for (int k = 0; k < 4; ++k) {
+                const int idx = std::clamp(base - 1 + k, 0, int(from) - 1);
+                const float wgt = detail::catmullRom(float(s - (base - 1 + k)));
+                t[d].i[k] = idx;
+                t[d].w[k] = wgt;
+                sum += wgt;
+            }
+            if (sum != 0.0f)
+                for (float& w : t[d].w) w /= sum;
+        }
+        return t;
+    };
+    const auto tx = taps(srcW, dstW), ty = taps(srcH, dstH);
+    const std::size_t srcRowFloats = static_cast<std::size_t>(srcW) * 4u;
+    const std::size_t dstRowFloats = static_cast<std::size_t>(dstW) * 4u;
+    auto work = [&](std::uint32_t y0, std::uint32_t y1) {
+        std::vector<float> cache(4u * dstRowFloats);
+        int cached[4] = {-1, -1, -1, -1};
+        auto row = [&](int sy) -> const float* {
+            const int slot = sy & 3;
+            float* r = cache.data() + static_cast<std::size_t>(slot) * dstRowFloats;
+            if (cached[slot] != sy) {
+                const float* s = src + static_cast<std::size_t>(sy) * srcRowFloats;
+                for (std::uint32_t x = 0; x < dstW; ++x) {
+                    const Tap& t = tx[x];
+                    for (int c = 0; c < 4; ++c) {
+                        float v = 0.0f;
+                        for (int k = 0; k < 4; ++k) v += t.w[k] * s[static_cast<std::size_t>(t.i[k]) * 4u + c];
+                        r[static_cast<std::size_t>(x) * 4u + c] = v;
+                    }
+                }
+                cached[slot] = sy;
+            }
+            return r;
+        };
+        for (std::uint32_t y = y0; y < y1; ++y) {
+            const Tap& t = ty[y];
+            const float* r[4];
+            for (int k = 0; k < 4; ++k) r[k] = row(t.i[k]);
+            float* d = dst + static_cast<std::size_t>(y) * dstRowFloats;
+            for (std::size_t i = 0; i < dstRowFloats; ++i) {
+                const float v = t.w[0] * r[0][i] + t.w[1] * r[1][i] + t.w[2] * r[2][i] + t.w[3] * r[3][i];
+                d[i] = std::clamp(v, 0.0f, 1.0f);
+            }
+        }
+    };
+    const std::uint32_t threads = std::clamp(std::thread::hardware_concurrency(), 1u, 8u);
+    std::vector<std::thread> pool;
+    const std::uint32_t chunk = (dstH + threads - 1u) / threads;
+    for (std::uint32_t t = 0; t < threads; ++t) {
+        const std::uint32_t a = t * chunk, b = std::min(dstH, a + chunk);
+        if (a < b) pool.emplace_back(work, a, b);
+    }
+    for (auto& th : pool) th.join();
+    return out;
+}
+
+bool encodePng48(const unsigned char* srcPixels, bool isRgba32f, std::uint32_t width, std::uint32_t height,
+                 JpegCaptureContext& context, int fd, double& encodeMsOut, std::string& error) {
+    const auto tStart = std::chrono::steady_clock::now();
+    const std::uint16_t orient = context.exifOrientation;
+    const bool swapDims = (orient >= 5u && orient <= 8u);
+    const std::uint32_t outW = swapDims ? height : width;
+    const std::uint32_t outH = swapDims ? width : height;
+    const std::size_t outPixelCount = static_cast<std::size_t>(outW) * static_cast<std::size_t>(outH);
+    std::vector<unsigned char> rgb16be(outPixelCount * 6u);
+
+    auto mapSrcIndex = [width, height, orient](std::uint32_t dx, std::uint32_t dy) noexcept -> std::size_t {
+        std::uint32_t sx = dx, sy = dy;
+        switch (orient) {
+            case 2u: sx = width - 1u - dx; sy = dy; break;
+            case 3u: sx = width - 1u - dx; sy = height - 1u - dy; break;
+            case 4u: sx = dx; sy = height - 1u - dy; break;
+            case 5u: sx = dy; sy = dx; break;
+            case 6u: sx = dy; sy = height - 1u - dx; break;
+            case 7u: sx = width - 1u - dy; sy = height - 1u - dx; break;
+            case 8u: sx = width - 1u - dy; sy = dx; break;
+            default: sx = dx; sy = dy; break;
+        }
+        return static_cast<std::size_t>(sy) * width + sx;
+    };
+
+    // Note: orient == 6 (Rotate 90 CW) on display means pixel (dx, dy) in upright image comes from
+    // src (dy, height - 1 - dx); check against present.frag:
+    //   exifOrientation == 6 => vec2(q.y, 1.0 - q.x) => src x = dy, src y = height - 1 - dx. Exact match!
+    const float* rgba32f = isRgba32f ? reinterpret_cast<const float*>(srcPixels) : nullptr;
+    for (std::uint32_t dy = 0; dy < outH; ++dy) {
+        unsigned char* row = rgb16be.data() + static_cast<std::size_t>(dy) * outW * 6u;
+        for (std::uint32_t dx = 0; dx < outW; ++dx) {
+            const std::size_t si = (orient == 1u) ? (static_cast<std::size_t>(dy) * width + dx) : mapSrcIndex(dx, dy);
+            unsigned char* px = row + static_cast<std::size_t>(dx) * 6u;
+            if (isRgba32f) {
+                const std::uint16_t r = floatToUnorm16(rgba32f[si * 4u + 0u]);
+                const std::uint16_t g = floatToUnorm16(rgba32f[si * 4u + 1u]);
+                const std::uint16_t b = floatToUnorm16(rgba32f[si * 4u + 2u]);
+                px[0] = static_cast<unsigned char>(r >> 8u);
+                px[1] = static_cast<unsigned char>(r & 0xffu);
+                px[2] = static_cast<unsigned char>(g >> 8u);
+                px[3] = static_cast<unsigned char>(g & 0xffu);
+                px[4] = static_cast<unsigned char>(b >> 8u);
+                px[5] = static_cast<unsigned char>(b & 0xffu);
+            } else {
+                const unsigned char r = srcPixels[si * 4u + 0u];
+                const unsigned char g = srcPixels[si * 4u + 1u];
+                const unsigned char b = srcPixels[si * 4u + 2u];
+                px[0] = r; px[1] = r;
+                px[2] = g; px[3] = g;
+                px[4] = b; px[5] = b;
+            }
+        }
+    }
+
     spng_ctx* ctx = spng_ctx_new(SPNG_CTX_ENCODER);
     if (!ctx) {
         error = "spng_ctx_new failed";
@@ -135,8 +267,8 @@ bool encodePng48Rgba8(const unsigned char* rgba8, std::uint32_t width, std::uint
     spng_set_option(ctx, SPNG_IMG_COMPRESSION_LEVEL, 1);
     spng_set_option(ctx, SPNG_FILTER_CHOICE, SPNG_FILTER_CHOICE_SUB);
     struct spng_ihdr ihdr{};
-    ihdr.width = width;
-    ihdr.height = height;
+    ihdr.width = outW;
+    ihdr.height = outH;
     ihdr.bit_depth = 16;
     ihdr.color_type = SPNG_COLOR_TYPE_TRUECOLOR;
     if (const int err = spng_set_ihdr(ctx, &ihdr); err != 0) {
@@ -144,6 +276,7 @@ bool encodePng48Rgba8(const unsigned char* rgba8, std::uint32_t width, std::uint
         spng_ctx_free(ctx);
         return false;
     }
+    const bool displayP3 = context.outputGamut == OutputGamut::DisplayP3;
     std::vector<std::uint8_t> iccProfile = icc_detail::buildProfile(displayP3);
     bool iccAttached = false;
     if (!iccProfile.empty()) {
@@ -158,6 +291,17 @@ bool encodePng48Rgba8(const unsigned char* rgba8, std::uint32_t width, std::uint
     }
     if (!iccAttached) {
         spng_set_srgb(ctx, 0);
+    }
+    // Embed eXIf chunk (raw TIFF payload without the 6-byte "Exif\0\0" JPEG prefix).
+    // Pixels are physically rotated upright above, so EXIF Orientation is set to 1.
+    context.exifOrientation = 1u;
+    const auto exifPayload = buildExif(context, outW, outH);
+    if (exifPayload.size() > 6u &&
+        std::memcmp(exifPayload.data(), "Exif\0\0", 6u) == 0) {
+        struct spng_exif spngExif{};
+        spngExif.length = exifPayload.size() - 6u;
+        spngExif.data = const_cast<char*>(reinterpret_cast<const char*>(exifPayload.data() + 6u));
+        spng_set_exif(ctx, &spngExif);
     }
     if (const int err = spng_encode_image(ctx, rgb16be.data(), rgb16be.size(), SPNG_FMT_PNG, SPNG_ENCODE_FINALIZE);
         err != 0) {
@@ -174,6 +318,7 @@ bool encodePng48Rgba8(const unsigned char* rgba8, std::uint32_t width, std::uint
         spng_ctx_free(ctx);
         return false;
     }
+    encodeMsOut = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tStart).count();
     const bool wrote = writeAll(fd, static_cast<const unsigned char*>(pngBuf), pngSize);
     if (!wrote) {
         error = "PNG write failed: " + std::string(std::strerror(errno));
@@ -308,8 +453,14 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
                             (unsigned long long)requestId);
         return false;
     }
-    const std::uint64_t required = static_cast<std::uint64_t>(width) * height * 4u;
-    if (required > std::numeric_limits<std::size_t>::max() || rgbaBytes != static_cast<std::size_t>(required)) {
+    const std::uint64_t required8 = static_cast<std::uint64_t>(width) * height * 4u;
+    const std::uint64_t requiredF32 = static_cast<std::uint64_t>(width) * height * 16u;
+    const bool isRgba32f =
+        (context.subsampling == ChromaSubsampling::Png444_16 &&
+         requiredF32 <= std::numeric_limits<std::size_t>::max() &&
+         rgbaBytes == static_cast<std::size_t>(requiredF32));
+    if (!isRgba32f &&
+        (required8 > std::numeric_limits<std::size_t>::max() || rgbaBytes != static_cast<std::size_t>(required8))) {
         __android_log_print(ANDROID_LOG_WARN, "RawrCamNative", "JPEG_WRITER_REJECTED requestId=%llu size_mismatch",
                             (unsigned long long)requestId);
         return false;
@@ -330,7 +481,9 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
     if (context.aspectNum && context.aspectDen) {
         const auto crop = aspectCrop(width, height, context.aspectNum, context.aspectDen);
         if (crop.width != width || crop.height != height) {
-            aspectPixels = cropPlanes(pixels, width, height, 1, crop);
+            aspectPixels = isRgba32f
+                               ? cropPlanesF32(reinterpret_cast<const float*>(pixels), width, height, crop)
+                               : cropPlanes(pixels, width, height, 1, crop);
             __android_log_print(ANDROID_LOG_INFO, "RawrCamNative",
                                 "JPEG_ASPECT_CROP requestId=%llu aspect=%u:%u %ux%u -> %ux%u",
                                 (unsigned long long)requestId, context.aspectNum, context.aspectDen, width, height,
@@ -345,9 +498,16 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
     if (context.digitalZoom > 1.001f) {
         // Rawr 17U fork: digital zoom - the centre window, scaled back to the size the aspect left (GCam style).
         const auto crop = zoomCrop(width, height, context.digitalZoom);
-        const auto window = cropPlanes(pixels, width, height, 1, crop);
-        aspectPixels = resizePlanes(window.data(), crop.width, crop.height, 1, width, height);
-        addZoomDetail(context, aspectPixels, width, height, window, originX + crop.x, originY + crop.y, crop.width, crop.height);
+        if (isRgba32f) {
+            const auto window = cropPlanesF32(reinterpret_cast<const float*>(pixels), width, height, crop);
+            aspectPixels = resizePlanesF32(reinterpret_cast<const float*>(window.data()), crop.width, crop.height,
+                                           width, height);
+        } else {
+            const auto window = cropPlanes(pixels, width, height, 1, crop);
+            aspectPixels = resizePlanes(window.data(), crop.width, crop.height, 1, width, height);
+            addZoomDetail(context, aspectPixels, width, height, window, originX + crop.x, originY + crop.y, crop.width,
+                          crop.height);
+        }
         pixels = aspectPixels.data();
         if (gZoomedFocal35.load(std::memory_order_relaxed)) context.focal35Zoom = context.digitalZoom;
         context.digitalZoomRatio = std::array<std::uint32_t, 2>{std::uint32_t(std::lround(context.digitalZoom * 100.0f)), 100u};
@@ -356,7 +516,7 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
                             height);
     }
     try {
-        worker_ = std::thread([this, requestId, pixels, width, height, aspectPixels = std::move(aspectPixels),
+        worker_ = std::thread([this, requestId, pixels, isRgba32f, width, height, aspectPixels = std::move(aspectPixels),
                                context = std::move(context)]() mutable {
             // Background priority: file encoding must never preempt camera or
             // preview threads, especially on throttled silicon.
@@ -371,10 +531,9 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
             const auto t0 = std::chrono::steady_clock::now();
             if (context.subsampling == ChromaSubsampling::Png444_16) {
                 try {
-                    const bool displayP3 = context.outputGamut == OutputGamut::DisplayP3;
-                    if (encodePng48Rgba8(pixels, width, height, displayP3, fd, done.error)) {
-                        const auto encodedAt = std::chrono::steady_clock::now();
-                        done.encodeMs = std::chrono::duration<double, std::milli>(encodedAt - t0).count();
+                    double pngEncodeMs = 0.0;
+                    if (encodePng48(pixels, isRgba32f, width, height, context, fd, pngEncodeMs, done.error)) {
+                        done.encodeMs = pngEncodeMs;
                     }
                 } catch (const std::exception& error) {
                     done.error = error.what();
@@ -395,8 +554,8 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
                 done.success = done.error.empty();
                 if (done.success) {
                     __android_log_print(ANDROID_LOG_INFO, "RawrCamNative",
-                                        "PNG_WRITE_DONE requestId=%llu bytes=%llu encodeMs=%.1f fsyncMs=%.1f",
-                                        (unsigned long long)done.requestId, (unsigned long long)done.fileBytes,
+                                        "PNG_WRITE_DONE requestId=%llu src=%s bytes=%llu encodeMs=%.1f fsyncMs=%.1f",
+                                        (unsigned long long)done.requestId, isRgba32f ? "fp32" : "rgba8", (unsigned long long)done.fileBytes,
                                         done.encodeMs, done.fsyncMs);
                 } else {
                     __android_log_print(ANDROID_LOG_ERROR, "RawrCamNative", "PNG_WRITE_FAIL requestId=%llu error=%s",

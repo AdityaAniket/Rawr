@@ -62,6 +62,7 @@ class RenderResources final {
     rawr::post::StillNoiseProbe& noiseProbe() { return *noiseProbe_; }
     gainmap::GainmapCompute& gainmap() { return *gainmap_; }
     RenderImageView output() const noexcept { return {output_.image, output_.view}; }
+    VkFormat outputFormat() const noexcept { return outputFormat_; }
     RenderImageView map() const noexcept { return {map_.image, map_.view}; }
     RenderImageView glow() const noexcept { return {glowGain_.image, glowGain_.view}; }
     VkImageView prepareGlow(uint32_t width, uint32_t height);
@@ -108,6 +109,7 @@ class RenderResources final {
     std::mutex* queueSubmitMutex_ = nullptr;
 
     rawrcam::vulkan::OwnedImage output_{};
+    VkFormat outputFormat_ = VK_FORMAT_R8G8B8A8_UNORM;
     VkBuffer readback_ = VK_NULL_HANDLE;
     VkDeviceMemory readbackMemory_ = VK_NULL_HANDLE;
     void* mapped_ = nullptr;
@@ -164,6 +166,7 @@ class RenderResources final {
         bool lookEngine = false;
         std::string lookLutId;  // the look's structure (sameLookStructure); the rest syncs into the engine
         uint32_t tonemapper = 0;
+        bool rgba32f = false;
         VkDevice device = VK_NULL_HANDLE;
         bool operator==(const ToneKey& other) const noexcept;
     };

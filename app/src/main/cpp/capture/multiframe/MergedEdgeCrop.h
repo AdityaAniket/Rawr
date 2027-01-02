@@ -32,10 +32,12 @@ inline KeptRgba8 keepRgba8Edges(const void* data, std::size_t bytes, std::uint32
     if (left + right >= rawWidth || top + bottom >= rawHeight) return out;
     // Tight RGBA8 planes one after the other: the gain map can carry a second,
     // capture-chromaticity plane of the same size (mapBytes = 2 x one plane).
-    const std::size_t planeBytes = std::size_t(width) * height * 4u;
-    const std::uint32_t planes = bytes == planeBytes * 2u ? 2u : 1u;
+    const std::size_t pixelCount = std::size_t(width) * height;
+    const std::size_t bpp = (bytes == pixelCount * 16u) ? 16u : 4u;
+    const std::size_t planeBytes = pixelCount * bpp;
+    const std::uint32_t planes = (bpp == 4u && bytes == planeBytes * 2u) ? 2u : 1u;
     if (bytes != planeBytes * planes) return out;
-    const std::size_t rowBytes = std::size_t(width) * 4u;
+    const std::size_t rowBytes = std::size_t(width) * bpp;
 
     // Kept window in this image's pixels: origin and size each scaled and
     // rounded, so a 1/4-size gain map stays aligned with the main image.
@@ -52,13 +54,13 @@ inline KeptRgba8 keepRgba8Edges(const void* data, std::size_t bytes, std::uint32
         out.data = src + std::size_t(y0) * rowBytes;
         out.bytes = rowBytes * kh;
     } else {
-        const std::size_t keptRow = std::size_t(kw) * 4u;
+        const std::size_t keptRow = std::size_t(kw) * bpp;
         const std::size_t keptPlane = keptRow * kh;
         out.storage.resize(keptPlane * planes);
         for (std::uint32_t p = 0; p < planes; ++p)
             for (std::uint32_t y = 0; y < kh; ++y)
                 std::memcpy(out.storage.data() + p * keptPlane + std::size_t(y) * keptRow,
-                            src + p * planeBytes + std::size_t(y0 + y) * rowBytes + std::size_t(x0) * 4u, keptRow);
+                            src + p * planeBytes + std::size_t(y0 + y) * rowBytes + std::size_t(x0) * bpp, keptRow);
         out.data = out.storage.data();
         out.bytes = out.storage.size();
     }

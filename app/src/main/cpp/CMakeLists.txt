@@ -239,6 +239,9 @@ embed_shader(raw_preview_coloropp_tone ${RAW_HIGHLIGHT_SHADER_DIR}/coloropp_tone
 # Still and preview engines bind a pipeline per render path (specializeRenderPath).
 set(EMBED_FLAGS_tonemap -DRAWR_TONEMAP_RENDER_PATH=1)
 embed_shader(tonemap ${TONEMAP_SHADER} tonemap_spv ${TONEMAP_CST_SHADER} ${TONEMAP_LUT_SHADER})
+# True FP32 output variant for 48-bit lossless Display P3 PNG (no 8-bit dither or quantization).
+set(EMBED_FLAGS_tonemap_rgba32f -DRAWR_TONEMAP_RENDER_PATH=1 -DRAWR_TONEMAP_OUTPUT_RGBA32F=1)
+embed_shader(tonemap_rgba32f ${TONEMAP_SHADER} tonemap_rgba32f_spv ${TONEMAP_CST_SHADER} ${TONEMAP_LUT_SHADER})
 embed_shader(zsl_ring_store ${CMAKE_CURRENT_SOURCE_DIR}/../../../../native/zsl_ring/shaders/zsl_ring_store.comp zsl_ring_store_spv)
 embed_shader(gainmap_fit ${CMAKE_CURRENT_SOURCE_DIR}/develop/render/shaders/gainmap_fit.comp gainmap_fit_spv)
 embed_shader(dcp ${CMAKE_CURRENT_SOURCE_DIR}/develop/render/shaders/dcp.comp dcp_spv)

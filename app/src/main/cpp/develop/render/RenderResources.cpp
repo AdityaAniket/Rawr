@@ -24,6 +24,7 @@
 #include <gainmap_tonemap.h>
 #include <gainmap_tonemap_plain.h>
 #include <tonemap.h>
+#include <tonemap_rgba32f.h>
 
 #include <algorithm>
 #include <chrono>
@@ -68,16 +69,26 @@ std::uint64_t readMemAvailableBytes() noexcept {
     return 0;
 }
 }  // namespace
+static bool supportsRgba32fStorage(VkPhysicalDevice pd) noexcept {
+    if (!pd) return false;
+    VkFormatProperties props{};
+    vkGetPhysicalDeviceFormatProperties(pd, VK_FORMAT_R32G32B32A32_SFLOAT, &props);
+    return (props.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0;
+}
 void RenderResources::createPixels(const RenderedStillContext& rendered) {
     VkPhysicalDeviceMemoryProperties memoryProperties{};
     vkGetPhysicalDeviceMemoryProperties(physicalDevice_, &memoryProperties);
     char cachedProp[PROP_VALUE_MAX] = {};
     const bool preferCached = __system_property_get("debug.rawr.cached_readback", cachedProp) <= 0 || cachedProp[0] != '0';
+    const bool useRgba32f =
+        rendered.highBitDepthOutput && !rendered.filmEnabled && supportsRgba32fStorage(physicalDevice_);
+    outputFormat_ = useRgba32f ? VK_FORMAT_R32G32B32A32_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
     output_ = rawrcam::vulkan::createOwnedImage(physicalDevice_, device_, rendered.width, rendered.height,
-                                                VK_FORMAT_R8G8B8A8_UNORM,
+                                                outputFormat_,
                                                 VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                                                     VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-    const uint64_t bytes64 = static_cast<uint64_t>(rendered.width) * rendered.height * 4u;
+    const uint64_t bpp = useRgba32f ? 16u : 4u;
+    const uint64_t bytes64 = static_cast<uint64_t>(rendered.width) * rendered.height * bpp;
     readbackBytes_ = static_cast<VkDeviceSize>(bytes64);
     VkBufferCreateInfo bi{};
     bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -168,9 +179,9 @@ void RenderResources::createPixels(const RenderedStillContext& rendered) {
     }
 }
 bool RenderResources::ToneKey::operator==(const ToneKey& other) const noexcept {
-    return std::tie(profile, lutId, strength, lookEngine, lookLutId, tonemapper, device) ==
+    return std::tie(profile, lutId, strength, lookEngine, lookLutId, tonemapper, rgba32f, device) ==
            std::tie(other.profile, other.lutId, other.strength, other.lookEngine, other.lookLutId, other.tonemapper,
-                    other.device);
+                    other.rgba32f, other.device);
 }
 bool RenderResources::PostDemosaicKey::operator==(const PostDemosaicKey& other) const noexcept {
     return std::tie(width, height, fccSteps, normalized, edgeSigma, chromaBound, defringe, defringeEdge, defringeLuma,
@@ -191,12 +202,15 @@ bool RenderResources::prepareTone(const RenderedStillContext& rendered) {
     // here and always rebuild — identical to the old behavior.
     const auto effectiveLook = rendered.effectiveLook();
     const auto* look = effectiveLook ? &*effectiveLook : nullptr;
+    const bool useRgba32f =
+        rendered.highBitDepthOutput && !rendered.filmEnabled && supportsRgba32fStorage(physicalDevice_);
     const ToneKey toneKey{rendered.colorRenderProfile,
                           rendered.importedLutProfileId,
                           rendered.lutStrength,
                           look != nullptr,
                           look ? look->lookLutId : std::string(),
                           look ? static_cast<uint32_t>(rawrcam::tonemap_integration::decodeLook(*look).tonemapper.kind) : 0u,
+                          useRgba32f,
                           device_};
     const bool tonemapMatch = tonemap_ && toneKey_ == toneKey;
     if (!tonemapMatch) {
@@ -215,8 +229,9 @@ bool RenderResources::prepareTone(const RenderedStillContext& rendered) {
         tonemap::TonemapCreateInfo tci{};
         tci.context.physicalDevice = physicalDevice_;
         tci.context.device = device_;
-        tci.shaderSpirv = reinterpret_cast<const uint32_t*>(tonemap_spv);
-        tci.shaderSpirvBytes = tonemap_spv_size;
+        tci.outputFormat = useRgba32f ? VK_FORMAT_R32G32B32A32_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
+        tci.shaderSpirv = reinterpret_cast<const uint32_t*>(useRgba32f ? tonemap_rgba32f_spv : tonemap_spv);
+        tci.shaderSpirvBytes = useRgba32f ? tonemap_rgba32f_spv_size : tonemap_spv_size;
         // tonemap.comp's default local size (no LOCAL_X/LOCAL_Y flags in the embed).
         tci.workgroupSizeX = 8;
         tci.workgroupSizeY = 16;

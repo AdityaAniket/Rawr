@@ -150,7 +150,8 @@ bool SingleFrameCaptureOutputs::startJpeg(const SingleFrameDevelopResult& result
         emit("JPEG_FILM_FALLBACK_DESCRIPTION requestId=" + std::to_string(completed.requestId));
     }
 
-    if (jpeg_->develop.pipelineDiagnosticsEnabled) {
+    if (jpeg_->develop.pipelineDiagnosticsEnabled &&
+        result.pixels.bytes == static_cast<std::size_t>(completed.width) * completed.height * 4u) {
         dumpPreJpegPpm(completed.requestId, completed.width, completed.height, result.pixels.pixels,
                        result.pixels.bytes);
     }

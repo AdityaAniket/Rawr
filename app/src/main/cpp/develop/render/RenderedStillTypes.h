@@ -166,6 +166,7 @@ struct RenderedStillContext {
     // halation/camera-diffusion glow carries HDR headroom with hue) against
     // the tonemap/film output (SDR base) in the same command buffer.
     // Disabled by default; preview never allocates map resources.
+    bool highBitDepthOutput = false;
     bool ultraHdrEnabled = false;
     std::optional<color::UltraHdrParams> gainMapFitParams;
     gainmap::GainmapParams gainmapParams{};

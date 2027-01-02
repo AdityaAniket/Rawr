@@ -68,7 +68,8 @@ develop::rendered::RenderedStillContext makeSingleFrameRenderContext(
     rendered.tonemapParams = tonemapParams;
     rendered.tonemapParams.aePostGain = aePostGain;
     if (jpeg) {
-        rendered.ultraHdrEnabled = jpeg->output.ultraHdr.enabled;
+        rendered.highBitDepthOutput = (jpeg->output.subsampling == encoding::jpeg::ChromaSubsampling::Png444_16);
+        rendered.ultraHdrEnabled = jpeg->output.ultraHdr.enabled && !rendered.highBitDepthOutput;
         rendered.gainmapParams = jpeg->output.ultraHdr.toGainmapParams();
         // HDR gainmap input is camera RGB: same calibrated matrix the
         // tonemap/film path uses (never the AP1->sRGB default).
