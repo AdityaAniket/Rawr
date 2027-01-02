@@ -24,10 +24,10 @@ class GalleryMediaStore(private val context: Context) {
         // Only where Rawr saves (DCIM/, Pictures/): a RAWR_ file copied elsewhere for a test (Paulo, Dec 13: a Dec 10
         // photo in /sdcard/hot9b) is no capture to show, and a gallery may not open it.
         val selection =
-            "(${MediaStore.Images.Media.DISPLAY_NAME} LIKE ? OR ${MediaStore.Images.Media.DISPLAY_NAME} LIKE ?) AND " +
+            "(${MediaStore.Images.Media.DISPLAY_NAME} LIKE ? OR ${MediaStore.Images.Media.DISPLAY_NAME} LIKE ? OR ${MediaStore.Images.Media.DISPLAY_NAME} LIKE ?) AND " +
                 "${MediaStore.Images.Media.IS_PENDING} = 0 AND " +
                 "(${MediaStore.Images.Media.RELATIVE_PATH} LIKE 'DCIM/%' OR ${MediaStore.Images.Media.RELATIVE_PATH} LIKE 'Pictures/%')"
-        val selectionArgs = arrayOf("RAWR_%.jpg", "RAWR_%.dng")
+        val selectionArgs = arrayOf("RAWR_%.png", "RAWR_%.jpg", "RAWR_%.dng")
         val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media._ID} DESC"
         // Rawr 17U fork (Paulo, Dec 13: the gallery button showed a photo whose viewer opened black): a row whose file
         // is gone (deleted outside MediaStore, e.g. over adb) stays listed; the newest row whose file still opens wins.
@@ -40,7 +40,7 @@ class GalleryMediaStore(private val context: Context) {
             val first = rows.firstOrNull() ?: return@use null
             // The capture's JPEG when it has one: a merged shot's is "…_372_MF17.jpg" beside "…_372.dng".
             val base = first.second.substringBeforeLast('.').replace(Regex("_(MF|ASTRO)\\d+$"), "")
-            (rows.firstOrNull { it.second.endsWith(".jpg", true) && it.second.startsWith(base) } ?: first)
+            (rows.firstOrNull { (it.second.endsWith(".png", true) || it.second.endsWith(".jpg", true)) && it.second.startsWith(base) } ?: first)
         } ?: return rememberedJpeg()
         android.util.Log.i("RawrGallery", "GALLERY_LATEST id=${newest.first} name=${newest.second}")
         return Uri.withAppendedPath(collection, newest.first.toString())

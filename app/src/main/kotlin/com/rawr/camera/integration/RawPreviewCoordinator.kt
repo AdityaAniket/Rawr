@@ -589,6 +589,7 @@ class RawPreviewCoordinator(application: Application) : AutoCloseable {
         when (id) {
             "jpeg.444" -> 0
             "jpeg.422" -> 1
+            "png.444_16" -> 3
             else -> 2
         }
 

@@ -2,7 +2,7 @@ name: Debug build
 
 on:
   push:
-    branches: [main, 17u-port, 17u-upstream-merge, xiaomi-17u, Experimental]
+    branches: [main, 17u-port, 17u-upstream-merge, xiaomi-17u]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -152,7 +152,7 @@ jobs:
           CCACHE_BASEDIR: ${{ github.workspace }}
           CCACHE_NOHASHDIR: "true"
           SKIP_TESTS: ${{ github.event.inputs.skip_tests == 'true' || contains(github.event.head_commit.message, '[skip tests]') }}
-          VARIANT: ${{ github.event.inputs.variant || 'benchmark' }}
+          VARIANT: ${{ github.event.inputs.variant || 'debug' }}
         run: |
           # Kept checkout: drop APKs from earlier builds so only this build's APK is published.
           rm -rf app/build/outputs/apk wear/build/outputs/apk

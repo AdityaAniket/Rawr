@@ -102,7 +102,8 @@ class StillOutputStore(
         saveBaseDng: Boolean = true,
         filmFallback: Boolean = false,
         recipe: String = "",
-        astro: Boolean = false
+        astro: Boolean = false,
+        pngOutput: Boolean = false
     ): PreparedCapture? {
         val base = captureBaseName(wallClockMillis) + CaptureFileNames.takeStillSuffix()  // Rawr 17U fork: PANO / BRACKET tags
         val destination = CaptureFileNames.stillFolder?.let { CaptureSaveLocation(it, hidden = true) }
@@ -119,7 +120,7 @@ class StillOutputStore(
                 dng = if ((!multiframe && (dngEnabled || conditional)) || (multiframe && dngEnabled && saveBaseDng))
                     target("$base.raw.dng", "image/x-adobe-dng") else null,
                 mergedDng = if (multiframe && (dngEnabled || conditional)) target("$base$suffix.raw.dng", "image/x-adobe-dng") else null,
-                jpeg = if (jpegEnabled) target("$base$suffix.jpg", "image/jpeg") else null,
+                jpeg = if (jpegEnabled) target(if (pngOutput) "$base$suffix.png" else "$base$suffix.jpg", if (pngOutput) "image/png" else "image/jpeg") else null,
                 jobName = "$base.raw.dng", multiframe = multiframe, conditionalDng = conditional,
                 capturedAt = wallClockMillis, recipe = recipe
             )

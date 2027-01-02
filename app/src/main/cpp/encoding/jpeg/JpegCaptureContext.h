@@ -21,6 +21,7 @@ enum class ChromaSubsampling : std::uint8_t {
     Yuv444 = 0,
     Yuv422 = 1,
     Yuv420 = 2,
+    Png444_16 = 3,
 };
 
 // Primaries the JPEG pixels are encoded in (transfer is always sRGB). Set only when the render really produced them.

@@ -272,6 +272,7 @@ class StillCaptureCoordinator(
         val namedFrames = multiframeFrames + postShutterFrames
         val bracketFrames = if (multiframe) preview.preparedBracketFrameCount() else 0
         val astro = nightShot?.plan == com.rawr.camera.night.NightPlan.Astro
+        val pngOutput = current.imageTone.jpegChromaSubsamplingId == com.rawr.camera.settings.model.SettingsCatalog.PNG_444_16_ID
         if (current.experimentalMultiframeEnabled && !multiframe) {
             Log.i(TAG, "Multiframe ring unavailable; capturing a fresh single frame")
         }
@@ -285,6 +286,7 @@ class StillCaptureCoordinator(
                 if (multiframe) namedFrames else 0,
                 bracketFrames = bracketFrames,
                 astro = astro,
+                pngOutput = pngOutput,
                 dngEnabled = current.dngEnabled,
                 saveBaseDng = current.saveBaseDng,
                 filmFallback = current.filmSimEnabled,
@@ -302,7 +304,7 @@ class StillCaptureCoordinator(
         if (artifactExportRequested || zslPersistRequested) artifactExporter.clearPrivateLatest()
         val scratchJpeg =
             if (diagnosticsEnabled && !jpegEnabled) {
-                File(application.cacheDir, "rawrcam_artifact_scratch_${now}_${System.nanoTime()}.jpg").also { it.delete() }
+                File(application.cacheDir, "rawrcam_artifact_scratch_${now}_${System.nanoTime()}." + if (pngOutput) "png" else "jpg").also { it.delete() }
             } else {
                 null
             }
@@ -323,7 +325,7 @@ class StillCaptureCoordinator(
             } ?: -1
         val jpegFd = output.jpeg?.fd ?: diagnosticFd
         val jpegDisplayName =
-            output.jpeg?.displayName ?: output.jobName.removeSuffix(".raw.dng").removeSuffix(".dng") + ".diagnostic.jpg"
+            output.jpeg?.displayName ?: output.jobName.removeSuffix(".raw.dng").removeSuffix(".dng") + if (pngOutput) ".diagnostic.png" else ".diagnostic.jpg"
         val rendererDisplayName = current.captureRendererDisplayName()
         val offsetMinutes = input.captureTime.utcOffsetMinutes
         // Single path arbitration point: the sealed config resolves to
@@ -373,7 +375,7 @@ class StillCaptureCoordinator(
                     captureFilmValues = current.filmSimLook.toFloatArray(),
                     captureFilmEnums = current.filmSimLook.toIntArray(),
                     captureFilmEnabled = current.filmSimEnabled,
-                    ultraHdrEnabled = current.ultraHdrEnabled,
+                    ultraHdrEnabled = current.ultraHdrEnabled && !pngOutput,
                     wallClockMillis = now,
                     gps = input.gps,
                     level = input.level,
@@ -427,7 +429,7 @@ class StillCaptureCoordinator(
                     captureFilmValues = current.filmSimLook.toFloatArray(),
                     captureFilmEnums = current.filmSimLook.toIntArray(),
                     captureFilmEnabled = current.filmSimEnabled,
-                    ultraHdrEnabled = current.ultraHdrEnabled,
+                    ultraHdrEnabled = current.ultraHdrEnabled && !pngOutput,
                     wallClockMillis = now,
                     gps = input.gps,
                     level = input.level,

@@ -8,6 +8,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/system_properties.h>
+#include <spng.h>
 #include <turbojpeg.h>
 
 #include "StripJpegEncoder.h"
@@ -16,6 +17,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <sstream>
@@ -101,8 +103,84 @@ int tjSubsampling(ChromaSubsampling s) {
             return TJSAMP_422;
         case ChromaSubsampling::Yuv420:
             return TJSAMP_420;
+        case ChromaSubsampling::Png444_16:
+            return TJSAMP_444;
     }
     return TJSAMP_420;
+}
+
+bool encodePng48Rgba8(const unsigned char* rgba8, std::uint32_t width, std::uint32_t height, bool displayP3,
+                      int fd, std::string& error) {
+    const std::size_t pixelCount = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    std::vector<unsigned char> rgb16be;
+    rgb16be.resize(pixelCount * 6u);
+    for (std::size_t i = 0; i < pixelCount; ++i) {
+        const unsigned char r = rgba8[i * 4u + 0u];
+        const unsigned char g = rgba8[i * 4u + 1u];
+        const unsigned char b = rgba8[i * 4u + 2u];
+        // Lossless 8->16 expansion (v * 257 = (v << 8) | v) in network (big-endian) byte order for PNG.
+        rgb16be[i * 6u + 0u] = r;
+        rgb16be[i * 6u + 1u] = r;
+        rgb16be[i * 6u + 2u] = g;
+        rgb16be[i * 6u + 3u] = g;
+        rgb16be[i * 6u + 4u] = b;
+        rgb16be[i * 6u + 5u] = b;
+    }
+    spng_ctx* ctx = spng_ctx_new(SPNG_CTX_ENCODER);
+    if (!ctx) {
+        error = "spng_ctx_new failed";
+        return false;
+    }
+    spng_set_option(ctx, SPNG_ENCODE_TO_BUFFER, 1);
+    spng_set_option(ctx, SPNG_IMG_COMPRESSION_LEVEL, 1);
+    spng_set_option(ctx, SPNG_FILTER_CHOICE, SPNG_FILTER_CHOICE_SUB);
+    struct spng_ihdr ihdr{};
+    ihdr.width = width;
+    ihdr.height = height;
+    ihdr.bit_depth = 16;
+    ihdr.color_type = SPNG_COLOR_TYPE_TRUECOLOR;
+    if (const int err = spng_set_ihdr(ctx, &ihdr); err != 0) {
+        error = std::string("spng_set_ihdr failed: ") + spng_strerror(err);
+        spng_ctx_free(ctx);
+        return false;
+    }
+    std::vector<std::uint8_t> iccProfile = icc_detail::buildProfile(displayP3);
+    bool iccAttached = false;
+    if (!iccProfile.empty()) {
+        struct spng_iccp iccp{};
+        const char* profileName = displayP3 ? "Display P3" : "sRGB IEC61966-2.1";
+        std::strncpy(iccp.profile_name, profileName, sizeof(iccp.profile_name) - 1);
+        iccp.profile_len = iccProfile.size();
+        iccp.profile = reinterpret_cast<char*>(iccProfile.data());
+        if (spng_set_iccp(ctx, &iccp) == 0) {
+            iccAttached = true;
+        }
+    }
+    if (!iccAttached) {
+        spng_set_srgb(ctx, 0);
+    }
+    if (const int err = spng_encode_image(ctx, rgb16be.data(), rgb16be.size(), SPNG_FMT_PNG, SPNG_ENCODE_FINALIZE);
+        err != 0) {
+        error = std::string("spng_encode_image failed: ") + spng_strerror(err);
+        spng_ctx_free(ctx);
+        return false;
+    }
+    std::size_t pngSize = 0;
+    int bufErr = 0;
+    void* pngBuf = spng_get_png_buffer(ctx, &pngSize, &bufErr);
+    if (!pngBuf || bufErr != 0 || pngSize == 0) {
+        error = std::string("spng_get_png_buffer failed: ") + spng_strerror(bufErr);
+        if (pngBuf) std::free(pngBuf);
+        spng_ctx_free(ctx);
+        return false;
+    }
+    const bool wrote = writeAll(fd, static_cast<const unsigned char*>(pngBuf), pngSize);
+    if (!wrote) {
+        error = "PNG write failed: " + std::string(std::strerror(errno));
+    }
+    std::free(pngBuf);
+    spng_ctx_free(ctx);
+    return wrote;
 }
 
 }  // namespace
@@ -291,6 +369,46 @@ bool JpegCaptureWriter::start(std::uint64_t requestId, const void* rgba8, std::s
             diagnostics::RuntimeTraceRecorder::instance().record(diagnostics::RuntimeTraceStage::JpegEncodeBegin, 0,
                                                                  requestId);
             const auto t0 = std::chrono::steady_clock::now();
+            if (context.subsampling == ChromaSubsampling::Png444_16) {
+                try {
+                    const bool displayP3 = context.outputGamut == OutputGamut::DisplayP3;
+                    if (encodePng48Rgba8(pixels, width, height, displayP3, fd, done.error)) {
+                        const auto encodedAt = std::chrono::steady_clock::now();
+                        done.encodeMs = std::chrono::duration<double, std::milli>(encodedAt - t0).count();
+                    }
+                } catch (const std::exception& error) {
+                    done.error = error.what();
+                } catch (...) {
+                    done.error = "png_encoding_failed";
+                }
+                if (done.error.empty()) {
+                    const auto fs0 = std::chrono::steady_clock::now();
+                    if (::fsync(fd) != 0) done.error = "fsync failed: " + std::string(std::strerror(errno));
+                    const auto fs1 = std::chrono::steady_clock::now();
+                    done.fsyncMs = std::chrono::duration<double, std::milli>(fs1 - fs0).count();
+                }
+                struct stat st{};
+                if (done.error.empty() && ::fstat(fd, &st) == 0 && st.st_size >= 0)
+                    done.fileBytes = static_cast<std::uint64_t>(st.st_size);
+                if (::close(context.outputFd.release()) != 0 && done.error.empty())
+                    done.error = "close failed: " + std::string(std::strerror(errno));
+                done.success = done.error.empty();
+                if (done.success) {
+                    __android_log_print(ANDROID_LOG_INFO, "RawrCamNative",
+                                        "PNG_WRITE_DONE requestId=%llu bytes=%llu encodeMs=%.1f fsyncMs=%.1f",
+                                        (unsigned long long)done.requestId, (unsigned long long)done.fileBytes,
+                                        done.encodeMs, done.fsyncMs);
+                } else {
+                    __android_log_print(ANDROID_LOG_ERROR, "RawrCamNative", "PNG_WRITE_FAIL requestId=%llu error=%s",
+                                        (unsigned long long)done.requestId, done.error.c_str());
+                }
+                diagnostics::RuntimeTraceRecorder::instance().record(diagnostics::RuntimeTraceStage::JpegEncodeEnd, 0,
+                                                                     requestId, -1, 0, 0, done.success ? 1u : 0u);
+                std::lock_guard<std::mutex> lock(mutex_);
+                completion_ = std::move(done);
+                busy_ = false;
+                return;
+            }
             tjhandle handle = tj3Init(TJINIT_COMPRESS);
             unsigned char* jpegBuf = nullptr;
             std::size_t jpegSize = 0;
@@ -411,7 +529,8 @@ bool JpegCaptureWriter::startUltraHdr(std::uint64_t requestId, const void* rgba8
                                       std::uint32_t width, std::uint32_t height, const void* mapRgba8,
                                       std::size_t mapBytes, std::uint32_t mapWidth, std::uint32_t mapHeight,
                                       JpegCaptureContext context) {
-    if (!context.ultraHdr.enabled) {
+    if (!context.ultraHdr.enabled || context.subsampling == ChromaSubsampling::Png444_16) {
+        context.ultraHdr.enabled = false;
         return start(requestId, rgba8, rgbaBytes, width, height, std::move(context));
     }
     if (requestId == 0 || !rgba8 || width == 0 || height == 0 || !mapRgba8 || mapWidth == 0 || mapHeight == 0 ||

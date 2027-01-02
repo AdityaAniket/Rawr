@@ -15,6 +15,7 @@ object SettingsCatalog {
     const val DEFAULT_OUTPUT_COLOR_SPACE_ID = "output.displayp3"
     const val OUTPUT_DISPLAY_P3_ID = "output.displayp3"
     const val DEFAULT_TRANSFER_FUNCTION_ID = "transfer.srgb"
+    const val PNG_444_16_ID = "png.444_16"
 
     fun capabilities(fullySupported: Boolean = true) = SettingsCapabilities(
         saveLocationChoices =
@@ -48,6 +49,7 @@ object SettingsCatalog {
         transferFunctions = listOf(ChoiceCandidate("transfer.srgb", "sRGB")),
         jpegChromaSubsamplingChoices =
             listOf(
+                ChoiceCandidate(PNG_444_16_ID, "PNG 48-bit (Lossless)", "16-bit/ch lossless RGB, pairs with Display P3"),
                 ChoiceCandidate("jpeg.444", "4:4:4", "Maximum chroma detail / largest files"),
                 ChoiceCandidate("jpeg.422", "4:2:2", "Balanced chroma detail and size"),
                 ChoiceCandidate("jpeg.420", "4:2:0", "Smallest files / broadest compatibility")

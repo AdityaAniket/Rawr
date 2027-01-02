@@ -225,14 +225,16 @@ void fillJpegContext(JNIEnv* env, rawrcam::capture::JpegCaptureRequest& jpeg, ji
          denoise, lensShadingCorrectionEnabled, highlightReconstructionEnabled, distortionCorrectionEnabled,
          demosaicAlgorithm});
     jpeg.output.rendererDisplayName = jString(env, rendererDisplayName);
-    jpeg.output.subsampling = jpegSubsampling == 0
-                                  ? rawrcam::encoding::jpeg::ChromaSubsampling::Yuv444
-                                  : (jpegSubsampling == 1 ? rawrcam::encoding::jpeg::ChromaSubsampling::Yuv422
-                                                          : rawrcam::encoding::jpeg::ChromaSubsampling::Yuv420);
+    jpeg.output.subsampling = jpegSubsampling == 3
+                                  ? rawrcam::encoding::jpeg::ChromaSubsampling::Png444_16
+                                  : (jpegSubsampling == 0
+                                         ? rawrcam::encoding::jpeg::ChromaSubsampling::Yuv444
+                                         : (jpegSubsampling == 1 ? rawrcam::encoding::jpeg::ChromaSubsampling::Yuv422
+                                                                 : rawrcam::encoding::jpeg::ChromaSubsampling::Yuv420));
     jpeg.output.outputGamut = gPhotoDisplayP3.load(std::memory_order_relaxed)
                                   ? rawrcam::encoding::jpeg::OutputGamut::DisplayP3
                                   : rawrcam::encoding::jpeg::OutputGamut::SRgb;
-    jpeg.output.ultraHdr.enabled = ultraHdrEnabled == JNI_TRUE;
+    jpeg.output.ultraHdr.enabled = (ultraHdrEnabled == JNI_TRUE) && jpeg.output.subsampling != rawrcam::encoding::jpeg::ChromaSubsampling::Png444_16;
     jpeg.output.ultraHdr.gainmapQuality = std::clamp(static_cast<int>(ultraHdrGainmapQuality), 1, 100);
 }
 }  // namespace
