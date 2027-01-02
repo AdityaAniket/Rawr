@@ -67,6 +67,7 @@ class RenderResources final {
     RenderImageView glow() const noexcept { return {glowGain_.image, glowGain_.view}; }
     VkImageView prepareGlow(uint32_t width, uint32_t height);
     VkBuffer readbackBuffer() const noexcept { return readback_; }
+    VkBuffer postDemosaicReadbackBuffer() const noexcept { return postDemosaicReadback_; }
     VkBuffer gainmapReadbackBuffer() const noexcept { return mapReadback_; }
     uint32_t gainmapStorageHeight() const noexcept {
         return mapStorageHeight_;
@@ -115,6 +116,13 @@ class RenderResources final {
     void* mapped_ = nullptr;
     VkDeviceSize readbackBytes_ = 0;
     bool readbackCoherent_ = true;
+    VkBuffer postDemosaicReadback_ = VK_NULL_HANDLE;
+    VkDeviceMemory postDemosaicReadbackMemory_ = VK_NULL_HANDLE;
+    void* postDemosaicMapped_ = nullptr;
+    VkDeviceSize postDemosaicReadbackBytes_ = 0;
+    bool postDemosaicReadbackCoherent_ = true;
+    uint32_t postDemosaicWidth_ = 0;
+    uint32_t postDemosaicHeight_ = 0;
     // Film glow-factor tap (full-res RGBA16F quotient, transient): written
     // by SpektraFilm when film+UltraHDR run with a linear scatter path
     // (halation/camera diffusion); consumed as the gain-map glow input so

@@ -109,6 +109,37 @@ void RenderResources::createPixels(const RenderedStillContext& rendered) {
     vkCheck(vkMapMemory(device_, readbackMemory_, 0, VK_WHOLE_SIZE, 0, &mapped_), "rendered map readback memory");
     __android_log_print(ANDROID_LOG_INFO, "RawrCamNative", "STILL_READBACK_MEMORY type=%u coherent=%d bytes=%llu",
                         readbackType.index, readbackCoherent_ ? 1 : 0, static_cast<unsigned long long>(readbackBytes_));
+    if (rendered.postDemosaicReadbackEnabled && postDemosaic_ && postDemosaic_->outputImage() != VK_NULL_HANDLE) {
+        const uint64_t pdBytes64 = static_cast<uint64_t>(rendered.width) * rendered.height * 8u;
+        postDemosaicReadbackBytes_ = static_cast<VkDeviceSize>(pdBytes64);
+        postDemosaicWidth_ = rendered.width;
+        postDemosaicHeight_ = rendered.height;
+        VkBufferCreateInfo pbi{};
+        pbi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        pbi.size = postDemosaicReadbackBytes_;
+        pbi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        pbi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        vkCheck(vkCreateBuffer(device_, &pbi, nullptr, &postDemosaicReadback_),
+                "rendered create post-demosaic readback buffer");
+        VkMemoryRequirements preq{};
+        vkGetBufferMemoryRequirements(device_, postDemosaicReadback_, &preq);
+        VkMemoryAllocateInfo pai{};
+        pai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        pai.allocationSize = preq.size;
+        const auto pdReadbackType = vulkan::selectReadbackMemoryType(memoryProperties, preq.memoryTypeBits, preferCached);
+        pai.memoryTypeIndex = pdReadbackType.index;
+        postDemosaicReadbackCoherent_ = pdReadbackType.coherent;
+        vkCheck(vkAllocateMemory(device_, &pai, nullptr, &postDemosaicReadbackMemory_),
+                "rendered allocate post-demosaic readback memory");
+        vkCheck(vkBindBufferMemory(device_, postDemosaicReadback_, postDemosaicReadbackMemory_, 0),
+                "rendered bind post-demosaic readback memory");
+        vkCheck(vkMapMemory(device_, postDemosaicReadbackMemory_, 0, VK_WHOLE_SIZE, 0, &postDemosaicMapped_),
+                "rendered map post-demosaic readback memory");
+        __android_log_print(ANDROID_LOG_INFO, "RawrCamNative",
+                            "STILL_POST_DEMOSAIC_READBACK_MEMORY type=%u coherent=%d bytes=%llu",
+                            pdReadbackType.index, postDemosaicReadbackCoherent_ ? 1 : 0,
+                            static_cast<unsigned long long>(postDemosaicReadbackBytes_));
+    }
     if (rendered.ultraHdrEnabled) {
         const char* paramReason = nullptr;
         if (!gainmap::GainmapCompute::validateParams(rendered.gainmapParams, &paramReason))
@@ -591,7 +622,7 @@ bool RenderResources::ensureFilm(const RenderedStillContext& rendered) {
     return true;
 }
 void RenderResources::invalidateReadback() {
-    VkMappedMemoryRange ranges[2]{};
+    VkMappedMemoryRange ranges[3]{};
     uint32_t count = 0;
     const auto append = [&](VkDeviceMemory memory, bool coherent) {
         if (!memory || coherent) return;
@@ -603,6 +634,7 @@ void RenderResources::invalidateReadback() {
         range.size = VK_WHOLE_SIZE;
     };
     append(readbackMemory_, readbackCoherent_);
+    append(postDemosaicReadbackMemory_, postDemosaicReadbackCoherent_);
     append(mapReadbackMemory_, mapReadbackCoherent_);
     if (count) vkCheck(vkInvalidateMappedMemoryRanges(device_, count, ranges), "invalidate still readback");
 }
@@ -650,10 +682,14 @@ void RenderResources::releasePixels() noexcept {
     if (device_) {
         if (mapped_ && readbackMemory_) vkUnmapMemory(device_, readbackMemory_);
         mapped_ = nullptr;
+        if (postDemosaicMapped_ && postDemosaicReadbackMemory_) vkUnmapMemory(device_, postDemosaicReadbackMemory_);
+        postDemosaicMapped_ = nullptr;
         if (mapMapped_ && mapReadbackMemory_) vkUnmapMemory(device_, mapReadbackMemory_);
         mapMapped_ = nullptr;
         if (readback_) vkDestroyBuffer(device_, readback_, nullptr);
         if (readbackMemory_) vkFreeMemory(device_, readbackMemory_, nullptr);
+        if (postDemosaicReadback_) vkDestroyBuffer(device_, postDemosaicReadback_, nullptr);
+        if (postDemosaicReadbackMemory_) vkFreeMemory(device_, postDemosaicReadbackMemory_, nullptr);
         if (mapReadback_) vkDestroyBuffer(device_, mapReadback_, nullptr);
         if (mapReadbackMemory_) vkFreeMemory(device_, mapReadbackMemory_, nullptr);
         rawrcam::vulkan::destroyOwnedImage(device_, output_);
@@ -666,6 +702,12 @@ void RenderResources::releasePixels() noexcept {
     readback_ = VK_NULL_HANDLE;
     readbackMemory_ = VK_NULL_HANDLE;
     readbackBytes_ = 0;
+    postDemosaicReadback_ = VK_NULL_HANDLE;
+    postDemosaicReadbackMemory_ = VK_NULL_HANDLE;
+    postDemosaicReadbackBytes_ = 0;
+    postDemosaicReadbackCoherent_ = true;
+    postDemosaicWidth_ = 0;
+    postDemosaicHeight_ = 0;
     mapReadback_ = VK_NULL_HANDLE;
     mapReadbackMemory_ = VK_NULL_HANDLE;
     mapReadbackBytes_ = 0;
@@ -683,9 +725,17 @@ void RenderResources::bind(const RenderDeviceContext& context) noexcept {
     queueSubmitMutex_ = context.queueSubmitMutex;
 }
 RenderOutputView RenderResources::outputView() const noexcept {
-    return {mapped_,    static_cast<size_t>(readbackBytes_),    output_.view,
-            mapMapped_, static_cast<size_t>(mapReadbackBytes_), mapWidth_,
-            mapHeight_};
+    return {mapped_,
+            static_cast<size_t>(readbackBytes_),
+            output_.view,
+            mapMapped_,
+            static_cast<size_t>(mapReadbackBytes_),
+            mapWidth_,
+            mapHeight_,
+            postDemosaicMapped_,
+            static_cast<size_t>(postDemosaicReadbackBytes_),
+            postDemosaicWidth_,
+            postDemosaicHeight_};
 }
 VkImageView RenderResources::prepareGlow(uint32_t width, uint32_t height) {
     glowGain_ = vulkan::createOwnedImage(physicalDevice_, device_, width, height, VK_FORMAT_R16G16B16A16_SFLOAT,

@@ -23,5 +23,9 @@ struct RenderOutputView {
     size_t gainmapBytes = 0;
     uint32_t gainmapWidth = 0;
     uint32_t gainmapHeight = 0;
+    const void* postDemosaicPixels = nullptr;
+    size_t postDemosaicBytes = 0;
+    uint32_t postDemosaicWidth = 0;
+    uint32_t postDemosaicHeight = 0;
 };
 }  // namespace rawrcam::develop::rendered

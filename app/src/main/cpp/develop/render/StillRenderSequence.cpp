@@ -600,6 +600,32 @@ GainmapRecording recordGainmapAndReadback(RenderResources& resources, RenderComm
     bic.imageExtent = {rendered.width, rendered.height, 1};
     vkCmdCopyImageToBuffer(commands.command(), resources.output().image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                            resources.readbackBuffer(), 1, &bic);
+    if (rendered.postDemosaicReadbackEnabled && resources.postDemosaicReadbackBuffer() != VK_NULL_HANDLE) {
+        const VkImage postImg = resources.postDemosaic().outputImage();
+        VkImageMemoryBarrier postToSrc{};
+        postToSrc.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        postToSrc.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        postToSrc.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        postToSrc.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+        postToSrc.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        postToSrc.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        postToSrc.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        postToSrc.image = postImg;
+        postToSrc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdPipelineBarrier(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0, 0, nullptr, 0, nullptr, 1, &postToSrc);
+        VkBufferImageCopy pbc{};
+        pbc.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        pbc.imageExtent = {rendered.width, rendered.height, 1};
+        vkCmdCopyImageToBuffer(commands.command(), postImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                               resources.postDemosaicReadbackBuffer(), 1, &pbc);
+        postToSrc.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        postToSrc.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        postToSrc.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        postToSrc.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        vkCmdPipelineBarrier(commands.command(), VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0, 0, nullptr, 0, nullptr, 1, &postToSrc);
+    }
     if (rendered.ultraHdrEnabled) {
         VkImageMemoryBarrier mapCopy{};
         mapCopy.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;

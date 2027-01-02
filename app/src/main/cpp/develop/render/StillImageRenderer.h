@@ -63,6 +63,20 @@ class StillImageRenderer final {
     [[nodiscard]] VkImage outputImage() const noexcept { return resources_.output().image; }
     [[nodiscard]] VkImageView outputImageView() const noexcept { return resources_.outputView().imageView; }
     [[nodiscard]] size_t pixelBytes() const noexcept { return static_cast<size_t>(resources_.outputView().bytes); }
+    // Optional post-demosaic pre-tonemap RGBA16F readback (8 bytes/px). Null unless
+    // postDemosaicReadbackEnabled was set on RenderedStillContext. Borrowed until releasePixels().
+    [[nodiscard]] const void* postDemosaicPixelData() const noexcept {
+        return resources_.outputView().postDemosaicPixels;
+    }
+    [[nodiscard]] size_t postDemosaicPixelBytes() const noexcept {
+        return resources_.outputView().postDemosaicBytes;
+    }
+    [[nodiscard]] uint32_t postDemosaicWidth() const noexcept {
+        return resources_.outputView().postDemosaicWidth;
+    }
+    [[nodiscard]] uint32_t postDemosaicHeight() const noexcept {
+        return resources_.outputView().postDemosaicHeight;
+    }
     // Half-res recovery map (RGBA8, A ignored; RGB when multi-channel, gray
     // R=G=B in single-channel mode). Null unless the completed shot ran with
     // ultraHdrEnabled. Borrowed until releasePixels(), like pixelData().

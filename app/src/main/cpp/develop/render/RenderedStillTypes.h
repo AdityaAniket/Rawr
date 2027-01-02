@@ -167,6 +167,7 @@ struct RenderedStillContext {
     // the tonemap/film output (SDR base) in the same command buffer.
     // Disabled by default; preview never allocates map resources.
     bool highBitDepthOutput = false;
+    bool postDemosaicReadbackEnabled = false;
     bool ultraHdrEnabled = false;
     std::optional<color::UltraHdrParams> gainMapFitParams;
     gainmap::GainmapParams gainmapParams{};
