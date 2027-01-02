@@ -83,6 +83,58 @@
 
 namespace rawrcam::capture::multiframe {
 namespace {
+// Exact IEEE-754 binary16 -> FP32 (binary32) decoder for lossless host-side conversion
+// of the GPU post-demosaic linear RGBA16F readback buffer into 16-bit LinearRaw RGB.
+float halfBitsToFloat32(uint16_t h) noexcept {
+    const uint32_t sign = static_cast<uint32_t>(h & 0x8000u) << 16u;
+    const uint32_t exp = (h >> 10u) & 0x1Fu;
+    const uint32_t mant = h & 0x03FFu;
+    uint32_t bits = 0u;
+    if (exp == 0u) {
+        if (mant == 0u) {
+            bits = sign;
+        } else {
+            uint32_t m = mant;
+            int32_t e = -14;
+            while ((m & 0x0400u) == 0u) {
+                m <<= 1u;
+                --e;
+            }
+            m &= 0x03FFu;
+            bits = sign | (static_cast<uint32_t>(e + 127) << 23u) | (m << 13u);
+        }
+    } else if (exp == 31u) {
+        bits = sign | 0x7F800000u | (mant << 13u);
+    } else {
+        bits = sign | ((exp + 112u) << 23u) | (mant << 13u);
+    }
+    float out = 0.0f;
+    std::memcpy(&out, &bits, sizeof(out));
+    return out;
+}
+
+std::vector<uint16_t> convertPostDemosaicRgba16fToRgb16(const void* data, size_t bytes,
+                                                       uint32_t width, uint32_t height,
+                                                       float invScale) {
+    const size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
+    if (!data || width == 0 || height == 0 || bytes < pixelCount * 8u) return {};
+    const auto* src16 = static_cast<const uint16_t*>(data);
+    std::vector<uint16_t> dst(pixelCount * 3u);
+    const float scale = (invScale > 0.0f && std::isfinite(invScale)) ? invScale : 1.0f;
+    for (size_t i = 0; i < pixelCount; ++i) {
+        const size_t si = i * 4u;
+        const size_t di = i * 3u;
+        for (size_t c = 0; c < 3u; ++c) {
+            float v = halfBitsToFloat32(src16[si + c]);
+            if (!std::isfinite(v) || v < 0.0f) v = 0.0f;
+            v = std::clamp(v * scale, 0.0f, 1.0f);
+            dst[di + c] = static_cast<uint16_t>(std::lround(v * 65535.0f));
+        }
+    }
+    return dst;
+}
+}  // namespace
+namespace {
 // The frame was lit by the flash strobe (FIRED / PARTIAL); the torch is not a flash.
 bool flashStrobeFired(const metadata::FrameMetadataSnapshot& m) {
     return (m.flashState == 3 /* FIRED */ || m.flashState == 4 /* PARTIAL */) && m.flashMode != 2 /* TORCH */;
@@ -566,6 +618,11 @@ void MfsrCaptureJob::runStages(Published& published) {
     bool mergedStarted = false;
     const bool baseRequested = baseDng.outputFd.valid();
     const bool mergedRequested = mergedDng.outputFd.valid();
+    const bool wantLinearMergedDng =
+        mergedRequested &&
+        mergedDng.compression == rawrcam::encoding::dng::DngCompression::Linear16Lossless &&
+        jpegRequested && !work->filmEnabled;
+    std::optional<rawrcam::encoding::dng::DngCaptureContext> deferredLinearDngContext;
     bool basePublished = !baseRequested;
     bool mergedPublished = !mergedRequested;
     bool jpegPublished = !jpegRequested;
@@ -1455,10 +1512,15 @@ void MfsrCaptureJob::runStages(Published& published) {
                     context.shadowScale = projection.valueScale;
                 }
                 rawrcam::capture::persistence::attachFrameRecipes(context, *mergedFrame);
-                mergedStarted = mergedWriter.start(mergedFrame, std::move(context));
-                if (!mergedStarted) {
-                    failDng(mergedDisplayName, "merged_dng_start_rejected");
-                    mergedPublished = true;
+                if (wantLinearMergedDng) {
+                    deferredLinearDngContext = std::move(context);
+                    LOGI("MULTIFRAME_LINEAR_DNG_DEFERRED requestId=%llu", static_cast<unsigned long long>(requestId));
+                } else {
+                    mergedStarted = mergedWriter.start(mergedFrame, std::move(context));
+                    if (!mergedStarted) {
+                        failDng(mergedDisplayName, "merged_dng_start_rejected");
+                        mergedPublished = true;
+                    }
                 }
             } catch (const std::exception& e) {
                 mergedDng.outputFd.reset();
@@ -1937,6 +1999,9 @@ void MfsrCaptureJob::runStages(Published& published) {
                 // preview submit behind it in queue0's FIFO. Same family, so
                 // no ownership transfers; CPU fence-waits already order the
                 // demosaic -> render handoff across queues.
+                if (deferredLinearDngContext.has_value()) {
+                    renderedContext.postDemosaicReadbackEnabled = true;
+                }
                 if (!rendered.start(ctx.vulkan, ctx.queue0Mutex, renderedContext, demosaicedImage, demosaicedView,
                                     clipStateImage, clipStateView, useMfQueue ? mfQueue : VK_NULL_HANDLE,
                                     useMfQueue ? &ctx.vulkan.mfSubmitMutex() : nullptr)) {
@@ -1963,6 +2028,43 @@ void MfsrCaptureJob::runStages(Published& published) {
                 } else {
                     if (!renderedDone->success) {
                         throw std::runtime_error(renderedDone->error);
+                    }
+                    if (deferredLinearDngContext.has_value() && !mergedPublished) {
+                        const void* pdPtr = rendered.postDemosaicPixelData();
+                        const size_t pdBytes = rendered.postDemosaicPixelBytes();
+                        const uint32_t pdW = rendered.postDemosaicWidth();
+                        const uint32_t pdH = rendered.postDemosaicHeight();
+                        const float invScale = (dngHeadroom() > 1.0f) ? (1.0f / dngHeadroom()) : 1.0f;
+                        auto rgb16 = convertPostDemosaicRgba16fToRgb16(pdPtr, pdBytes, pdW, pdH, invScale);
+                        if (!rgb16.empty() && mergedFrame) {
+                            auto linCtx = std::move(*deferredLinearDngContext);
+                            deferredLinearDngContext.reset();
+                            mergedStarted = mergedWriter.startLinearRgb16(
+                                mergedFrame, std::move(rgb16), pdW, pdH, std::move(linCtx));
+                            if (mergedStarted) {
+                                LOGI("MULTIFRAME_LINEAR_DNG_STARTED requestId=%llu dims=%ux%u invScale=%.4f",
+                                     static_cast<unsigned long long>(requestId), pdW, pdH, invScale);
+                            } else {
+                                failDng(mergedDisplayName, "linear_dng_start_rejected");
+                                mergedPublished = true;
+                            }
+                        } else {
+                            LOGE("MULTIFRAME_LINEAR_DNG_FALLBACK reason=missing_post_demosaic_readback pdW=%u pdH=%u bytes=%zu",
+                                 pdW, pdH, pdBytes);
+                            auto fallbackCtx = std::move(*deferredLinearDngContext);
+                            deferredLinearDngContext.reset();
+                            if (mergedFrame) {
+                                mergedStarted = mergedWriter.start(mergedFrame, std::move(fallbackCtx));
+                                if (!mergedStarted) {
+                                    failDng(mergedDisplayName, "linear_dng_fallback_start_rejected");
+                                    mergedPublished = true;
+                                }
+                            } else {
+                                fallbackCtx.outputFd.reset();
+                                failDng(mergedDisplayName, "linear_dng_missing_frame");
+                                mergedPublished = true;
+                            }
+                        }
                     }
                     mergedJpeg.output.colorProcessingMs = renderedDone->colorProcessingMs;
                     mergedJpeg.output.highlightReconstructionMs = renderedDone->highlightReconstructionMs;
@@ -2090,6 +2192,10 @@ void MfsrCaptureJob::runStages(Published& published) {
         }
         dumpRzsl();
     } catch (const std::exception& e) {
+        if (deferredLinearDngContext.has_value()) {
+            deferredLinearDngContext->outputFd.reset();
+            deferredLinearDngContext.reset();
+        }
         mergedDng.outputFd.reset();
         if (!mergedPublished) {
             failDng(mergedDisplayName, std::string("merge_failed: ") + e.what());
@@ -2129,6 +2235,10 @@ void MfsrCaptureJob::runStages(Published& published) {
     awaitDng(mergedWriter, mergedStarted, mergedPublished);
     if (!basePublished) failDng(baseDisplayName, "base_dng_not_started");
     if (!mergedPublished) {
+        if (deferredLinearDngContext.has_value()) {
+            deferredLinearDngContext->outputFd.reset();
+            deferredLinearDngContext.reset();
+        }
         mergedDng.outputFd.reset();
         failDng(mergedDisplayName, "merged_dng_not_started");
     }

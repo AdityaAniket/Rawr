@@ -107,8 +107,9 @@ void RenderResources::createPixels(const RenderedStillContext& rendered) {
     vkCheck(vkAllocateMemory(device_, &ai, nullptr, &readbackMemory_), "rendered allocate readback memory");
     vkCheck(vkBindBufferMemory(device_, readback_, readbackMemory_, 0), "rendered bind readback memory");
     vkCheck(vkMapMemory(device_, readbackMemory_, 0, VK_WHOLE_SIZE, 0, &mapped_), "rendered map readback memory");
-    __android_log_print(ANDROID_LOG_INFO, "RawrCamNative", "STILL_READBACK_MEMORY type=%u coherent=%d bytes=%llu",
-                        readbackType.index, readbackCoherent_ ? 1 : 0, static_cast<unsigned long long>(readbackBytes_));
+    __android_log_print(ANDROID_LOG_INFO, "RawrCamNative", "STILL_READBACK_MEMORY type=%u coherent=%d bytes=%llu rgba32f=%d",
+                        readbackType.index, readbackCoherent_ ? 1 : 0, static_cast<unsigned long long>(readbackBytes_),
+                        useRgba32f ? 1 : 0);
     if (rendered.postDemosaicReadbackEnabled && postDemosaic_ && postDemosaic_->outputImage() != VK_NULL_HANDLE) {
         const uint64_t pdBytes64 = static_cast<uint64_t>(rendered.width) * rendered.height * 8u;
         postDemosaicReadbackBytes_ = static_cast<VkDeviceSize>(pdBytes64);
