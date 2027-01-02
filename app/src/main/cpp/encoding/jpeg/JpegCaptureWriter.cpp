@@ -211,7 +211,10 @@ bool encodePng48(const unsigned char* srcPixels, bool isRgba32f, std::uint32_t w
     const std::uint32_t outW = swapDims ? height : width;
     const std::uint32_t outH = swapDims ? width : height;
     const std::size_t outPixelCount = static_cast<std::size_t>(outW) * static_cast<std::size_t>(outH);
-    std::vector<unsigned char> rgb16be(outPixelCount * 6u);
+    // Store native host-endian uint16_t samples: spng_encode_image() with SPNG_FMT_PNG
+    // converts 16-bit rows to PNG network byte order (big-endian) via u16_row_to_bigendian().
+    // Manually byte-swapping before SPNG_FMT_PNG previously double-swapped to little-endian.
+    std::vector<std::uint16_t> rgb16(outPixelCount * 3u);
 
     auto mapSrcIndex = [width, height, orient](std::uint32_t dx, std::uint32_t dy) noexcept -> std::size_t {
         std::uint32_t sx = dx, sy = dy;
@@ -233,27 +236,18 @@ bool encodePng48(const unsigned char* srcPixels, bool isRgba32f, std::uint32_t w
     //   exifOrientation == 6 => vec2(q.y, 1.0 - q.x) => src x = dy, src y = height - 1 - dx. Exact match!
     const float* rgba32f = isRgba32f ? reinterpret_cast<const float*>(srcPixels) : nullptr;
     for (std::uint32_t dy = 0; dy < outH; ++dy) {
-        unsigned char* row = rgb16be.data() + static_cast<std::size_t>(dy) * outW * 6u;
+        std::uint16_t* row = rgb16.data() + static_cast<std::size_t>(dy) * outW * 3u;
         for (std::uint32_t dx = 0; dx < outW; ++dx) {
             const std::size_t si = (orient == 1u) ? (static_cast<std::size_t>(dy) * width + dx) : mapSrcIndex(dx, dy);
-            unsigned char* px = row + static_cast<std::size_t>(dx) * 6u;
+            std::uint16_t* px = row + static_cast<std::size_t>(dx) * 3u;
             if (isRgba32f) {
-                const std::uint16_t r = floatToUnorm16(rgba32f[si * 4u + 0u]);
-                const std::uint16_t g = floatToUnorm16(rgba32f[si * 4u + 1u]);
-                const std::uint16_t b = floatToUnorm16(rgba32f[si * 4u + 2u]);
-                px[0] = static_cast<unsigned char>(r >> 8u);
-                px[1] = static_cast<unsigned char>(r & 0xffu);
-                px[2] = static_cast<unsigned char>(g >> 8u);
-                px[3] = static_cast<unsigned char>(g & 0xffu);
-                px[4] = static_cast<unsigned char>(b >> 8u);
-                px[5] = static_cast<unsigned char>(b & 0xffu);
+                px[0] = floatToUnorm16(rgba32f[si * 4u + 0u]);
+                px[1] = floatToUnorm16(rgba32f[si * 4u + 1u]);
+                px[2] = floatToUnorm16(rgba32f[si * 4u + 2u]);
             } else {
-                const unsigned char r = srcPixels[si * 4u + 0u];
-                const unsigned char g = srcPixels[si * 4u + 1u];
-                const unsigned char b = srcPixels[si * 4u + 2u];
-                px[0] = r; px[1] = r;
-                px[2] = g; px[3] = g;
-                px[4] = b; px[5] = b;
+                px[0] = static_cast<std::uint16_t>(srcPixels[si * 4u + 0u]) * 257u;
+                px[1] = static_cast<std::uint16_t>(srcPixels[si * 4u + 1u]) * 257u;
+                px[2] = static_cast<std::uint16_t>(srcPixels[si * 4u + 2u]) * 257u;
             }
         }
     }
@@ -303,7 +297,7 @@ bool encodePng48(const unsigned char* srcPixels, bool isRgba32f, std::uint32_t w
         spngExif.data = const_cast<char*>(reinterpret_cast<const char*>(exifPayload.data() + 6u));
         spng_set_exif(ctx, &spngExif);
     }
-    if (const int err = spng_encode_image(ctx, rgb16be.data(), rgb16be.size(), SPNG_FMT_PNG, SPNG_ENCODE_FINALIZE);
+    if (const int err = spng_encode_image(ctx, rgb16.data(), rgb16.size() * sizeof(std::uint16_t), SPNG_FMT_PNG, SPNG_ENCODE_FINALIZE);
         err != 0) {
         error = std::string("spng_encode_image failed: ") + spng_strerror(err);
         spng_ctx_free(ctx);

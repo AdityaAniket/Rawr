@@ -1008,8 +1008,9 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_rawr_camera_integration_NativePrevie
     rawrcam::encoding::dng::DngCaptureContext dng =
         makeDngContext(dngFd, rotation, static_cast<int64_t>(wallClockMillis), static_cast<int16_t>(utcOffsetMinutes),
                        deviceMake, deviceModel, jString(env, dngDisplayName));
-    dng.compression = dngCompression == 1 ? rawrcam::encoding::dng::DngCompression::Uncompressed
-                                          : rawrcam::encoding::dng::DngCompression::LosslessJpeg;
+    dng.compression = dngCompression == 2 ? rawrcam::encoding::dng::DngCompression::Linear16Lossless
+                      : dngCompression == 1 ? rawrcam::encoding::dng::DngCompression::Uncompressed
+                                            : rawrcam::encoding::dng::DngCompression::LosslessJpeg;
     dng.processingRecipe = jString(env, captureRecipe);
     dng.gps = captureGps(env, gps);
     dng.level = captureLevel(env, level);
@@ -1052,8 +1053,9 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_rawr_camera_integration_NativePrevie
     rawrcam::encoding::dng::DngCaptureContext base = makeDngContext(
         baseDngFd, rotation, static_cast<int64_t>(wallClockMillis), static_cast<int16_t>(utcOffsetMinutes), deviceMake,
         deviceModel, jString(env, baseDngDisplayName));
-    base.compression = dngCompression == 1 ? rawrcam::encoding::dng::DngCompression::Uncompressed
-                                           : rawrcam::encoding::dng::DngCompression::LosslessJpeg;
+    base.compression = dngCompression == 2 ? rawrcam::encoding::dng::DngCompression::Linear16Lossless
+                       : dngCompression == 1 ? rawrcam::encoding::dng::DngCompression::Uncompressed
+                                             : rawrcam::encoding::dng::DngCompression::LosslessJpeg;
     base.sourceRole = "base";
     base.processingRecipe = jString(env, captureRecipe);
     base.gps = captureGps(env, gps);

@@ -19,8 +19,9 @@ struct FilmLook;
 
 namespace rawrcam::encoding::dng {
 enum class DngCompression : std::uint8_t {
-    LosslessJpeg = 0,  // DNG Compression=7, default: ~40-60% smaller files.
-    Uncompressed = 1,  // DNG Compression=1, legacy layout.
+    LosslessJpeg = 0,      // DNG Compression=7 CFA: ~40-60% smaller raw files.
+    Uncompressed = 1,      // DNG Compression=1 CFA: legacy uncompressed layout.
+    Linear16Lossless = 2,  // Processed 16-bit LinearRaw DNG (Compression=7): denoised/defringed, color & exposure editable.
 };
 
 struct DngCaptureContext {

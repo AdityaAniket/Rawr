@@ -16,6 +16,7 @@ object SettingsCatalog {
     const val OUTPUT_DISPLAY_P3_ID = "output.displayp3"
     const val DEFAULT_TRANSFER_FUNCTION_ID = "transfer.srgb"
     const val PNG_444_16_ID = "png.444_16"
+    const val DNG_LINEAR_16_ID = "dng.linear16"
 
     fun capabilities(fullySupported: Boolean = true) = SettingsCapabilities(
         saveLocationChoices =
@@ -56,8 +57,13 @@ object SettingsCatalog {
             ),
         dngCompressionChoices =
             listOf(
-                ChoiceCandidate("dng.lossless", "Lossless", "Compressed DNG, smaller files"),
-                ChoiceCandidate("dng.uncompressed", "Uncompressed", "Legacy layout, largest files")
+                ChoiceCandidate(
+                    DNG_LINEAR_16_ID,
+                    "Processed 16-bit (Linear)",
+                    "Denoised & defringed lossless Linear DNG; color & exposure stay editable"
+                ),
+                ChoiceCandidate("dng.lossless", "Lossless", "Compressed CFA DNG, smaller files"),
+                ChoiceCandidate("dng.uncompressed", "Uncompressed", "Legacy CFA layout, largest files")
             ),
         maxPostGainChoices =
             listOf(
