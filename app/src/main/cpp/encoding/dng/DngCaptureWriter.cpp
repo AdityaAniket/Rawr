@@ -307,7 +307,7 @@ bool DngCaptureWriter::startLinearRgb16(std::shared_ptr<const rawrcam::imaging::
                     img.sample_format = TINYDNG_SAMPLEFORMAT_UINT;
                     img.photometric = 34892;  // LinearRaw
                     img.cfa = nullptr;
-                    img.data = rgb16.data();
+                    img.data = reinterpret_cast<const uint8_t*>(rgb16.data());
                     img.data_size = rgb16.size() * sizeof(uint16_t);
 
                     constexpr uint32_t kTile = 256u;
